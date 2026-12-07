@@ -1,0 +1,53 @@
+# Parameter query BERSAMA — paginasi & filter umum.
+# Dipakai endpoint daftar mulai B1. Konvensi paginasi: page/size; respons pakai PaginationMeta.
+
+PageParam:
+  name: page
+  in: query
+  required: false
+  description: Nomor halaman (mulai 1).
+  schema:
+    type: integer
+    minimum: 1
+    default: 1
+
+SizeParam:
+  name: size
+  in: query
+  required: false
+  description: Jumlah item per halaman.
+  schema:
+    type: integer
+    minimum: 1
+    maximum: 100
+    default: 20
+
+# Filter tanggal. BC-39: rentang maksimum 6 bulan ke belakang untuk riwayat transaksi, mutasi, laporan.
+DateFromParam:
+  name: dateFrom
+  in: query
+  required: false
+  description: Batas awal (inklusif), ISO 8601 tanggal/waktu. Batas hari dihitung WIB (BC-38).
+  schema:
+    type: string
+    format: date
+    example: '2026-12-01'
+
+DateToParam:
+  name: dateTo
+  in: query
+  required: false
+  description: Batas akhir (inklusif), ISO 8601 tanggal/waktu. Rentang maksimum 6 bulan (BC-39).
+  schema:
+    type: string
+    format: date
+    example: '2026-12-07'
+
+SortParam:
+  name: sort
+  in: query
+  required: false
+  description: Urutan hasil, format `field:asc|desc` (mis. `createdAt:desc`). Field valid didefinisikan per-endpoint.
+  schema:
+    type: string
+    example: createdAt:desc

@@ -1,0 +1,152 @@
+# Implementation Plan — wondr Merchant API
+
+> Rencana implementasi backend yang menurunkan kontrak [`docs/openapi.yaml`](./openapi.yaml) (SSOT).
+> Dua dimensi: **milestone** (urutan/dependensi) + **track kepemilikan** (tim 2–3 orang).
+> Belum ada kode fitur ditulis; dokumen ini acuan eksekusi.
+
+## 1. Konteks & prinsip
+- Backend `be-wondr-merchant`: Express 5, JS ESM, Node ≥22. Kontrak OpenAPI = sumber kebenaran; `src/constants/enums.js` & `error-codes.js` mengikutinya.
+- **Satu fakta satu rumah**: enum/kode galat/envelope hanya didefinisikan di kontrak; kode merujuk, tak menduplikasi.
+- Isolasi data per `merchantId` (BC-31); audit immutable (BC-33); waktu UTC di DB, batas hari WIB (BC-38).
+
+## 2. Keputusan terkunci
+| Aspek | Keputusan |
+|---|---|
+| Data layer | **node-oracledb mentah + SQL** di repository; **migration runner file `.sql`** (up/down) + seeder |
+| Scope | Semua fitur MoSCoW (incl. Could: CSV import, OCR, rekap bulanan, laba kotor, diskon, setup guide) |
+| Backoffice | Backend ini melayani endpoint verifikator & super admin |
+| Auth | JWT access 15m (HS256) + refresh opaque di tabel `SESSIONS`; Redis untuk OTP/rate-limit/lockout/idempotensi webhook |
+| Storage | Cloudflare R2 signed URL 5 menit (berkas KYC/KYB privat) |
+| Versioning | URI `/api/v1`, aditif-only dalam v1; breaking → `/api/v2` |
+
+### Rekonsiliasi enum (diterapkan di M0 pada `constants/enums.js`)
+- `PaymentStatus` → `{PENDING,SUCCESS,EXPIRED,CANCELLED,NEEDS_REVIEW}` (buang `FAILED`).
+- `StockMovementType` → `{IN,SALE,ADJUSTMENT,RELEASE,REFUND}` (buang `RESERVE`, tambah `REFUND`).
+- Tambah `PaymentSource {STATIC_QRIS,TERIMA_PEMBAYARAN,POS}`; `OrderSource` → `{POS}`.
+
+## 3. Arsitektur & konvensi (dari boilerplate — dihormati)
+- Modul by-feature: `routes → validate(zod) → controller → service → repository (+ mapper)` (`src/modules/README.md`).
+- Envelope `{success,data,message,errors}`; `AppError` + error-handler terpusat; helper `ok/created/paged`.
+- Controller tak menyentuh repository; repository tak melempar AppError bisnis; mapper menyaring field sensitif.
+
+## 4. Model data (tabel Oracle — dibuat via migrasi; nama indikatif)
+| Domain | Tabel |
+|---|---|
+| Identity | `USERS`, `SESSIONS`, `LOGIN_HISTORY` (OTP & reset token di Redis) |
+| Onboarding | `APPLICATIONS`, `APPLICATION_STATUS_HISTORY`, `APPLICATION_DOCUMENTS` |
+| Merchant | `MERCHANTS`, `MERCHANT_STATUS_HISTORY` |
+| Uang | `QRIS_STATIC`, `PAYMENTS`, `WEBHOOK_LOG` (idempotensi X-EXTERNAL-ID juga di Redis) |
+| POS | `CATEGORIES`, `PRODUCTS`, `PRODUCT_IMAGES`, `STOCK_HISTORY`, `CASHIERS`, `ORDERS`, `ORDER_ITEMS` |
+| Pendukung | `NOTIFICATIONS`, `REF_BUSINESS_TYPES`, `REF_CITIES`, `REF_MDR_TARIFFS`, `REF_NOMINAL_LIMITS` |
+
+Integritas kunci: kolom terenkripsi `USERS/APPLICATIONS.nik`, `MERCHANTS.rekening` + kolom **hash berkunci** `nik_hash` untuk dedup (BC-35); FK `ORDERS.payment_id→PAYMENTS`, `PAYMENTS.merchant_id→MERCHANTS`, `ORDER_ITEMS.order_id→ORDERS`; history tables append-only (BC-33).
+
+---
+
+## 5. Milestone
+
+Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (DoD, termasuk uji wajib)**. Tag `[Track]` = pemilik.
+
+### M0 — Fondasi `[BERSAMA / pair]`
+- **Tujuan**: buka blokir semua track.
+- **Komponen**: finalisasi `config/env.js` (wajibkan secret yang dipakai); klien `lib/oracle.js` (pool), `lib/redis.js`, `lib/r2.js`; **migration runner + migrasi semua tabel + seeder master data (BC-41)**; middleware `auth` (verifikasi JWT, `requireRole`, `requireMerchantActive`, `requirePosActive`, scoping `merchantId`), `rate-limit`, idempotensi; health diperdalam (cek DB/Redis); util lintas-domain: **uang** (integer, bulat ½ ke atas BC-15), **WIB** (BC-38), **enkripsi+hash berkunci** (BC-32/35), **QRIS statis EMVCo TLV/CRC16** (QR-01, dipakai A&B), helper **audit-trail**. Selaraskan `constants/enums.js` dengan kontrak.
+- **Dependensi**: —
+- **DoD**: `migrate up/down` jalan; `/health` hijau (DB+Redis); middleware auth + util uang/WIB/CRC16 **lulus unit test**; `enums.js` cocok dengan kontrak.
+
+### M1 — Auth & Identitas `[A]`
+- **Tujuan**: identitas & sesi.
+- **Komponen (endpoint kontrak)**: `/auth/register`, `/auth/otp/{verify,resend}`, `/auth/login`, `/auth/cashier/login`, `/auth/refresh`, `/auth/logout`, `/auth/logout-all`, `/auth/password/{forgot,reset}`, `/auth/me`, `/auth/me/password`. Lockout ≥5 gagal (AUTH-06), single-session kasir (AUTH-08), `mustChangePassword` (CSH-02), `SESSIONS` + `LOGIN_HISTORY`.
+- **Dependensi**: M0.
+- **DoD**: integrasi sukses+tolak+lockout; token terverifikasi; refresh rotasi & revocation; uji isolasi peran.
+
+### M2 — Onboarding & Verifikasi `[A]`
+- **Tujuan**: siklus pengajuan sampai APPROVED.
+- **Komponen**: `/onboarding/application` (GET/PUT), `/summary`, `/submit`, berkas (upload/delete/signed-url ke R2); sisi verifikator `/backoffice/applications*` (list/detail/claim/review berkas/decision), `/backoffice/merchants*` (list, status). **APPROVE → transaksi QR-01**: merchant ACTIVE + kode/MID/NMID + QRIS statis.
+- **Dependensi**: M1 (auth); util QRIS statis (M0).
+- **DoD**: state machine ONB-06 ditegakkan (transisi sah/tak sah); data terkunci pasca-SUBMITTED; dedup NIK (BC-08); uji APPROVE menghasilkan merchant+QRIS dalam 1 transaksi (atomic, rollback saat gagal).
+
+### M3 — Pembayaran & QRIS `[B]`
+- **Tujuan**: inti uang.
+- **Komponen**: `/qris/static(/pdf)`, `/qris/dynamic` (Terima Pembayaran), `/payments` (mutasi/detail/inquiry/cancel), **webhook SNAP** `/snap/v1.0/access-token/b2b` + `/qr-mpm-payment-notify` (verifikasi tanda tangan, idempotensi X-EXTERNAL-ID), klien inquiry `qr-mpm-query`, **job expiry tiap menit (QR-06)**, estimasi MDR.
+- **Dependensi**: M0; data merchant dari M2 (uji pakai fixture/mock).
+- **DoD**: verifikasi HMAC-SHA512 + SHA256withRSA; idempotensi (callback ganda); dinamis nominal-match → NEEDS_REVIEW (QR-13); statis any-nominal (QR-07); job expiry → EXPIRED + rilis stok; uji round half-up.
+
+### M4 — POS inti `[C]`
+- **Tujuan**: katalog, stok, kasir.
+- **Komponen**: `/pos/{status,activate,deactivate}` (FEAT), `/pos/categories*`, `/pos/products*` (+images, +import CSV), `/pos/products/{id}/stock(/history)`, `/pos/stock/low`, `/pos/cashiers*`.
+- **Dependensi**: M0; flag `posActive` di MERCHANTS (koordinasi dengan A).
+- **DoD**: unik nama/SKU per merchant; soft-delete bila pernah terjual (BC-25); stok tak negatif (PRD-04); username kasir unik global + immutable; uji low-stock threshold.
+
+### M5 — Transaksi POS `[C]`
+- **Tujuan**: checkout → order.
+- **Komponen**: `/pos/cart/validate`, `/pos/orders/checkout/{cash,qris}`, `/pos/orders` (riwayat), cancel/reopen, receipt, **refund (OWNER ≤7 hari WIB)**, `/pos/reports/{sales,cashiers}`.
+- **Dependensi**: M4 (produk/stok/kasir) **+ M3 `payments.createForOrder`** (lintas-track).
+- **DoD**: **reservasi stok + konkurensi (row lock Oracle)** diuji balapan; snapshot harga line item (BC-24); nomor transaksi harian reset (POS-06); refund kembalikan stok & catat; uji sukses+tolak+kosong.
+
+### M6 — Analitik & Notifikasi `[B analitik / C notif]`
+- **Komponen**: `/analytics/{revenue,busy-hours,by-source,revenue/export}`; `/notifications*`; notifikasi **antrean async + retry maks 3 (NOTIF-05)** untuk status/pembayaran/low-stock.
+- **Dependensi**: M3 (payments) + M5 (orders).
+- **DoD**: analitik hanya SUCCESS (BC-40); uji agregasi batas WIB; notifikasi idempoten + retry.
+
+### M7 — Backoffice & Admin `[A]`
+- **Komponen**: `/reference/*` baca (semua) + manage SUPER_ADMIN (`business-types`, `cities`, `mdr-tariffs`); suspend/unsuspend sudah di M2.
+- **Dependensi**: M0 (tabel reference).
+- **DoD**: MDR by tanggal berlaku (QR-08/BC-41); otorisasi SUPER_ADMIN diuji.
+
+---
+
+## 6. Pembagian Tim & Paralelisasi (3 track, ciut ke 2)
+
+**Model**: M0 digarap **bersama/pair**; sesudahnya **kepemilikan per domain** (satu orang memiliki modul utuh: schema→migrasi→service→controller→mapper→test).
+
+### Track → modul & tabel
+| Track | Modul (`src/modules/`) | Tabel |
+|---|---|---|
+| **A — Identitas & Lifecycle** | `auth, onboarding, merchant, backoffice, reference` | USERS, SESSIONS, LOGIN_HISTORY, APPLICATIONS(+history,+documents), MERCHANTS(+history), REF_* |
+| **B — Uang** | `qris, payments, webhook, analytics` | QRIS_STATIC, PAYMENTS, WEBHOOK_LOG |
+| **C — POS** | `pos-feature, catalog, stock, cashier, orders, notifications` | CATEGORIES, PRODUCTS(+images), STOCK_HISTORY, CASHIERS, ORDERS(+items), NOTIFICATIONS |
+
+**Ciut ke 2 orang**: Dev1 = A+B, Dev2 = C+M6.
+
+### Critical path
+`M0` → paralel (A:`M1`→`M2` · B:`M3` · C:`M4`) → `M5` (konvergensi: order = pembayaran × POS) → `M6` → `M7`.
+
+### Bentrok file (verdict: nyaris nol)
+- **Nol**: `src/modules/<domain>/**`, `docs/openapi/**` path per owner, test per modul.
+- **Rendah**: `constants/*`, `lib/*`, `middlewares/*`, `app.js`, `config/env.js` — disentuh **hanya M0**, lalu read-only.
+- **Sepele**: `routes/index.js` append-only 1 baris/modul.
+- **Migrasi**: nama **timestamp** `YYYYMMDDHHMMSS__nama.sql` (tanpa tabrakan); urutan FK didokumentasikan; tabel core (USERS/MERCHANTS/REF_*) dibuat M0 agar domain bisa FK.
+
+### Ketergantungan lintas-developer → interface dibekukan di M0/B0, lalu mock
+| # | Ketergantungan | Mitigasi |
+|---|---|---|
+| 1 | `orders` checkout QRIS (C) → `payments.createForOrder()` (B) | Bekukan signature di M0; C pakai stub sampai B siap; M3 sebelum M5 |
+| 2 | `backoffice` APPROVE (A) → QRIS statis (B) | Util `qris.buildStaticEmv()` murni di shared lib M0 |
+| 3 | **Nonaktif POS (FEAT-03)** = orkestrasi A+B+C (cek QRIS PENDING B · nonaktif kasir C · cabut sesi A) | Satu service orkestrator; **titik koordinasi khusus** |
+| 4 | `auth` login kasir (A) → `cashierRepo.findByUsername()` (C) | Sepakati signature repo kasir di awal M4 |
+| 5 | `cashier` riwayat login (C) → `LOGIN_HISTORY` (A) | Baca via repo/view disepakati; skema LOGIN_HISTORY dibekukan M1 |
+| 6 | `analytics`/laporan (B/C) baca PAYMENTS↔ORDERS | M6 setelah M3 & M5 stabil |
+| 7 | Guard bersama `req.user{userId,role,merchantId}` | Dibuat M0, read-only semua |
+
+### DAG task (contoh backbone; tiap task punya `Depends on`/`Blocks`)
+| Task | Depends on | Blocks |
+|---|---|---|
+| `migrate-core` (USERS, MERCHANTS, REF_*) | migration-runner | semua migrasi domain |
+| `auth-middleware` + guards | jwt-util (M0) | semua endpoint terproteksi |
+| `login-owner` | register → otp-verify, SESSIONS | semua fitur OWNER |
+| `approve`/QR-01 (A) | submit, qris-static-util (M0), MERCHANTS | fitur merchant B & C |
+| `payments.createForOrder` (B) | PAYMENTS (M3) | webhook, **checkout-QRIS (C)** |
+| `catalog`+`stock` (C) | pos-feature | **checkout (C)** |
+| `checkout-QRIS` (C) | catalog+stock+cashier, **payments.create (B)** | refund, laporan |
+| `analytics`/laporan | PAYMENTS (B) + ORDERS (C) | — |
+
+### Konvensi kerja
+- Branch kecil per modul; PR lewat **gate CI** (lihat `docs/TESTING_STRATEGY.md`).
+- Contract-first: kontrak dibekukan → **Prism mock** (`npm run mock:api`) melayani dependensi yang belum jadi & tim frontend.
+- Definisi selesai global = test lulus (sukses+tolak+kosong) + coverage floor + lint + kontrak valid.
+
+## 7. Urutan eksekusi yang disarankan
+1. **M0 bersama** (fondasi + semua tabel + util + middleware) — jangan fan-out sebelum ini hijau.
+2. Fan-out: A `M1→M2`, B `M3` (prioritaskan `payments.createForOrder` + QRIS statis util), C `M4`.
+3. C `M5` setelah B menyerahkan interface pembayaran.
+4. `M6` lalu `M7` saat data & modul stabil.

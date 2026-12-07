@@ -1,0 +1,2508 @@
+openapi: 3.1.0
+
+info:
+  title: wondr Merchant API
+  version: 1.0.0
+  description: |
+    Kontrak API **wondr Merchant** — SUMBER KEBENARAN TUNGGAL yang diikuti backend, web, dan mobile.
+    Dibangun bertahap per domain (lihat `docs/openapi/README.md`). Dokumen ini (B0) menetapkan FONDASI:
+    envelope, kode galat, enum, paginasi, auth, dan kebijakan versioning. Endpoint per-domain menyusul (B1–B4).
+
+    ## Envelope respons (src/utils/response.js)
+    - Sukses: `{ "success": true, "data": <muatan>, "message": "OK", "errors": null }`
+    - Galat: `{ "success": false, "data": null, "message": <ringkas>, "errors": [ { "code", "field", "message" } ] }`
+    - Daftar: `data` = `{ items, page, size, totalItems, totalPages }` (lihat `PaginationMeta`).
+    - Pengecualian: `GET /health` sengaja TANPA envelope.
+
+    ## Kode galat
+    Nilai `errors[].code` terdaftar di `components.schemas.ErrorCode` beserta pemetaan HTTP-nya.
+    Daftar ini adalah sumber kebenaran untuk `src/constants/error-codes.js`.
+
+    ## Autentikasi & otorisasi
+    - Skema default seluruh endpoint: **bearerAuth** (JWT access, HS256, TTL 15 menit).
+    - Refresh token opaque disimpan server-side (revocable); detail alur di domain `Auth` (B1).
+    - Peran: OWNER, CASHIER (merchant) dan VERIFIER, SUPER_ADMIN (backoffice). Otorisasi per-endpoint
+      dinyatakan di tiap operasi. Isolasi data per `merchantId` (BC-31): akses lintas-merchant dibalas 404.
+    - Webhook SNAP (B2) memakai skema keamanan sendiri (bukan bearerAuth).
+
+    ## Versioning & kompatibilitas mundur
+    - Versi ada di path: **`/api/v1`**. Mobile tak bisa dipaksa update → kompatibilitas mundur penting.
+    - Dalam v1 hanya perubahan **aditif** (endpoint baru, field opsional baru, nilai enum baru).
+      Klien WAJIB toleran terhadap field yang tidak dikenal.
+    - Perubahan breaking → versi path baru (`/api/v2`). Penghentian ditandai header `Deprecation` + `Sunset`.
+
+    ## Konvensi umum
+    - Paginasi: query `page` (≥1, default 1) & `size` (1–100, default 20).
+    - Filter tanggal: `dateFrom`/`dateTo` ISO 8601; batas hari dihitung **WIB** (BC-38); rentang riwayat maks **6 bulan** (BC-39).
+    - Uang: bilangan bulat rupiah; pembulatan setengah-ke-atas (BC-15).
+  contact:
+    name: Tim Backend wondr Merchant
+    email: kelompok5.odp@gmail.com
+  license:
+    name: Proprietary
+    identifier: LicenseRef-Proprietary
+
+servers:
+  - url: '{scheme}://{host}'
+    description: Health di `/health`, API di `/api/v1`. Lokal default `http://localhost:3000`.
+    variables:
+      scheme:
+        default: http
+        enum: [http, https]
+        description: http untuk lokal, https untuk terdeploy.
+      host:
+        default: localhost:3000
+        description: 'Host:port per-lingkungan (staging/produksi diisi saat deploy).'
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: Health
+    description: Liveness/readiness check (publik, tanpa envelope).
+  - name: Auth
+    description: Registrasi, OTP, login OWNER/CASHIER, refresh, logout, reset & ganti password, profil.
+  - name: Onboarding
+    description: Pengajuan KYC/KYB multi-langkah, unggah berkas, submit, status, revisi (OWNER).
+  - name: Merchant
+    description: Profil bisnis, MID/NMID/kode merchant, rekening termasking, status merchant.
+  - name: Backoffice
+    description: Verifikator & super admin — review pengajuan/berkas, keputusan, suspend, master data.
+  - name: QRIS
+    description: QRIS statis (tampil/unduh/PDF) & dinamis (Terima Pembayaran).
+  - name: Payments
+    description: Mutasi pembayaran, detail, inquiry manual.
+  - name: Webhook
+    description: Callback SNAP BI (inbound dari penyedia/simulator) — skema keamanan khusus.
+  - name: POS - Feature
+    description: Aktivasi/deaktivasi modul POS (OWNER).
+  - name: POS - Catalog
+    description: Kategori, produk, foto produk, impor CSV.
+  - name: POS - Stock
+    description: Penyesuaian stok, riwayat stok, peringatan stok menipis.
+  - name: POS - Cashier
+    description: Pengelolaan akun kasir & riwayat login (OWNER).
+  - name: POS - Orders
+    description: Keranjang, checkout tunai/QRIS, batal/buka kembali, struk, refund, riwayat, laporan.
+  - name: Analytics
+    description: Dashboard pendapatan, jam sibuk, rincian per-sumber, grafik, rekap bulanan (OWNER).
+  - name: Notifications
+    description: Pusat notifikasi (daftar, tandai dibaca).
+  - name: Reference
+    description: Master data (baca untuk merchant; kelola untuk super admin).
+
+# Semua endpoint ditulis inline di sini, dikelompokkan per tag (urut sesuai `tags`).
+# Kamus bersama (schema/parameter/response) ada di docs/openapi/components/ dan dirujuk via $ref.
+paths:
+  # ---------------- Health ----------------
+  /health:
+    get:
+      operationId: getHealth
+      summary: Health check
+      description: Status kesehatan layanan dan dependensinya. Respons TIDAK memakai envelope standar.
+      tags:
+        - Health
+      security: []
+      responses:
+        '200':
+          description: Layanan sehat.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, uptime, timestamp]
+                properties:
+                  status:
+                    type: string
+                    enum: [ok]
+                    example: ok
+                  uptime:
+                    type: number
+                    description: Detik sejak proses mulai.
+                    example: 1234.56
+                  timestamp:
+                    type: string
+                    format: date-time
+                    example: '2026-12-07T03:21:00.000Z'
+                  checks:
+                    type: object
+                    description: Status per-dependensi (diisi saat M0).
+                    properties:
+                      database:
+                        type: string
+                        enum: [up, down, unknown]
+                        example: up
+                      redis:
+                        type: string
+                        enum: [up, down, unknown]
+                        example: up
+        '503':
+          $ref: './openapi/components/responses.yaml#/ServiceUnavailable'
+
+  # ================= Auth (B1) =================
+  /auth/register:
+    post:
+      operationId: registerOwner
+      summary: Registrasi OWNER
+      description: Buat akun OWNER (mobile). Email & phone unik; memicu OTP REGISTRATION ke email (AUTH-01/02).
+      tags: [Auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/RegisterRequest' }
+      responses:
+        '201':
+          description: Akun dibuat; OTP dikirim.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/RegisterResult' }
+        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+        '429': { $ref: './openapi/components/responses.yaml#/TooManyRequests' }
+
+  /auth/otp/verify:
+    post:
+      operationId: verifyOtp
+      summary: Verifikasi OTP
+      description: Verifikasi OTP 6 digit (REGISTRATION). 5 menit, maks 3 kirim ulang/15 menit (AUTH-02).
+      tags: [Auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/OtpVerifyRequest' }
+      responses:
+        '200':
+          description: OTP valid.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          verified: { type: boolean, const: true }
+        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '429': { $ref: './openapi/components/responses.yaml#/TooManyRequests' }
+
+  /auth/otp/resend:
+    post:
+      operationId: resendOtp
+      summary: Kirim ulang OTP
+      description: Kirim ulang OTP (AUTH-02). Dibatasi 3x/15 menit (OTP_RESEND_LIMIT).
+      tags: [Auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/OtpResendRequest' }
+      responses:
+        '200':
+          description: OTP dikirim ulang.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          sent: { type: boolean, const: true }
+        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '429': { $ref: './openapi/components/responses.yaml#/TooManyRequests' }
+
+  /auth/login:
+    post:
+      operationId: loginOwner
+      summary: Login OWNER
+      description: Login OWNER dengan email/phone + password (AUTH-03/07). ≥5 gagal = terkunci 15 menit (AUTH-06).
+      tags: [Auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/LoginRequest' }
+      responses:
+        '200':
+          description: Berhasil; token diterbitkan.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/AuthSession' }
+        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '423': { $ref: './openapi/components/responses.yaml#/Locked' }
+
+  /auth/cashier/login:
+    post:
+      operationId: loginCashier
+      summary: Login CASHIER
+      description: Login kasir dengan username + password (tanpa OTP). Ditolak bila kasir nonaktif atau POS nonaktif; 1 sesi saja, login lain mengakhiri sesi sebelumnya (AUTH-08).
+      tags: [Auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/CashierLoginRequest' }
+      responses:
+        '200':
+          description: Berhasil; token diterbitkan (access 15m, refresh 12h).
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/AuthSession' }
+        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '423': { $ref: './openapi/components/responses.yaml#/Locked' }
+
+  /auth/refresh:
+    post:
+      operationId: refreshToken
+      summary: Perbarui access token
+      description: Tukar refresh token dengan access token baru (refresh dirotasi) (AUTH-03).
+      tags: [Auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/RefreshRequest' }
+      responses:
+        '200':
+          description: Token baru.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/TokenPair' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+
+  /auth/logout:
+    post:
+      operationId: logout
+      summary: Logout (sesi ini)
+      description: Cabut refresh token/sesi saat ini (AUTH-03).
+      tags: [Auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/LogoutRequest' }
+      responses:
+        '200':
+          description: Keluar.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          loggedOut: { type: boolean, const: true }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+
+  /auth/logout-all:
+    post:
+      operationId: logoutAll
+      summary: Logout semua perangkat (OWNER)
+      description: Cabut semua sesi aktif pengguna (AUTH-10).
+      tags: [Auth]
+      responses:
+        '200':
+          description: Semua sesi dicabut.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          loggedOut: { type: boolean, const: true }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+
+  /auth/password/forgot:
+    post:
+      operationId: forgotPassword
+      summary: Lupa password (OWNER)
+      description: Kirim OTP/tautan reset (15 menit, sekali pakai) ke email (AUTH-04).
+      tags: [Auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/ForgotPasswordRequest' }
+      responses:
+        '200':
+          description: Bila email terdaftar, OTP dikirim (respons selalu sama demi privasi).
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          sent: { type: boolean, const: true }
+        '429': { $ref: './openapi/components/responses.yaml#/TooManyRequests' }
+
+  /auth/password/reset:
+    post:
+      operationId: resetPassword
+      summary: Reset password (OWNER)
+      description: Reset password dengan OTP valid (sekali pakai) (AUTH-04).
+      tags: [Auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/ResetPasswordRequest' }
+      responses:
+        '200':
+          description: Password diganti.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          reset: { type: boolean, const: true }
+        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+
+  /auth/me:
+    get:
+      operationId: getMe
+      summary: Profil pengguna saat ini
+      description: Profil OWNER/CASHIER/backoffice dari token (AUTH-10/11).
+      tags: [Auth]
+      responses:
+        '200':
+          description: Profil.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/UserProfile' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+
+  /auth/me/password:
+    patch:
+      operationId: changeOwnPassword
+      summary: Ganti password sendiri
+      description: Ganti password (butuh password lama). CASHIER wajib ganti saat pertama login (AUTH-10/11, CSH-02).
+      tags: [Auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/ChangePasswordRequest' }
+      responses:
+        '200':
+          description: Password diganti.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          changed: { type: boolean, const: true }
+        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+
+  # ================= Onboarding (B1, OWNER mobile) =================
+  /onboarding/application:
+    get:
+      operationId: getMyApplication
+      summary: Pengajuan saya
+      description: Ambil pengajuan berjalan milik OWNER beserta timeline status (ONB-05). 404 bila belum ada draft.
+      tags: [Onboarding]
+      responses:
+        '200':
+          description: Pengajuan.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/Application' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+    put:
+      operationId: upsertMyApplication
+      summary: Simpan draft pengajuan
+      description: Buat/perbarui draft per langkah (ONB-01). Terkunci setelah SUBMITTED kecuali field revisi (BC-07).
+      tags: [Onboarding]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/UpsertApplicationRequest' }
+      responses:
+        '200':
+          description: Draft tersimpan.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/Application' }
+        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+
+  /onboarding/application/summary:
+    get:
+      operationId: getApplicationSummary
+      summary: Ringkasan kelengkapan
+      description: Data/berkas yang belum lengkap sebelum submit (ONB-09).
+      tags: [Onboarding]
+      responses:
+        '200':
+          description: Ringkasan.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/ApplicationSummary' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+
+  /onboarding/application/submit:
+    post:
+      operationId: submitApplication
+      summary: Submit / resubmit pengajuan
+      description: Kirim pengajuan dengan 2 persetujuan (BC-11); juga dipakai resubmit setelah NEED_REVISION (ONB-04/06). Data lengkap wajib.
+      tags: [Onboarding]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/SubmitApplicationRequest' }
+      responses:
+        '200':
+          description: Terkirim (status SUBMITTED).
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/Application' }
+        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+
+  /onboarding/application/documents:
+    post:
+      operationId: uploadApplicationDocument
+      summary: Unggah berkas KYC/KYB
+      description: Unggah satu berkas (JPG/PNG/PDF ≤5MB) (ONB-03). Disimpan privat di R2.
+      tags: [Onboarding]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [type, file]
+              properties:
+                type: { $ref: './openapi/components/schemas.yaml#/DocumentType' }
+                file: { type: string, format: binary }
+      responses:
+        '201':
+          description: Berkas tersimpan.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/ApplicationDocument' }
+        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '413': { $ref: './openapi/components/responses.yaml#/PayloadTooLarge' }
+        '415': { $ref: './openapi/components/responses.yaml#/UnsupportedMediaType' }
+
+  /onboarding/application/documents/{documentId}:
+    delete:
+      operationId: deleteApplicationDocument
+      summary: Hapus berkas
+      description: Hapus berkas saat DRAFT atau NEED_REVISION. Terkunci bila sudah SUBMITTED (DOCUMENT_NOT_REVISABLE).
+      tags: [Onboarding]
+      parameters:
+        - name: documentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '204': { description: Terhapus. }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+
+  /onboarding/application/documents/{documentId}/signed-url:
+    get:
+      operationId: getMyApplicationDocumentUrl
+      summary: Pratinjau berkas sendiri
+      description: Signed URL privat 5 menit untuk melihat berkas sendiri (ONB-11, BC-32).
+      tags: [Onboarding]
+      parameters:
+        - name: documentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Signed URL.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/SignedUrlResult' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+
+  # ================= Merchant (B1, OWNER) =================
+  /merchant:
+    get:
+      operationId: getMerchantProfile
+      summary: Profil bisnis merchant
+      description: Data bisnis, MID/NMID/kode merchant, nomor rekening termasking, status (WEB-05, read-only). 404 sebelum merchant ACTIVE.
+      tags: [Merchant]
+      responses:
+        '200':
+          description: Profil merchant.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/Merchant' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+
+  # ================= Backoffice — verifikasi (B1, VERIFIER/SUPER_ADMIN) =================
+  /backoffice/applications:
+    get:
+      operationId: listApplications
+      summary: Daftar pengajuan (verifikator)
+      description: Daftar pengajuan untuk ditinjau; filter status & tanggal (BC-09).
+      tags: [Backoffice]
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema: { $ref: './openapi/components/schemas.yaml#/ApplicationStatus' }
+        - $ref: './openapi/components/parameters.yaml#/DateFromParam'
+        - $ref: './openapi/components/parameters.yaml#/DateToParam'
+        - $ref: './openapi/components/parameters.yaml#/PageParam'
+        - $ref: './openapi/components/parameters.yaml#/SizeParam'
+      responses:
+        '200':
+          description: Daftar berpaginasi.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        allOf:
+                          - $ref: './openapi/components/schemas.yaml#/PaginationMeta'
+                          - type: object
+                            properties:
+                              items:
+                                type: array
+                                items: { $ref: './openapi/components/schemas.yaml#/ApplicationListItem' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+
+  /backoffice/applications/{applicationId}:
+    get:
+      operationId: getApplicationForReview
+      summary: Detail pengajuan (verifikator)
+      description: Detail lengkap pengajuan + berkas untuk ditinjau.
+      tags: [Backoffice]
+      parameters:
+        - name: applicationId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Detail pengajuan.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/Application' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+
+  /backoffice/applications/{applicationId}/claim:
+    post:
+      operationId: claimApplication
+      summary: Kunci pengajuan untuk ditinjau
+      description: Kunci pengajuan (→ IN_REVIEW) agar verifier lain tak menggarap bersamaan.
+      tags: [Backoffice]
+      parameters:
+        - name: applicationId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Terkunci oleh Anda.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/Application' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+
+  /backoffice/applications/{applicationId}/documents/{documentId}/signed-url:
+    get:
+      operationId: getApplicationDocumentUrl
+      summary: Lihat berkas KYC (verifikator)
+      description: Signed URL privat 5 menit untuk meninjau berkas pemohon (BC-32).
+      tags: [Backoffice]
+      parameters:
+        - name: applicationId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: documentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Signed URL.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/SignedUrlResult' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+
+  /backoffice/applications/{applicationId}/documents/{documentId}/review:
+    patch:
+      operationId: reviewApplicationDocument
+      summary: Review berkas (valid/invalid)
+      description: Tandai berkas VALID/INVALID + catatan (note wajib bila INVALID).
+      tags: [Backoffice]
+      parameters:
+        - name: applicationId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: documentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/DocumentReviewRequest' }
+      responses:
+        '200':
+          description: Berkas diperbarui.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/ApplicationDocument' }
+        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+
+  /backoffice/applications/{applicationId}/decision:
+    post:
+      operationId: decideApplication
+      summary: Keputusan verifikator
+      description: >-
+        Approve / reject / minta revisi (BC-09). APPROVE menjalankan QR-01 dalam satu transaksi
+        (merchant ACTIVE + MID/NMID/kode + QRIS statis). Gagal bila berkas belum ditinjau (DOCUMENTS_NOT_REVIEWED)
+        atau transisi tak sah (INVALID_STATUS_TRANSITION).
+      tags: [Backoffice]
+      parameters:
+        - name: applicationId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/VerifierDecisionRequest' }
+      responses:
+        '200':
+          description: Keputusan diterapkan.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/Application' }
+        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+
+  /backoffice/merchants:
+    get:
+      operationId: listMerchants
+      summary: Daftar merchant (backoffice)
+      description: Daftar merchant untuk pemantauan/admin.
+      tags: [Backoffice]
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema: { $ref: './openapi/components/schemas.yaml#/MerchantStatus' }
+        - $ref: './openapi/components/parameters.yaml#/PageParam'
+        - $ref: './openapi/components/parameters.yaml#/SizeParam'
+      responses:
+        '200':
+          description: Daftar berpaginasi.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        allOf:
+                          - $ref: './openapi/components/schemas.yaml#/PaginationMeta'
+                          - type: object
+                            properties:
+                              items:
+                                type: array
+                                items: { $ref: './openapi/components/schemas.yaml#/MerchantListItem' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+
+  /backoffice/merchants/{merchantId}/status:
+    patch:
+      operationId: setMerchantStatus
+      summary: Suspend / aktifkan merchant
+      description: Ubah status merchant ACTIVE/SUSPENDED (BC-04). Hanya dari backoffice; dicatat di audit (BC-33).
+      tags: [Backoffice]
+      parameters:
+        - name: merchantId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/MerchantStatusRequest' }
+      responses:
+        '200':
+          description: Status merchant diperbarui.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/Merchant' }
+        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+
+  # ================= QRIS (B2, OWNER) =================
+  /qris/static:
+    get:
+      operationId: getStaticQris
+      summary: QRIS statis merchant
+      description: QR statis + nama merchant + NMID (QR-02). 404 bila merchant belum ACTIVE.
+      tags: [QRIS]
+      responses:
+        '200':
+          description: QRIS statis.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/QrisStatic' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+
+  /qris/static/pdf:
+    get:
+      operationId: downloadStaticQrisPdf
+      summary: Unduh QRIS statis (PDF siap cetak)
+      description: PDF berisi QR + logo QRIS + nama merchant + NMID (QR-12).
+      tags: [QRIS]
+      responses:
+        '200':
+          description: Berkas PDF.
+          content:
+            application/pdf:
+              schema: { type: string, format: binary }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+
+  /qris/dynamic:
+    post:
+      operationId: createDynamicQris
+      summary: Terima Pembayaran (QRIS dinamis)
+      description: OWNER input nominal → QR dinamis 15 menit (QR-09/03). Membuat Payment PENDING (source=TERIMA_PEMBAYARAN, tanpa order).
+      tags: [QRIS]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/CreateDynamicQrisRequest' }
+      responses:
+        '201':
+          description: QR dinamis dibuat.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/DynamicQris' }
+        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+
+  # ================= Payments / Mutasi (B2, OWNER) =================
+  /payments:
+    get:
+      operationId: listPayments
+      summary: Mutasi pembayaran
+      description: Daftar pembayaran; filter sumber/status/tanggal; default hanya SUCCESS (QR-10). Rentang maks 6 bulan (BC-39).
+      tags: [Payments]
+      parameters:
+        - name: source
+          in: query
+          required: false
+          schema: { $ref: './openapi/components/schemas.yaml#/PaymentSource' }
+        - name: status
+          in: query
+          required: false
+          schema: { $ref: './openapi/components/schemas.yaml#/PaymentStatus' }
+        - $ref: './openapi/components/parameters.yaml#/DateFromParam'
+        - $ref: './openapi/components/parameters.yaml#/DateToParam'
+        - $ref: './openapi/components/parameters.yaml#/PageParam'
+        - $ref: './openapi/components/parameters.yaml#/SizeParam'
+      responses:
+        '200':
+          description: Daftar berpaginasi.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        allOf:
+                          - $ref: './openapi/components/schemas.yaml#/PaginationMeta'
+                          - type: object
+                            properties:
+                              items:
+                                type: array
+                                items: { $ref: './openapi/components/schemas.yaml#/PaymentListItem' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+
+  /payments/{paymentId}:
+    get:
+      operationId: getPayment
+      summary: Detail pembayaran
+      description: Nominal, waktu, referenceNo, partnerReferenceNo (dinamis), sumber, status, order# (bila POS), estimasi MDR (QR-11).
+      tags: [Payments]
+      parameters:
+        - name: paymentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Detail pembayaran.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/Payment' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+
+  /payments/{paymentId}/inquiry:
+    post:
+      operationId: inquiryPayment
+      summary: Cek pembayaran manual
+      description: Panggil inquiry qr-mpm-query; bila 00 diperbarui seperti callback valid (POS-14, QR-14).
+      tags: [Payments]
+      parameters:
+        - name: paymentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Hasil inquiry.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/InquiryResult' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+
+  /payments/{paymentId}/cancel:
+    post:
+      operationId: cancelPayment
+      summary: Batalkan pembayaran PENDING
+      description: Batalkan QRIS dinamis Terima Pembayaran yang masih PENDING (QR-09). Tak berlaku untuk order POS (pakai pembatalan order).
+      tags: [Payments]
+      parameters:
+        - name: paymentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Dibatalkan.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/Payment' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+
+  # ================= Webhook SNAP (B2, inbound; bentuk SNAP, bukan envelope) =================
+  /snap/v1.0/access-token/b2b:
+    post:
+      operationId: snapAccessToken
+      summary: Terbitkan token B2B (SNAP)
+      description: Penyedia minta access token B2B; verifikasi SHA256withRSA atas clientId|X-TIMESTAMP (QR-05 langkah 1). Token berlaku 15 menit.
+      tags: [Webhook]
+      security:
+        - snapClientKey: []
+          snapTimestamp: []
+          snapSignature: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [grantType]
+              properties:
+                grantType: { type: string, const: client_credentials }
+      responses:
+        '200':
+          description: Token terbit (atau kode galat SNAP).
+          content:
+            application/json:
+              schema: { $ref: './openapi/components/schemas.yaml#/SnapTokenResponse' }
+        '401':
+          description: Tanda tangan/klien tidak valid (SNAP).
+          content:
+            application/json:
+              schema: { $ref: './openapi/components/schemas.yaml#/SnapNotificationResponse' }
+
+  /snap/v1.0/qr-mpm-payment-notify:
+    post:
+      operationId: snapPaymentNotify
+      summary: Notifikasi pembayaran (SNAP)
+      description: >-
+        Callback pembayaran QRIS. Verifikasi Bearer token + HMAC-SHA512 atas
+        HTTPMethod:path:token:hex(SHA256(minified body)):X-TIMESTAMP. Idempoten per X-EXTERNAL-ID.
+        Dinamis: nominal wajib cocok (mismatch → NEEDS_REVIEW, QR-13). Statis: nominal apa pun diterima (QR-07).
+      tags: [Webhook]
+      security:
+        - snapAccessToken: []
+          snapTimestamp: []
+          snapSignature: []
+          snapExternalId: []
+          snapPartnerId: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/SnapPaymentNotification' }
+      responses:
+        '200':
+          description: Diterima/diproses (atau dicatat late/duplikat) — kode SNAP di body.
+          content:
+            application/json:
+              schema: { $ref: './openapi/components/schemas.yaml#/SnapNotificationResponse' }
+        '400':
+          description: Format/field wajib salah (4005201/4005202).
+          content:
+            application/json:
+              schema: { $ref: './openapi/components/schemas.yaml#/SnapNotificationResponse' }
+        '401':
+          description: Token/tanda tangan tidak valid.
+          content:
+            application/json:
+              schema: { $ref: './openapi/components/schemas.yaml#/SnapNotificationResponse' }
+
+  # ================= POS - Feature (B3, OWNER) =================
+  /pos/status:
+    get:
+      operationId: getPosStatus
+      summary: Status modul POS
+      tags: [POS - Feature]
+      responses:
+        '200':
+          description: Status POS.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          posActive: { type: boolean }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+
+  /pos/activate:
+    post:
+      operationId: activatePos
+      summary: Aktifkan modul POS
+      description: OWNER mengaktifkan POS; menu POS langsung muncul tanpa re-login (FEAT-01).
+      tags: [POS - Feature]
+      responses:
+        '200':
+          description: POS aktif.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          posActive: { type: boolean, const: true }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+
+  /pos/deactivate:
+    post:
+      operationId: deactivatePos
+      summary: Nonaktifkan modul POS
+      description: Ditolak bila masih ada order QRIS PENDING (FEAT-03). Sukses → kasir dinonaktifkan, sesi dicabut, data produk/penjualan tetap.
+      tags: [POS - Feature]
+      responses:
+        '200':
+          description: POS nonaktif.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          posActive: { type: boolean, const: false }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+
+  # ================= POS - Catalog (B3, OWNER) =================
+  /pos/categories:
+    get:
+      operationId: listCategories
+      summary: Daftar kategori
+      tags: [POS - Catalog]
+      responses:
+        '200':
+          description: Daftar kategori.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: './openapi/components/schemas.yaml#/Category' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+    post:
+      operationId: createCategory
+      summary: Buat kategori
+      description: Nama unik per merchant (PRD-01).
+      tags: [POS - Catalog]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/CategoryRequest' }
+      responses:
+        '201':
+          description: Kategori dibuat.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/Category' }
+        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+
+  /pos/categories/{categoryId}:
+    patch:
+      operationId: updateCategory
+      summary: Ubah kategori
+      tags: [POS - Catalog]
+      parameters:
+        - name: categoryId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/CategoryRequest' }
+      responses:
+        '200':
+          description: Kategori diubah.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/Category' }
+        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+    delete:
+      operationId: deleteCategory
+      summary: Hapus kategori
+      description: Ditolak bila masih berisi produk (CATEGORY_NOT_EMPTY, BC-25).
+      tags: [POS - Catalog]
+      parameters:
+        - name: categoryId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '204': { description: Terhapus. }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+
+  /pos/products:
+    get:
+      operationId: listProducts
+      summary: Daftar produk
+      description: Cari nama/SKU; filter kategori & status; paginasi 20 (PRD-07).
+      tags: [POS - Catalog]
+      parameters:
+        - name: search
+          in: query
+          required: false
+          schema: { type: string }
+        - name: categoryId
+          in: query
+          required: false
+          schema: { type: string, format: uuid }
+        - name: active
+          in: query
+          required: false
+          schema: { type: boolean }
+        - $ref: './openapi/components/parameters.yaml#/PageParam'
+        - $ref: './openapi/components/parameters.yaml#/SizeParam'
+      responses:
+        '200':
+          description: Daftar berpaginasi.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        allOf:
+                          - $ref: './openapi/components/schemas.yaml#/PaginationMeta'
+                          - type: object
+                            properties:
+                              items:
+                                type: array
+                                items: { $ref: './openapi/components/schemas.yaml#/Product' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+    post:
+      operationId: createProduct
+      summary: Buat produk
+      description: Nama unik per merchant; SKU unik bila diisi; harga jual ≥ Rp1 (PRD-02).
+      tags: [POS - Catalog]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/ProductRequest' }
+      responses:
+        '201':
+          description: Produk dibuat.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/Product' }
+        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+
+  /pos/products/import:
+    post:
+      operationId: importProductsCsv
+      summary: Impor produk via CSV (web)
+      description: Template disediakan; baris gagal dilaporkan tanpa membatalkan yang valid (PRD-09).
+      tags: [POS - Catalog]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+      responses:
+        '200':
+          description: Hasil impor.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/CsvImportResult' }
+        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '415': { $ref: './openapi/components/responses.yaml#/UnsupportedMediaType' }
+
+  /pos/products/{productId}:
+    get:
+      operationId: getProduct
+      summary: Detail produk
+      tags: [POS - Catalog]
+      parameters:
+        - name: productId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Detail produk.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/Product' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+    patch:
+      operationId: updateProduct
+      summary: Ubah produk
+      tags: [POS - Catalog]
+      parameters:
+        - name: productId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/ProductRequest' }
+      responses:
+        '200':
+          description: Produk diubah.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/Product' }
+        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+    delete:
+      operationId: deleteProduct
+      summary: Hapus produk
+      description: Produk yang pernah terjual tak bisa dihapus (nonaktifkan saja) (BC-25).
+      tags: [POS - Catalog]
+      parameters:
+        - name: productId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '204': { description: Terhapus. }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+
+  /pos/products/{productId}/status:
+    patch:
+      operationId: setProductStatus
+      summary: Aktif/nonaktifkan produk
+      description: Nonaktif tak muncul di grid POS, tetap di riwayat (PRD-03).
+      tags: [POS - Catalog]
+      parameters:
+        - name: productId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/ProductStatusRequest' }
+      responses:
+        '200':
+          description: Status produk diubah.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/Product' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+
+  /pos/products/{productId}/images:
+    post:
+      operationId: uploadProductImage
+      summary: Unggah foto produk
+      description: Maks 3 foto, masing-masing ≤2MB (PRD-02). PRODUCT_IMAGE_LIMIT bila melebihi.
+      tags: [POS - Catalog]
+      parameters:
+        - name: productId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+      responses:
+        '201':
+          description: Foto diunggah.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/ProductImage' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+        '413': { $ref: './openapi/components/responses.yaml#/PayloadTooLarge' }
+        '415': { $ref: './openapi/components/responses.yaml#/UnsupportedMediaType' }
+
+  /pos/products/{productId}/images/{imageId}:
+    delete:
+      operationId: deleteProductImage
+      summary: Hapus foto produk
+      tags: [POS - Catalog]
+      parameters:
+        - name: productId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: imageId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '204': { description: Terhapus. }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+
+  # ================= POS - Stock (B3, OWNER) =================
+  /pos/products/{productId}/stock:
+    post:
+      operationId: adjustStock
+      summary: Tambah / koreksi stok
+      description: IN atau ADJUSTMENT dengan catatan; hasil tak boleh negatif (PRD-04). Tercatat di riwayat stok.
+      tags: [POS - Stock]
+      parameters:
+        - name: productId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/StockAdjustRequest' }
+      responses:
+        '200':
+          description: Stok diperbarui.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/Product' }
+        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+
+  /pos/products/{productId}/stock/history:
+    get:
+      operationId: getStockHistory
+      summary: Riwayat stok produk
+      description: Setiap perubahan mencatat tipe, jumlah, sebelum/sesudah, pelaku, waktu, ref order (PRD-05). Immutable (BC-33).
+      tags: [POS - Stock]
+      parameters:
+        - name: productId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: './openapi/components/parameters.yaml#/PageParam'
+        - $ref: './openapi/components/parameters.yaml#/SizeParam'
+      responses:
+        '200':
+          description: Riwayat berpaginasi.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        allOf:
+                          - $ref: './openapi/components/schemas.yaml#/PaginationMeta'
+                          - type: object
+                            properties:
+                              items:
+                                type: array
+                                items: { $ref: './openapi/components/schemas.yaml#/StockHistoryItem' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+
+  /pos/stock/low:
+    get:
+      operationId: listLowStock
+      summary: Produk stok menipis
+      description: Produk dengan stok ≤ ambang minimum (PRD-06).
+      tags: [POS - Stock]
+      responses:
+        '200':
+          description: Daftar stok menipis.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: './openapi/components/schemas.yaml#/LowStockItem' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+
+  # ================= POS - Cashier (B3, OWNER) =================
+  /pos/cashiers:
+    get:
+      operationId: listCashiers
+      summary: Daftar kasir
+      description: Nama, username, status, login terakhir (CSH-01).
+      tags: [POS - Cashier]
+      responses:
+        '200':
+          description: Daftar kasir.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: './openapi/components/schemas.yaml#/Cashier' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+    post:
+      operationId: createCashier
+      summary: Buat akun kasir
+      description: Sistem generate username (kodemerchant.nama, unik global); password awal wajib diganti saat login pertama (AUTH-05).
+      tags: [POS - Cashier]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/CashierCreateRequest' }
+      responses:
+        '201':
+          description: Kasir dibuat (password awal ditampilkan sekali).
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/CashierCreateResult' }
+        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+
+  /pos/cashiers/{cashierId}:
+    get:
+      operationId: getCashier
+      summary: Detail kasir
+      tags: [POS - Cashier]
+      parameters:
+        - name: cashierId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Detail kasir.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/Cashier' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+    patch:
+      operationId: updateCashier
+      summary: Ubah nama kasir
+      description: Rename; username immutable (CSH-02).
+      tags: [POS - Cashier]
+      parameters:
+        - name: cashierId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/CashierUpdateRequest' }
+      responses:
+        '200':
+          description: Kasir diperbarui.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/Cashier' }
+        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+
+  /pos/cashiers/{cashierId}/reset-password:
+    post:
+      operationId: resetCashierPassword
+      summary: Reset password kasir
+      description: OWNER reset; password baru wajib diganti kasir saat login berikutnya (CSH-02).
+      tags: [POS - Cashier]
+      parameters:
+        - name: cashierId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Password direset (ditampilkan sekali).
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          initialPassword: { type: string }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+
+  /pos/cashiers/{cashierId}/status:
+    patch:
+      operationId: setCashierStatus
+      summary: Aktif/nonaktifkan kasir
+      description: Nonaktif = tak bisa login, sesi dicabut; username tak bisa dipakai ulang (CSH-03).
+      tags: [POS - Cashier]
+      parameters:
+        - name: cashierId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/CashierStatusRequest' }
+      responses:
+        '200':
+          description: Status kasir diubah.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/Cashier' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+
+  /pos/cashiers/{cashierId}/login-history:
+    get:
+      operationId: getCashierLoginHistory
+      summary: Riwayat login kasir
+      description: Waktu & perangkat tiap login (CSH-01).
+      tags: [POS - Cashier]
+      parameters:
+        - name: cashierId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: './openapi/components/parameters.yaml#/PageParam'
+        - $ref: './openapi/components/parameters.yaml#/SizeParam'
+      responses:
+        '200':
+          description: Riwayat login berpaginasi.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        allOf:
+                          - $ref: './openapi/components/schemas.yaml#/PaginationMeta'
+                          - type: object
+                            properties:
+                              items:
+                                type: array
+                                items: { $ref: './openapi/components/schemas.yaml#/CashierLoginHistoryItem' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+
+  # ================= POS - Orders (B3) =================
+  /pos/cart/validate:
+    post:
+      operationId: validateCart
+      summary: Validasi keranjang
+      description: Ambil harga/stok terkini; tolak bila berubah; stok = stok − reservasi QRIS PENDING (POS-02/03).
+      tags: [POS - Orders]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/CartValidateRequest' }
+      responses:
+        '200':
+          description: Hasil validasi.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/CartValidateResult' }
+        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+
+  /pos/orders/checkout/cash:
+    post:
+      operationId: checkoutCash
+      summary: Checkout tunai
+      description: Bayar tunai ≥ total; hitung kembalian; order langsung PAID (POS-03). Konkurensi stok di-handle server.
+      tags: [POS - Orders]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/CheckoutCashRequest' }
+      responses:
+        '201':
+          description: Order PAID.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/Order' }
+        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+
+  /pos/orders/checkout/qris:
+    post:
+      operationId: checkoutQris
+      summary: Checkout QRIS
+      description: Buat order PENDING + QR dinamis 15 menit; stok direservasi (POS-04).
+      tags: [POS - Orders]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/CheckoutQrisRequest' }
+      responses:
+        '201':
+          description: Order PENDING + QR dinamis.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/Order' }
+        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+
+  /pos/orders:
+    get:
+      operationId: listOrders
+      summary: Riwayat transaksi
+      description: OWNER lihat semua kasir (POS-07); CASHIER hanya miliknya (POS-13). Filter tanggal/status/metode/kasir; rentang maks 6 bulan (BC-39).
+      tags: [POS - Orders]
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema: { $ref: './openapi/components/schemas.yaml#/OrderStatus' }
+        - name: method
+          in: query
+          required: false
+          schema: { $ref: './openapi/components/schemas.yaml#/PaymentMethod' }
+        - name: cashierId
+          in: query
+          required: false
+          schema: { type: string, format: uuid }
+        - $ref: './openapi/components/parameters.yaml#/DateFromParam'
+        - $ref: './openapi/components/parameters.yaml#/DateToParam'
+        - $ref: './openapi/components/parameters.yaml#/PageParam'
+        - $ref: './openapi/components/parameters.yaml#/SizeParam'
+      responses:
+        '200':
+          description: Daftar berpaginasi.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        allOf:
+                          - $ref: './openapi/components/schemas.yaml#/PaginationMeta'
+                          - type: object
+                            properties:
+                              items:
+                                type: array
+                                items: { $ref: './openapi/components/schemas.yaml#/OrderListItem' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+
+  /pos/orders/{orderId}:
+    get:
+      operationId: getOrder
+      summary: Detail order
+      tags: [POS - Orders]
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Detail order.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/Order' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+
+  /pos/orders/{orderId}/cancel:
+    post:
+      operationId: cancelOrder
+      summary: Batalkan order QRIS PENDING
+      description: PENDING → CANCELLED; stok reservasi dilepas (POS-05). Kasir hanya order sendiri; OWNER semua.
+      tags: [POS - Orders]
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Dibatalkan.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/Order' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+
+  /pos/orders/{orderId}/reopen:
+    post:
+      operationId: reopenOrder
+      summary: Buka kembali order QRIS PENDING
+      description: Tampilkan QR + sisa validitas; sesi berakhir tak otomatis membatalkan (POS-17).
+      tags: [POS - Orders]
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Order PENDING + QR.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/Order' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+
+  /pos/orders/{orderId}/receipt:
+    get:
+      operationId: getReceipt
+      summary: Struk digital
+      description: Data struk (nama merchant, nomor transaksi, kasir, item, total, metode, tunai+kembalian) (POS-06). Unduh gambar/PDF via Accept.
+      tags: [POS - Orders]
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Struk.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/Order' }
+            application/pdf:
+              schema: { type: string, format: binary }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+
+  /pos/orders/{orderId}/refund:
+    post:
+      operationId: refundOrder
+      summary: Refund order (OWNER)
+      description: Order penuh; alasan wajib; ≤7 hari WIB; stok dikembalikan; dicatat di riwayat. QRIS = log saja (tanpa reversal dana) (POS-10).
+      tags: [POS - Orders]
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/RefundRequest' }
+      responses:
+        '200':
+          description: Order REFUNDED.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/Order' }
+        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+
+  # ================= POS - Reports (B3, OWNER) =================
+  /pos/reports/sales:
+    get:
+      operationId: getSalesReport
+      summary: Laporan penjualan
+      description: Per hari/rentang — kotor, diskon, bersih, jumlah transaksi, tunai vs QRIS, 5 produk teratas, estimasi laba kotor (POS-08/11).
+      tags: [POS - Orders]
+      parameters:
+        - $ref: './openapi/components/parameters.yaml#/DateFromParam'
+        - $ref: './openapi/components/parameters.yaml#/DateToParam'
+      responses:
+        '200':
+          description: Laporan penjualan.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/SalesReport' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+
+  /pos/reports/cashiers:
+    get:
+      operationId: getCashierSalesReport
+      summary: Penjualan per kasir
+      description: Penjualan bersih, jumlah transaksi, total tunai per kasir untuk rekonsiliasi (POS-12).
+      tags: [POS - Orders]
+      parameters:
+        - $ref: './openapi/components/parameters.yaml#/DateFromParam'
+        - $ref: './openapi/components/parameters.yaml#/DateToParam'
+      responses:
+        '200':
+          description: Penjualan per kasir.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: './openapi/components/schemas.yaml#/CashierSalesReportItem' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+
+  # ================= Analytics (B4, OWNER) =================
+  /analytics/revenue:
+    get:
+      operationId: getRevenueDashboard
+      summary: Dashboard pendapatan
+      description: Total hari ini/7/30 hari (SUCCESS), jumlah transaksi, rata-rata, grafik harian (ANL-01). Hanya pembayaran SUCCESS (BC-40).
+      tags: [Analytics]
+      responses:
+        '200':
+          description: Ringkasan pendapatan.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/RevenueSummary' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+
+  /analytics/busy-hours:
+    get:
+      operationId: getBusyHours
+      summary: Jam sibuk
+      description: Distribusi transaksi per jam selama 7 hari (ANL-02).
+      tags: [Analytics]
+      responses:
+        '200':
+          description: Distribusi jam.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/BusyHours' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+
+  /analytics/by-source:
+    get:
+      operationId: getRevenueBySource
+      summary: Rincian per sumber
+      description: Total & jumlah per sumber (QRIS statis, Terima Pembayaran, POS bila aktif) (ANL-04).
+      tags: [Analytics]
+      parameters:
+        - $ref: './openapi/components/parameters.yaml#/DateFromParam'
+        - $ref: './openapi/components/parameters.yaml#/DateToParam'
+      responses:
+        '200':
+          description: Rincian per sumber.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/SourceBreakdown' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+
+  /analytics/revenue/export:
+    get:
+      operationId: exportMonthlyRecap
+      summary: Unduh rekap bulanan
+      description: Rekap pemasukan + penjualan (bila POS aktif) sebagai PDF/CSV (ANL-03).
+      tags: [Analytics]
+      parameters:
+        - name: month
+          in: query
+          required: true
+          schema: { type: string, pattern: '^[0-9]{4}-[0-9]{2}$', example: '2026-12' }
+        - name: format
+          in: query
+          required: false
+          schema: { type: string, enum: [pdf, csv], default: pdf }
+      responses:
+        '200':
+          description: Berkas rekap.
+          content:
+            application/pdf:
+              schema: { type: string, format: binary }
+            text/csv:
+              schema: { type: string }
+        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+
+  # ================= Notifications (B4) =================
+  /notifications:
+    get:
+      operationId: listNotifications
+      summary: Pusat notifikasi
+      description: Daftar notifikasi read/unread (NOTIF-04).
+      tags: [Notifications]
+      parameters:
+        - name: unreadOnly
+          in: query
+          required: false
+          schema: { type: boolean, default: false }
+        - $ref: './openapi/components/parameters.yaml#/PageParam'
+        - $ref: './openapi/components/parameters.yaml#/SizeParam'
+      responses:
+        '200':
+          description: Daftar berpaginasi.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        allOf:
+                          - $ref: './openapi/components/schemas.yaml#/PaginationMeta'
+                          - type: object
+                            properties:
+                              items:
+                                type: array
+                                items: { $ref: './openapi/components/schemas.yaml#/NotificationItem' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+
+  /notifications/read-all:
+    post:
+      operationId: markAllNotificationsRead
+      summary: Tandai semua dibaca
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Semua ditandai dibaca.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          updated: { type: integer }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+
+  /notifications/{notificationId}/read:
+    patch:
+      operationId: markNotificationRead
+      summary: Tandai satu notifikasi dibaca
+      tags: [Notifications]
+      parameters:
+        - name: notificationId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Ditandai dibaca.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/NotificationItem' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+
+  # ================= Reference / master data (B4) =================
+  /reference/business-types:
+    get:
+      operationId: listBusinessTypes
+      summary: Jenis usaha (→ MCC)
+      description: Lookup jenis usaha untuk onboarding (semua pengguna terautentikasi).
+      tags: [Reference]
+      responses:
+        '200':
+          description: Daftar jenis usaha.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: './openapi/components/schemas.yaml#/BusinessType' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+    post:
+      operationId: createBusinessType
+      summary: Tambah jenis usaha (SUPER_ADMIN)
+      description: Kelola master data; pada praktiknya di-seed via migrasi (BC-41).
+      tags: [Reference]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/BusinessTypeRequest' }
+      responses:
+        '201':
+          description: Dibuat.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/BusinessType' }
+        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+
+  /reference/cities:
+    get:
+      operationId: listCities
+      summary: Kota/kabupaten (→ label QRIS)
+      tags: [Reference]
+      responses:
+        '200':
+          description: Daftar kota.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: './openapi/components/schemas.yaml#/City' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+    post:
+      operationId: createCity
+      summary: Tambah kota (SUPER_ADMIN)
+      tags: [Reference]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/CityRequest' }
+      responses:
+        '201':
+          description: Dibuat.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/City' }
+        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+
+  /reference/mdr-tariffs:
+    get:
+      operationId: listMdrTariffs
+      summary: Tarif MDR
+      description: Tarif MDR per skala & tanggal berlaku; estimasi pakai tarif aktif pada tanggal transaksi (QR-08, BC-41).
+      tags: [Reference]
+      responses:
+        '200':
+          description: Daftar tarif.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: './openapi/components/schemas.yaml#/MdrTariff' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+    post:
+      operationId: createMdrTariff
+      summary: Tambah tarif MDR (SUPER_ADMIN)
+      tags: [Reference]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/MdrTariffRequest' }
+      responses:
+        '201':
+          description: Dibuat.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/MdrTariff' }
+        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+
+  /reference/nominal-limits:
+    get:
+      operationId: getNominalLimits
+      summary: Batas nominal transaksi QRIS
+      description: Min/maks nominal (BC-37).
+      tags: [Reference]
+      responses:
+        '200':
+          description: Batas nominal.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/NominalLimit' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: 'JWT access token (TTL 15 menit). Kirim sebagai header `Authorization: Bearer <token>`.'
+    # ----- SNAP BI (webhook inbound dari penyedia/simulator; QR-05) -----
+    snapAccessToken:
+      type: http
+      scheme: bearer
+      description: Token B2B dari /access-token/b2b (Bearer).
+    snapClientKey:
+      type: apiKey
+      in: header
+      name: X-CLIENT-KEY
+      description: Client key penyedia (untuk /access-token/b2b).
+    snapTimestamp:
+      type: apiKey
+      in: header
+      name: X-TIMESTAMP
+      description: Stempel waktu ISO 8601 (toleransi QRIS_WEBHOOK_TOLERANCE_SEC).
+    snapSignature:
+      type: apiKey
+      in: header
+      name: X-SIGNATURE
+      description: 'Tanda tangan: SHA256withRSA (token) / HMAC-SHA512 (notifikasi) (QR-05).'
+    snapExternalId:
+      type: apiKey
+      in: header
+      name: X-EXTERNAL-ID
+      description: ID idempotensi; ID sama = respons sama tanpa proses ulang (QR-05).
+    snapPartnerId:
+      type: apiKey
+      in: header
+      name: X-PARTNER-ID
+      description: Identitas partner penyedia.

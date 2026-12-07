@@ -1,0 +1,1119 @@
+# Komponen schema BERSAMA — kosakata fondasi kontrak wondr Merchant.
+# Enum di sini adalah SUMBER KEBENARAN; src/constants/enums.js mengikutinya (diselaraskan di M0).
+# Perubahan vs enum boilerplate ditandai "REKONSILIASI".
+
+# =========================================================================
+# Envelope respons (sesuai src/utils/response.js)
+# =========================================================================
+ErrorItem:
+  type: object
+  required: [code, message]
+  additionalProperties: false
+  properties:
+    code:
+      $ref: '#/ErrorCode'
+    field:
+      type: [string, 'null']
+      description: Nama field penyebab (camelCase, mis. `items[0].qty`), atau null bila tidak spesifik.
+      example: email
+    message:
+      type: string
+      example: Format email tidak valid.
+
+ErrorEnvelope:
+  type: object
+  description: Bentuk respons galat seragam untuk SEMUA endpoint di bawah `apiPrefix`.
+  required: [success, data, message, errors]
+  additionalProperties: false
+  properties:
+    success:
+      type: boolean
+      const: false
+    data:
+      type: 'null'
+    message:
+      type: string
+      example: Validasi gagal.
+    errors:
+      type: array
+      items:
+        $ref: '#/ErrorItem'
+
+SuccessEnvelope:
+  type: object
+  description: >-
+    Envelope sukses generik. Endpoint domain menspesialisasi `data` dengan
+    `allOf: [SuccessEnvelope, { properties: { data: <SchemaKhusus> } }]`.
+  required: [success, data, message, errors]
+  properties:
+    success:
+      type: boolean
+      const: true
+    data:
+      description: Muatan spesifik per-endpoint (objek, array, atau null).
+    message:
+      type: string
+      example: OK
+    errors:
+      type: 'null'
+
+PaginationMeta:
+  type: object
+  description: Bentuk `data` untuk daftar berpaginasi (sesuai helper `paged()`).
+  required: [items, page, size, totalItems, totalPages]
+  properties:
+    items:
+      type: array
+      items: {}
+    page:
+      type: integer
+      minimum: 1
+      example: 1
+    size:
+      type: integer
+      minimum: 1
+      example: 20
+    totalItems:
+      type: integer
+      minimum: 0
+      example: 42
+    totalPages:
+      type: integer
+      minimum: 0
+      example: 3
+
+# =========================================================================
+# Enum domain (hasil rekonsiliasi PRD)
+# =========================================================================
+Role:
+  type: string
+  description: Peran pengguna. MERCHANT=[OWNER,CASHIER]; BACKOFFICE=[VERIFIER,SUPER_ADMIN].
+  enum: [OWNER, CASHIER, VERIFIER, SUPER_ADMIN]
+
+ApplicationStatus:
+  type: string
+  description: Status pengajuan onboarding (BC-06). Transisi DRAFT→SUBMITTED→IN_REVIEW→{APPROVED,NEED_REVISION,REJECTED}; NEED_REVISION→SUBMITTED.
+  enum: [DRAFT, SUBMITTED, IN_REVIEW, NEED_REVISION, APPROVED, REJECTED]
+
+MerchantStatus:
+  type: string
+  description: Status operasional merchant setelah APPROVED (BC-04). SUSPENDED hanya dari backoffice.
+  enum: [ACTIVE, SUSPENDED]
+
+DocumentType:
+  type: string
+  description: Jenis berkas KYC/KYB (ONB-03).
+  enum: [KTP, SELFIE_KTP, NPWP, NIB, STORE_FRONT, PRODUCT_PHOTO]
+
+DocumentReviewStatus:
+  type: string
+  description: Hasil review berkas oleh verifikator.
+  enum: [PENDING, VALID, INVALID]
+
+OrderStatus:
+  type: string
+  description: Status order POS (BC-22). Tunai→PAID; QRIS PENDING→{PAID,EXPIRED,CANCELLED}; PAID→REFUNDED.
+  enum: [PENDING, PAID, EXPIRED, CANCELLED, REFUNDED]
+
+OrderSource:
+  type: string
+  description: >-
+    REKONSILIASI: boilerplate `{POS, STATIC_QRIS}` → `{POS}`. Order HANYA lahir dari POS
+    (BC-12/13). Sumber pembayaran non-order dipindah ke `PaymentSource`.
+  enum: [POS]
+
+PaymentSource:
+  type: string
+  description: >-
+    REKONSILIASI (baru): sumber pembayaran (BC-12/13). STATIC_QRIS & TERIMA_PEMBAYARAN
+    tidak pernah jadi order; POS menautkan pembayaran ke order.
+  enum: [STATIC_QRIS, TERIMA_PEMBAYARAN, POS]
+
+PaymentMethod:
+  type: string
+  description: Metode bayar. CASH hanya pada order POS; QRIS pada semua sumber.
+  enum: [CASH, QRIS]
+
+PaymentStatus:
+  type: string
+  description: >-
+    REKONSILIASI: boilerplate `{PENDING,SUCCESS,FAILED,EXPIRED}` → PRD (BC-40). `FAILED` dibuang
+    (callback gagal QR-15 = log-only, bukan status). Hanya SUCCESS dihitung di dashboard/analitik/mutasi default.
+  enum: [PENDING, SUCCESS, EXPIRED, CANCELLED, NEEDS_REVIEW]
+
+StockMovementType:
+  type: string
+  description: >-
+    REKONSILIASI: boilerplate `{IN,SALE,RESERVE,RELEASE,ADJUSTMENT}` → PRD (PRD-05). `RESERVE` dibuang
+    (reservasi QRIS dihitung via order PENDING, bukan baris history); `REFUND` ditambah.
+  enum: [IN, SALE, ADJUSTMENT, RELEASE, REFUND]
+
+OtpPurpose:
+  type: string
+  description: Tujuan OTP (AUTH-02/04).
+  enum: [REGISTRATION, PASSWORD_RESET]
+
+NotificationType:
+  type: string
+  description: Jenis notifikasi (NOTIF-01/03, PRD-06).
+  enum:
+    - APPLICATION_SUBMITTED
+    - APPLICATION_IN_REVIEW
+    - APPLICATION_NEED_REVISION
+    - APPLICATION_APPROVED
+    - APPLICATION_REJECTED
+    - PAYMENT_RECEIVED
+    - LOW_STOCK
+
+# =========================================================================
+# Tabel kode galat (errors[].code) — SUMBER KEBENARAN untuk src/constants/error-codes.js
+# =========================================================================
+ErrorCode:
+  type: string
+  description: |
+    Kode galat stabil. Pemetaan ke HTTP:
+    - 400: VALIDATION_ERROR, OTP_INVALID, OTP_EXPIRED, APPLICATION_INCOMPLETE, CASH_INSUFFICIENT
+    - 401: UNAUTHORIZED, TOKEN_EXPIRED, INVALID_CREDENTIALS, REFRESH_TOKEN_INVALID, INVALID_SIGNATURE
+    - 403: FORBIDDEN, ACCOUNT_NOT_VERIFIED, ACCOUNT_INACTIVE, MERCHANT_SUSPENDED, APPLICATION_LOCKED_BY_OTHER
+    - 404: NOT_FOUND, APPLICATION_NOT_FOUND
+    - 409: INVALID_STATUS_TRANSITION, EMAIL_ALREADY_USED, PHONE_ALREADY_USED, SKU_ALREADY_USED,
+           CATEGORY_NAME_ALREADY_USED, CATEGORY_NOT_EMPTY, ACTIVE_APPLICATION_EXISTS,
+           DOCUMENT_NOT_REVISABLE, DOCUMENTS_NOT_REVIEWED, INSUFFICIENT_STOCK, PRODUCT_INACTIVE, PRODUCT_IMAGE_LIMIT
+    - 413: FILE_TOO_LARGE
+    - 415: UNSUPPORTED_FILE_TYPE
+    - 423: ACCOUNT_LOCKED
+    - 429: RATE_LIMITED, OTP_RESEND_LIMIT
+    - 500: INTERNAL_ERROR
+  enum:
+    - VALIDATION_ERROR
+    - OTP_INVALID
+    - OTP_EXPIRED
+    - APPLICATION_INCOMPLETE
+    - CASH_INSUFFICIENT
+    - UNAUTHORIZED
+    - TOKEN_EXPIRED
+    - INVALID_CREDENTIALS
+    - REFRESH_TOKEN_INVALID
+    - INVALID_SIGNATURE
+    - FORBIDDEN
+    - ACCOUNT_NOT_VERIFIED
+    - ACCOUNT_INACTIVE
+    - MERCHANT_SUSPENDED
+    - APPLICATION_LOCKED_BY_OTHER
+    - NOT_FOUND
+    - APPLICATION_NOT_FOUND
+    - INVALID_STATUS_TRANSITION
+    - EMAIL_ALREADY_USED
+    - PHONE_ALREADY_USED
+    - SKU_ALREADY_USED
+    - CATEGORY_NAME_ALREADY_USED
+    - CATEGORY_NOT_EMPTY
+    - ACTIVE_APPLICATION_EXISTS
+    - DOCUMENT_NOT_REVISABLE
+    - DOCUMENTS_NOT_REVIEWED
+    - INSUFFICIENT_STOCK
+    - PRODUCT_INACTIVE
+    - PRODUCT_IMAGE_LIMIT
+    - FILE_TOO_LARGE
+    - UNSUPPORTED_FILE_TYPE
+    - ACCOUNT_LOCKED
+    - RATE_LIMITED
+    - OTP_RESEND_LIMIT
+    - INTERNAL_ERROR
+
+# =========================================================================
+# B1 — IDENTITAS & SIKLUS HIDUP
+# =========================================================================
+
+# ---------- Auth: request ----------
+RegisterRequest:
+  type: object
+  required: [name, email, phone, password]
+  additionalProperties: false
+  properties:
+    name: { type: string, minLength: 1, maxLength: 100, example: Budi Santoso }
+    email: { type: string, format: email, example: budi@contoh.id }
+    phone:
+      type: string
+      pattern: '^08[0-9]{8,13}$'
+      description: Nomor HP Indonesia diawali 08 (AUTH-01).
+      example: '081234567890'
+    password:
+      type: string
+      minLength: 8
+      description: Minimal 8 karakter, mengandung huruf dan angka (AUTH-01).
+      example: rahasia123
+
+OtpVerifyRequest:
+  type: object
+  required: [email, otp, purpose]
+  additionalProperties: false
+  properties:
+    email: { type: string, format: email }
+    otp: { type: string, pattern: '^[0-9]{6}$', example: '123456' }
+    purpose: { $ref: '#/OtpPurpose' }
+
+OtpResendRequest:
+  type: object
+  required: [email, purpose]
+  additionalProperties: false
+  properties:
+    email: { type: string, format: email }
+    purpose: { $ref: '#/OtpPurpose' }
+
+LoginRequest:
+  type: object
+  required: [identifier, password]
+  additionalProperties: false
+  properties:
+    identifier: { type: string, description: Email atau nomor HP OWNER (AUTH-07)., example: budi@contoh.id }
+    password: { type: string, example: rahasia123 }
+
+CashierLoginRequest:
+  type: object
+  required: [username, password]
+  additionalProperties: false
+  properties:
+    username: { type: string, description: Username kasir (format kodemerchant.nama) (AUTH-08)., example: a1b2.budi }
+    password: { type: string }
+
+RefreshRequest:
+  type: object
+  required: [refreshToken]
+  additionalProperties: false
+  properties:
+    refreshToken: { type: string }
+
+LogoutRequest:
+  type: object
+  required: [refreshToken]
+  additionalProperties: false
+  properties:
+    refreshToken: { type: string }
+
+ForgotPasswordRequest:
+  type: object
+  required: [email]
+  additionalProperties: false
+  properties:
+    email: { type: string, format: email }
+
+ResetPasswordRequest:
+  type: object
+  required: [email, otp, newPassword]
+  additionalProperties: false
+  properties:
+    email: { type: string, format: email }
+    otp: { type: string, pattern: '^[0-9]{6}$' }
+    newPassword: { type: string, minLength: 8 }
+
+ChangePasswordRequest:
+  type: object
+  required: [oldPassword, newPassword]
+  additionalProperties: false
+  properties:
+    oldPassword: { type: string }
+    newPassword: { type: string, minLength: 8 }
+
+# ---------- Auth: response ----------
+TokenPair:
+  type: object
+  required: [accessToken, refreshToken, tokenType, expiresIn]
+  properties:
+    accessToken: { type: string }
+    refreshToken: { type: string, description: 'Token opaque, disimpan server-side (revocable).' }
+    tokenType: { type: string, const: Bearer }
+    expiresIn: { type: integer, description: 'Detik masa berlaku access token (900). OWNER refresh 7h, CASHIER 12h (AUTH-03).', example: 900 }
+
+UserProfile:
+  type: object
+  required: [id, role, name, isVerified, isActive]
+  properties:
+    id: { type: string, format: uuid }
+    role: { $ref: '#/Role' }
+    merchantId: { type: [string, 'null'], format: uuid, description: null untuk peran backoffice. }
+    name: { type: string }
+    email: { type: [string, 'null'], format: email }
+    phone: { type: [string, 'null'] }
+    username: { type: [string, 'null'], description: Diisi untuk CASHIER. }
+    isVerified: { type: boolean }
+    isActive: { type: boolean }
+    mustChangePassword: { type: boolean, description: true saat kasir pertama login atau password direset (CSH-02). }
+    lastLoginAt: { type: [string, 'null'], format: date-time }
+
+AuthSession:
+  type: object
+  required: [user, tokens]
+  properties:
+    user: { $ref: '#/UserProfile' }
+    tokens: { $ref: '#/TokenPair' }
+
+RegisterResult:
+  type: object
+  required: [userId, otpRequired]
+  properties:
+    userId: { type: string, format: uuid }
+    otpRequired: { type: boolean, const: true, description: OTP REGISTRATION dikirim ke email (AUTH-02). }
+
+# ---------- Onboarding ----------
+GeoPoint:
+  type: object
+  required: [lat, lng]
+  properties:
+    lat: { type: number, example: -6.2 }
+    lng: { type: number, example: 106.816 }
+
+ApplicationOwnerData:
+  type: object
+  description: Data pemilik (NIK dimasking pada respons; BC-32).
+  properties:
+    name: { type: string, example: Budi Santoso }
+    nik: { type: string, description: 16 digit (ONB-02). Request=penuh; respons=termasking., example: '3201********0001' }
+    address: { type: string }
+
+ApplicationBusinessData:
+  type: object
+  properties:
+    businessName: { type: string }
+    displayNameQris: { type: string, maxLength: 25, description: 'Nama tampil QRIS (≤25; huruf, angka, spasi, titik, koma, dash) (ONB-02, QR-01).' }
+    businessType: { type: string, description: Kode jenis_usaha (lookup → MCC; Reference). }
+    city: { type: string, description: Kode kota/kabupaten (lookup → label QRIS ≤15). }
+    address: { type: string }
+    location: { $ref: '#/GeoPoint' }
+    monthlyTurnover: { type: string, description: 'Bracket omzet/bulan (ASUMSI: nilai bracket dari master; QR-08).' }
+    npwp: { type: [string, 'null'], description: 'Opsional, 15–16 digit bila diisi (ONB-02).' }
+    nib: { type: [string, 'null'], description: 'Opsional, 13 digit bila diisi (ONB-02).' }
+
+ApplicationBankAccount:
+  type: object
+  description: Rekening pencairan BNI atas nama pemilik (BC-03). Nomor dimasking pada respons.
+  properties:
+    accountNumber: { type: string, description: Nomor rekening BNI (digit). Respons termasking., example: '1234****7890' }
+    accountHolderName: { type: string }
+
+ApplicationDocument:
+  type: object
+  required: [id, type, reviewStatus]
+  properties:
+    id: { type: string, format: uuid }
+    type: { $ref: '#/DocumentType' }
+    fileName: { type: string }
+    contentType: { type: string, example: image/jpeg }
+    sizeBytes: { type: integer }
+    uploadedAt: { type: string, format: date-time }
+    reviewStatus: { $ref: '#/DocumentReviewStatus' }
+    reviewNote: { type: [string, 'null'], description: Catatan verifikator (saat INVALID/NEED_REVISION). }
+
+ConsentRecord:
+  type: object
+  description: Dua persetujuan terpisah (UU PDP) dicatat beserta waktu & versi (ONB-04, BC-11).
+  properties:
+    agreeTerms: { type: boolean }
+    agreeDataPrivacy: { type: boolean }
+    termsVersion: { type: [string, 'null'] }
+    privacyVersion: { type: [string, 'null'] }
+    agreedAt: { type: [string, 'null'], format: date-time }
+
+ApplicationStatusEvent:
+  type: object
+  required: [status, at]
+  properties:
+    status: { $ref: '#/ApplicationStatus' }
+    at: { type: string, format: date-time }
+    note: { type: [string, 'null'], description: Catatan verifikator / ETA fase (ONB-05). }
+    actor: { type: [string, 'null'], description: Pelaku (verifier/sistem). }
+
+Application:
+  type: object
+  required: [id, status, createdAt, updatedAt]
+  properties:
+    id: { type: string, format: uuid }
+    status: { $ref: '#/ApplicationStatus' }
+    applicationNumber: { type: [string, 'null'], description: 'REG-YYYYMMDD-NNNN (dibuat saat SUBMITTED; ONB-04).' }
+    owner: { $ref: '#/ApplicationOwnerData' }
+    business: { $ref: '#/ApplicationBusinessData' }
+    bankAccount: { $ref: '#/ApplicationBankAccount' }
+    documents: { type: array, items: { $ref: '#/ApplicationDocument' } }
+    consents: { $ref: '#/ConsentRecord' }
+    statusHistory: { type: array, items: { $ref: '#/ApplicationStatusEvent' } }
+    revisionFields: { type: array, items: { type: string }, description: Field/berkas yang harus direvisi saat NEED_REVISION (ONB-06). }
+    revisionDeadline: { type: [string, 'null'], format: date-time, description: Batas 14 hari; lewat = auto-REJECTED (ONB-06). }
+    draftExpiresAt: { type: [string, 'null'], format: date-time, description: Draft tak dilanjut 30 hari = dihapus (ONB-01). }
+    submittedAt: { type: [string, 'null'], format: date-time }
+    decidedAt: { type: [string, 'null'], format: date-time }
+    createdAt: { type: string, format: date-time }
+    updatedAt: { type: string, format: date-time }
+
+UpsertApplicationRequest:
+  type: object
+  description: Simpan draft per langkah (ONB-01). Kirim hanya bagian yang diubah.
+  additionalProperties: false
+  properties:
+    owner: { $ref: '#/ApplicationOwnerData' }
+    business: { $ref: '#/ApplicationBusinessData' }
+    bankAccount: { $ref: '#/ApplicationBankAccount' }
+
+SubmitApplicationRequest:
+  type: object
+  required: [agreeTerms, agreeDataPrivacy]
+  additionalProperties: false
+  properties:
+    agreeTerms: { type: boolean, description: Wajib true (BC-11). }
+    agreeDataPrivacy: { type: boolean, description: Wajib true (BC-11). }
+    termsVersion: { type: string }
+    privacyVersion: { type: string }
+
+ApplicationSummaryItem:
+  type: object
+  properties:
+    section: { type: string, example: business }
+    field: { type: string, example: displayNameQris }
+    message: { type: string, example: Belum diisi. }
+
+ApplicationSummary:
+  type: object
+  required: [complete, missing]
+  properties:
+    complete: { type: boolean }
+    missing: { type: array, items: { $ref: '#/ApplicationSummaryItem' } }
+
+SignedUrlResult:
+  type: object
+  required: [url, expiresAt]
+  properties:
+    url: { type: string, format: uri, description: 'Signed URL privat, berlaku 5 menit (BC-32, ONB-11).' }
+    expiresAt: { type: string, format: date-time }
+
+# ---------- Merchant ----------
+Merchant:
+  type: object
+  required: [id, status, businessName]
+  properties:
+    id: { type: string, format: uuid }
+    status: { $ref: '#/MerchantStatus' }
+    businessName: { type: string }
+    displayNameQris: { type: string }
+    merchantCode: { type: string, description: Kode merchant 4 char alfanumerik (BC-10)., example: A1B2 }
+    mid: { type: string, description: 'Merchant ID simulasi (ASUMSI format numerik; BC-10).' }
+    nmid: { type: string, description: 'National Merchant ID simulasi (BC-10).' }
+    mcc: { type: string, description: Merchant Category Code (ISO 18245) dari jenis_usaha. }
+    bankAccountMasked: { type: string, example: '1234****7890' }
+    accountHolderName: { type: string }
+    city: { type: string }
+    posActive: { type: boolean, description: Status modul POS (BC-19). }
+    createdAt: { type: string, format: date-time }
+    activatedAt: { type: [string, 'null'], format: date-time }
+
+# ---------- Backoffice (verifikator / super admin) ----------
+ApplicationListItem:
+  type: object
+  required: [id, status]
+  properties:
+    id: { type: string, format: uuid }
+    applicationNumber: { type: [string, 'null'] }
+    status: { $ref: '#/ApplicationStatus' }
+    ownerName: { type: string }
+    businessName: { type: string }
+    submittedAt: { type: [string, 'null'], format: date-time }
+    lockedBy: { type: [string, 'null'], description: Verifier yang mengunci (IN_REVIEW). }
+    revisionDeadline: { type: [string, 'null'], format: date-time }
+
+DocumentReviewRequest:
+  type: object
+  required: [reviewStatus]
+  additionalProperties: false
+  properties:
+    reviewStatus: { type: string, enum: [VALID, INVALID] }
+    note: { type: string, description: Wajib bila INVALID. }
+
+VerifierDecisionRequest:
+  type: object
+  required: [decision]
+  additionalProperties: false
+  properties:
+    decision: { type: string, enum: [APPROVE, REJECT, REQUEST_REVISION] }
+    note: { type: string, description: Catatan untuk pemohon (ONB-05). }
+    rejectionReason: { type: string, description: Wajib bila REJECT (ONB-10). }
+    revisionFields: { type: array, items: { type: string }, description: Wajib bila REQUEST_REVISION (ONB-06). }
+    revisionDeadlineDays: { type: integer, default: 14, description: Batas revisi (ONB-06). }
+
+MerchantStatusRequest:
+  type: object
+  required: [status]
+  additionalProperties: false
+  properties:
+    status: { $ref: '#/MerchantStatus' }
+    reason: { type: string, description: Alasan (dicatat di audit; BC-33). }
+
+MerchantListItem:
+  type: object
+  required: [id, status]
+  properties:
+    id: { type: string, format: uuid }
+    merchantCode: { type: string }
+    businessName: { type: string }
+    status: { $ref: '#/MerchantStatus' }
+    posActive: { type: boolean }
+    createdAt: { type: string, format: date-time }
+
+# =========================================================================
+# B2 — INTI UANG (QRIS / Payments / Webhook SNAP)
+# =========================================================================
+
+QrisStatic:
+  type: object
+  required: [qrString, nmid]
+  properties:
+    qrString: { type: string, description: 'EMVCo/QRIS TLV (tag 26–51 merchant, 52 MCC, 53=360, 58–60, 63 CRC16) (QR-01).' }
+    merchantName: { type: string }
+    nmid: { type: string }
+    mid: { type: string }
+    city: { type: string }
+
+CreateDynamicQrisRequest:
+  type: object
+  required: [amount]
+  additionalProperties: false
+  properties:
+    amount: { type: integer, minimum: 1, maximum: 10000000, description: 'Nominal rupiah bulat (BC-15/37).' }
+    note: { type: string }
+
+DynamicQris:
+  type: object
+  required: [paymentId, qrString, amount, validityPeriod, status]
+  properties:
+    paymentId: { type: string, format: uuid }
+    qrString: { type: string, description: 'TLV dengan tag 54 nominal, tag 62 partnerReferenceNo (QR-03).' }
+    amount: { type: integer }
+    validityPeriod: { type: string, format: date-time, description: 'Kedaluwarsa absolut ISO 8601, 15 menit (QR-03).' }
+    status: { $ref: '#/PaymentStatus' }
+    partnerReferenceNo: { type: string }
+
+MdrEstimate:
+  type: object
+  properties:
+    tariffPercent: { type: number, description: 'Tarif MDR berlaku pada tanggal transaksi (QR-08).' }
+    mdrAmount: { type: integer }
+    netAmount: { type: integer, description: 'Nominal dikurangi MDR.' }
+
+Payment:
+  type: object
+  required: [id, source, method, amount, status, createdAt]
+  properties:
+    id: { type: string, format: uuid }
+    source: { $ref: '#/PaymentSource' }
+    method: { $ref: '#/PaymentMethod' }
+    amount: { type: integer, description: 'Rupiah bulat (BC-15).' }
+    status: { $ref: '#/PaymentStatus' }
+    orderId: { type: [string, 'null'], format: uuid, description: 'Terisi bila source=POS.' }
+    referenceNo: { type: [string, 'null'], description: 'Dari penyedia (BC-36).' }
+    partnerReferenceNo: { type: [string, 'null'], description: 'QRIS dinamis, tag 62 (BC-36).' }
+    validityPeriod: { type: [string, 'null'], format: date-time }
+    mdr: { $ref: '#/MdrEstimate' }
+    createdAt: { type: string, format: date-time }
+    completedAt: { type: [string, 'null'], format: date-time }
+
+PaymentListItem:
+  type: object
+  required: [id, source, amount, status, createdAt]
+  properties:
+    id: { type: string, format: uuid }
+    source: { $ref: '#/PaymentSource' }
+    method: { $ref: '#/PaymentMethod' }
+    amount: { type: integer }
+    status: { $ref: '#/PaymentStatus' }
+    createdAt: { type: string, format: date-time }
+
+InquiryResult:
+  type: object
+  required: [paymentId, status, updated]
+  properties:
+    paymentId: { type: string, format: uuid }
+    status: { $ref: '#/PaymentStatus' }
+    updated: { type: boolean, description: 'true bila status berubah akibat inquiry (POS-14).' }
+
+# ---------- SNAP (bentuk SNAP BI, BUKAN envelope standar) ----------
+SnapTokenResponse:
+  type: object
+  required: [responseCode, responseMessage]
+  properties:
+    responseCode: { type: string, example: '2007300' }
+    responseMessage: { type: string, example: Successful }
+    accessToken: { type: string }
+    tokenType: { type: string, example: Bearer }
+    expiresIn: { type: string, example: '900' }
+
+SnapAmount:
+  type: object
+  properties:
+    value: { type: string, description: 'Desimal 2 angka; disimpan rupiah bulat (BC-15).', example: '10000.00' }
+    currency: { type: string, const: IDR }
+
+SnapPaymentNotification:
+  type: object
+  required: [originalReferenceNo, latestTransactionStatus, amount]
+  properties:
+    originalReferenceNo: { type: string }
+    originalPartnerReferenceNo: { type: string, description: 'Kosong untuk QRIS statis (QR-05).' }
+    latestTransactionStatus: { type: string, description: '00=SUCCESS, 06=no change, lain=log (BC-40).' }
+    transactionStatusDesc: { type: string }
+    amount: { $ref: '#/SnapAmount' }
+    additionalInfo:
+      type: object
+      properties:
+        issuerName: { type: string }
+        issuerRrn: { type: string }
+        nmid: { type: string, description: 'Wajib untuk QRIS statis (routing merchant).' }
+
+SnapNotificationResponse:
+  type: object
+  required: [responseCode, responseMessage]
+  properties:
+    responseCode: { type: string, description: '2005200 ok/late, 4005201/02 bad, 5005200 internal (QR-05).', example: '2005200' }
+    responseMessage: { type: string }
+
+# =========================================================================
+# B3 — POS (Feature / Catalog / Stock / Cashier / Orders)
+# =========================================================================
+
+# ---------- Catalog ----------
+Category:
+  type: object
+  required: [id, name]
+  properties:
+    id: { type: string, format: uuid }
+    name: { type: string }
+    productCount: { type: integer }
+    createdAt: { type: string, format: date-time }
+
+CategoryRequest:
+  type: object
+  required: [name]
+  additionalProperties: false
+  properties:
+    name: { type: string, minLength: 1, maxLength: 50, description: 'Unik per merchant (PRD-01).' }
+
+ProductImage:
+  type: object
+  required: [id, url]
+  properties:
+    id: { type: string, format: uuid }
+    url: { type: string, format: uri }
+    position: { type: integer, minimum: 1, maximum: 3 }
+
+Product:
+  type: object
+  required: [id, categoryId, name, sellPrice, active, unlimitedStock]
+  properties:
+    id: { type: string, format: uuid }
+    categoryId: { type: string, format: uuid }
+    name: { type: string, description: 'Unik per merchant (PRD-01).' }
+    sku: { type: [string, 'null'], description: 'Opsional, unik per merchant bila diisi (PRD-02).' }
+    sellPrice: { type: integer, minimum: 1, description: 'Harga jual, min Rp1 (PRD-02).' }
+    costPrice: { type: [integer, 'null'], description: 'Harga modal, opsional (POS-11).' }
+    unit: { type: string, example: pcs }
+    description: { type: [string, 'null'] }
+    images: { type: array, maxItems: 3, items: { $ref: '#/ProductImage' } }
+    active: { type: boolean, description: 'Nonaktif = tak muncul di grid POS, tetap di riwayat (PRD-03).' }
+    stockCurrent: { type: integer }
+    unlimitedStock: { type: boolean, description: 'true untuk jasa/stok tak terbatas (PRD-04).' }
+    minStockThreshold: { type: [integer, 'null'], description: 'Ambang stok menipis (PRD-06).' }
+    createdAt: { type: string, format: date-time }
+    updatedAt: { type: string, format: date-time }
+
+ProductRequest:
+  type: object
+  required: [categoryId, name, sellPrice, unit]
+  additionalProperties: false
+  properties:
+    categoryId: { type: string, format: uuid }
+    name: { type: string }
+    sku: { type: string }
+    sellPrice: { type: integer, minimum: 1 }
+    costPrice: { type: integer, minimum: 0 }
+    unit: { type: string }
+    description: { type: string }
+    unlimitedStock: { type: boolean, default: false }
+    initialStock: { type: integer, minimum: 0, description: 'Stok awal saat create (PRD-04).' }
+    minStockThreshold: { type: integer, minimum: 0 }
+
+ProductStatusRequest:
+  type: object
+  required: [active]
+  additionalProperties: false
+  properties:
+    active: { type: boolean }
+
+CsvImportError:
+  type: object
+  properties:
+    row: { type: integer }
+    message: { type: string }
+
+CsvImportResult:
+  type: object
+  required: [imported, failed]
+  properties:
+    imported: { type: integer }
+    failed: { type: integer }
+    errors: { type: array, items: { $ref: '#/CsvImportError' }, description: 'Baris gagal dilaporkan tanpa membatalkan yang valid (PRD-09).' }
+
+# ---------- Stock ----------
+StockAdjustRequest:
+  type: object
+  required: [type, quantity]
+  additionalProperties: false
+  properties:
+    type: { type: string, enum: [IN, ADJUSTMENT], description: 'IN=tambah stok; ADJUSTMENT=koreksi manual (PRD-04).' }
+    quantity: { type: integer, description: 'Bilangan bulat; hasil stok tak boleh negatif (PRD-04, BC-23).' }
+    note: { type: string }
+
+StockHistoryItem:
+  type: object
+  required: [id, type, quantity, stockBefore, stockAfter, createdAt]
+  properties:
+    id: { type: string, format: uuid }
+    type: { $ref: '#/StockMovementType' }
+    quantity: { type: integer }
+    stockBefore: { type: integer }
+    stockAfter: { type: integer }
+    actor: { type: string, description: 'user_id atau "sistem".' }
+    note: { type: [string, 'null'] }
+    orderId: { type: [string, 'null'], format: uuid }
+    createdAt: { type: string, format: date-time }
+
+LowStockItem:
+  type: object
+  required: [productId, name, stockCurrent]
+  properties:
+    productId: { type: string, format: uuid }
+    name: { type: string }
+    stockCurrent: { type: integer }
+    minStockThreshold: { type: integer }
+
+# ---------- Cashier ----------
+Cashier:
+  type: object
+  required: [id, name, username, active]
+  properties:
+    id: { type: string, format: uuid }
+    name: { type: string }
+    username: { type: string, description: 'kodemerchant.nama, unik global, immutable (AUTH-05, CSH-02).' }
+    active: { type: boolean }
+    lastLoginAt: { type: [string, 'null'], format: date-time }
+    createdAt: { type: string, format: date-time }
+
+CashierCreateRequest:
+  type: object
+  required: [name]
+  additionalProperties: false
+  properties:
+    name: { type: string, minLength: 1, maxLength: 50 }
+
+CashierUpdateRequest:
+  type: object
+  required: [name]
+  additionalProperties: false
+  properties:
+    name: { type: string, minLength: 1, maxLength: 50, description: 'Rename; username tidak berubah (CSH-02).' }
+
+CashierStatusRequest:
+  type: object
+  required: [active]
+  additionalProperties: false
+  properties:
+    active: { type: boolean, description: 'Nonaktif = tak bisa login, sesi dicabut; username tetap tak bisa dipakai ulang (CSH-03).' }
+
+CashierCreateResult:
+  type: object
+  required: [cashier, initialPassword]
+  properties:
+    cashier: { $ref: '#/Cashier' }
+    initialPassword: { type: string, description: 'Password awal, wajib diganti saat kasir pertama login (AUTH-05). Ditampilkan sekali.' }
+
+CashierLoginHistoryItem:
+  type: object
+  properties:
+    at: { type: string, format: date-time }
+    device: { type: string }
+    ip: { type: string }
+
+# ---------- Orders / Cart / Checkout ----------
+CartItemInput:
+  type: object
+  required: [productId, quantity]
+  additionalProperties: false
+  properties:
+    productId: { type: string, format: uuid }
+    quantity: { type: integer, minimum: 1 }
+    note: { type: string }
+
+DiscountInput:
+  type: object
+  required: [type, value]
+  additionalProperties: false
+  description: 'Diskon per transaksi (POS-09). Tak boleh membuat total negatif.'
+  properties:
+    type: { type: string, enum: [NOMINAL, PERCENT] }
+    value: { type: integer, minimum: 0 }
+
+CartValidateRequest:
+  type: object
+  required: [items]
+  additionalProperties: false
+  properties:
+    items: { type: array, minItems: 1, items: { $ref: '#/CartItemInput' } }
+
+CartLineCheck:
+  type: object
+  properties:
+    productId: { type: string, format: uuid }
+    name: { type: string }
+    sellPrice: { type: integer }
+    requested: { type: integer }
+    available: { type: integer, description: 'Stok dikurangi reservasi order QRIS PENDING (POS-03/04).' }
+    ok: { type: boolean }
+    reason: { type: [string, 'null'], description: 'Mis. INSUFFICIENT_STOCK / PRODUCT_INACTIVE / PRICE_CHANGED.' }
+
+CartValidateResult:
+  type: object
+  required: [valid, lines]
+  properties:
+    valid: { type: boolean }
+    lines: { type: array, items: { $ref: '#/CartLineCheck' } }
+
+CheckoutCashRequest:
+  type: object
+  required: [items, cashReceived]
+  additionalProperties: false
+  properties:
+    items: { type: array, minItems: 1, items: { $ref: '#/CartItemInput' } }
+    cashReceived: { type: integer, minimum: 0, description: '≥ total (CASH_INSUFFICIENT bila kurang) (POS-03).' }
+    discount: { $ref: '#/DiscountInput' }
+    orderNote: { type: string }
+
+CheckoutQrisRequest:
+  type: object
+  required: [items]
+  additionalProperties: false
+  properties:
+    items: { type: array, minItems: 1, items: { $ref: '#/CartItemInput' } }
+    discount: { $ref: '#/DiscountInput' }
+    orderNote: { type: string }
+
+OrderItem:
+  type: object
+  required: [productId, name, sellPrice, quantity, total]
+  properties:
+    productId: { type: string, format: uuid }
+    name: { type: string, description: 'Snapshot nama saat transaksi (BC-24).' }
+    sellPrice: { type: integer, description: 'Snapshot harga jual (BC-24).' }
+    costPrice: { type: [integer, 'null'], description: 'Snapshot harga modal (BC-24).' }
+    quantity: { type: integer }
+    unit: { type: string }
+    total: { type: integer }
+
+OrderPayment:
+  type: object
+  properties:
+    paymentId: { type: [string, 'null'], format: uuid }
+    status: { $ref: '#/PaymentStatus' }
+    qrString: { type: [string, 'null'], description: 'QRIS dinamis bila metode QRIS.' }
+    validityPeriod: { type: [string, 'null'], format: date-time }
+
+Order:
+  type: object
+  required: [id, orderNumber, status, method, grossTotal, netTotal, items, createdAt]
+  properties:
+    id: { type: string, format: uuid }
+    orderNumber: { type: string, description: 'TRX-YYYYMMDD-NNNN, reset harian per merchant (POS-06).' }
+    cashierId: { type: [string, 'null'], format: uuid }
+    cashierName: { type: string }
+    status: { $ref: '#/OrderStatus' }
+    method: { $ref: '#/PaymentMethod' }
+    grossTotal: { type: integer, description: 'Sebelum diskon.' }
+    discount: { type: integer }
+    netTotal: { type: integer }
+    cashReceived: { type: [integer, 'null'] }
+    change: { type: [integer, 'null'] }
+    items: { type: array, items: { $ref: '#/OrderItem' } }
+    note: { type: [string, 'null'] }
+    payment: { $ref: '#/OrderPayment' }
+    createdAt: { type: string, format: date-time }
+    completedAt: { type: [string, 'null'], format: date-time }
+    refundedAt: { type: [string, 'null'], format: date-time }
+    refundReason: { type: [string, 'null'] }
+
+OrderListItem:
+  type: object
+  required: [id, orderNumber, status, method, netTotal, createdAt]
+  properties:
+    id: { type: string, format: uuid }
+    orderNumber: { type: string }
+    status: { $ref: '#/OrderStatus' }
+    method: { $ref: '#/PaymentMethod' }
+    netTotal: { type: integer }
+    cashierName: { type: string }
+    createdAt: { type: string, format: date-time }
+
+RefundRequest:
+  type: object
+  required: [reason]
+  additionalProperties: false
+  properties:
+    reason: { type: string, minLength: 1, description: 'Wajib; order penuh; ≤7 hari WIB (POS-10).' }
+
+TopProduct:
+  type: object
+  properties:
+    productId: { type: string, format: uuid }
+    name: { type: string }
+    quantity: { type: integer }
+    total: { type: integer }
+
+SalesReport:
+  type: object
+  properties:
+    dateFrom: { type: string, format: date }
+    dateTo: { type: string, format: date }
+    grossSales: { type: integer, description: 'Sebelum diskon.' }
+    discount: { type: integer }
+    netSales: { type: integer }
+    refundTotal: { type: integer }
+    transactionCount: { type: integer }
+    cashTotal: { type: integer }
+    qrisTotal: { type: integer }
+    externalQrisTotal: { type: integer, description: 'QRIS luar kasir (statis, Terima Pembayaran); tidak dijumlah ke total (POS-08).' }
+    topProducts: { type: array, items: { $ref: '#/TopProduct' } }
+    grossProfit: { type: [integer, 'null'], description: 'Net − modal bila costPrice terisi (POS-11).' }
+
+CashierSalesReportItem:
+  type: object
+  properties:
+    cashierId: { type: [string, 'null'], format: uuid }
+    cashierName: { type: string }
+    netSales: { type: integer }
+    transactionCount: { type: integer }
+    cashTotal: { type: integer }
+
+# =========================================================================
+# B4 — PENDUKUNG (Analytics / Notifications / Reference)
+# =========================================================================
+
+# ---------- Analytics (hanya pembayaran SUCCESS; BC-40) ----------
+DailyPoint:
+  type: object
+  properties:
+    date: { type: string, format: date }
+    total: { type: integer }
+    count: { type: integer }
+
+RevenueSummary:
+  type: object
+  properties:
+    todayTotal: { type: integer }
+    last7DaysTotal: { type: integer }
+    last30DaysTotal: { type: integer }
+    transactionCount: { type: integer }
+    avgAmount: { type: integer }
+    daily: { type: array, items: { $ref: '#/DailyPoint' }, description: 'Grafik harian (ANL-01/05).' }
+
+HourBucket:
+  type: object
+  properties:
+    hour: { type: integer, minimum: 0, maximum: 23 }
+    count: { type: integer }
+
+BusyHours:
+  type: object
+  properties:
+    hours: { type: array, items: { $ref: '#/HourBucket' }, description: 'Distribusi 7 hari (ANL-02).' }
+
+SourceAmount:
+  type: object
+  properties:
+    total: { type: integer }
+    count: { type: integer }
+
+SourceBreakdown:
+  type: object
+  description: 'Rincian per sumber (ANL-04).'
+  properties:
+    staticQris: { $ref: '#/SourceAmount' }
+    receivePayment: { $ref: '#/SourceAmount' }
+    pos: { $ref: '#/SourceAmount' }
+
+# ---------- Notifications ----------
+NotificationItem:
+  type: object
+  required: [id, type, title, read, createdAt]
+  properties:
+    id: { type: string, format: uuid }
+    type: { $ref: '#/NotificationType' }
+    title: { type: string }
+    body: { type: string }
+    read: { type: boolean }
+    link: { type: [string, 'null'], description: 'Deep-link ke halaman terkait (NOTIF-02).' }
+    createdAt: { type: string, format: date-time }
+
+# ---------- Reference / master data ----------
+BusinessType:
+  type: object
+  required: [code, name, mcc]
+  properties:
+    code: { type: string }
+    name: { type: string }
+    mcc: { type: string, description: 'Merchant Category Code (ISO 18245).' }
+
+City:
+  type: object
+  required: [code, name, qrisLabel]
+  properties:
+    code: { type: string }
+    name: { type: string }
+    qrisLabel: { type: string, maxLength: 15, description: 'Label kota QRIS ≤15 char (tag 60).' }
+
+MdrTariff:
+  type: object
+  required: [scale, effectiveFrom]
+  properties:
+    scale: { type: string, enum: [MIKRO, KECIL, MENENGAH], description: 'Skala usaha (QR-08).' }
+    thresholdAmount: { type: integer, description: 'Batas nominal antara dua tarif.' }
+    belowRate: { type: number, description: 'Tarif ≤ threshold (mis. 0).' }
+    aboveRate: { type: number, description: 'Tarif > threshold (mis. 0.3 atau 0.7).' }
+    effectiveFrom: { type: string, format: date, description: 'Tanggal mulai berlaku (BC-41).' }
+
+NominalLimit:
+  type: object
+  properties:
+    min: { type: integer, example: 1 }
+    max: { type: integer, example: 10000000 }
+
+BusinessTypeRequest:
+  type: object
+  required: [code, name, mcc]
+  additionalProperties: false
+  properties:
+    code: { type: string }
+    name: { type: string }
+    mcc: { type: string }
+
+CityRequest:
+  type: object
+  required: [code, name, qrisLabel]
+  additionalProperties: false
+  properties:
+    code: { type: string }
+    name: { type: string }
+    qrisLabel: { type: string, maxLength: 15 }
+
+MdrTariffRequest:
+  type: object
+  required: [scale, thresholdAmount, belowRate, aboveRate, effectiveFrom]
+  additionalProperties: false
+  properties:
+    scale: { type: string, enum: [MIKRO, KECIL, MENENGAH] }
+    thresholdAmount: { type: integer }
+    belowRate: { type: number }
+    aboveRate: { type: number }
+    effectiveFrom: { type: string, format: date }

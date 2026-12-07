@@ -1,0 +1,43 @@
+# Struktur kontrak OpenAPI
+
+Kontrak di [`docs/openapi.yaml`](../openapi.yaml) (OpenAPI 3.1). **Semua endpoint ditulis inline**
+di file itu (dikelompokkan per tag). Hanya **kamus bersama** yang dipisah ke `components/`.
+Lint: `npm run lint:api` (Redocly). Mock: `npm run mock:api` (Prism, port 4010).
+
+```
+docs/
+├── openapi.yaml                 # info + kebijakan + servers + tags + security + SEMUA endpoint (paths)
+└── openapi/
+    └── components/
+        ├── schemas.yaml         # envelope + enum + ErrorCode (SUMBER KEBENARAN)
+        ├── parameters.yaml      # paginasi & filter umum
+        └── responses.yaml       # respons galat standar (400–503)
+```
+
+## Navigasi cepat
+| Ingin tahu… | Buka |
+|---|---|
+| Gambaran besar + daftar endpoint | `openapi.yaml` (bagian `paths:`) |
+| Bentuk error / enum status / kode galat | `components/schemas.yaml` |
+| Parameter paginasi/filter | `components/parameters.yaml` |
+| Bentuk respons 401/404/409/… | `components/responses.yaml` |
+
+> Untuk **membaca** kontrak secara nyaman (bukan YAML mentah): `npx @redocly/cli@2 preview-docs docs/openapi.yaml`
+> (HTML interaktif), atau `npx @redocly/cli@2 bundle docs/openapi.yaml -o openapi.bundled.yaml` untuk satu file gabungan.
+
+## Aturan menulis endpoint (selaras `src/modules/README.md`)
+- Tulis operasi di `openapi.yaml` pada `paths:`, **di bawah komentar grup tag** yang sesuai (urut sama dengan `tags`).
+- Setiap operasi WAJIB: `operationId` unik, `summary`, `tags`, minimal satu respons sukses, dan respons galat relevan.
+- Rujuk kamus bersama via `$ref: './openapi/components/schemas.yaml#/Nama'` (dari root) — JANGAN duplikasi enum/kode galat.
+- Enum di `schemas.yaml` = acuan; `src/constants/enums.js` & `error-codes.js` mengikutinya.
+- Spesialisasi `data` envelope: `allOf: [ {$ref: '.../SuccessEnvelope'}, { properties: { data: <Schema> } } ]`.
+
+## Status pembangunan (89 operation, lint bersih)
+- [x] B0 — Fondasi (envelope, kode galat, enum, paginasi, securitySchemes, `/health`).
+- [x] B1 — Auth, Onboarding, Merchant, Backoffice-verification.
+- [x] B2 — QRIS, Payments, Webhook SNAP.
+- [x] B3 — POS (feature, catalog, stock, cashier, orders).
+- [x] B4 — Analytics, Notifications, Reference.
+
+> `.redocly.lint-ignore.yaml` meng-grandfather 1 peringatan `operation-4xx-response` pada `/health`
+> (health check memang tak punya respons 4xx). Hapus baris itu bila suatu saat ingin diaktifkan lagi.

@@ -1,0 +1,64 @@
+# Strategi Testing — wondr Merchant API
+
+> Uji **berbasis risiko**, bukan jumlah. Stack mengikuti boilerplate: **`node --test`** (native) + **supertest**
+> (integrasi HTTP), **c8** (coverage), **ESLint** (statis), **Redocly** (lint kontrak), **gitleaks** (scan rahasia).
+> Rahasia tidak pernah masuk kode/commit.
+
+## 1. Lapisan uji
+| Lapisan | Cakupan | Alat |
+|---|---|---|
+| **Statis** | Lint kode, (opsional) typecheck JSDoc, **lint kontrak OpenAPI**, scan rahasia | ESLint, `tsc --checkJs` (opsional), `redocly lint`, gitleaks |
+| **Unit** | Logika murni tanpa I/O: pembulatan uang (BC-15), batas WIB (BC-38), TLV/CRC16 QRIS (QR-01), tanda tangan SNAP (QR-05), state machine status (BC-06/22/40), MDR (QR-08), generasi username kasir | `node:test` |
+| **Integrasi** | Endpoint + DB uji nyata: auth, otorisasi/isolasi, alur pengajuan, pembayaran/webhook, checkout/konkurensi, laporan | `node:test` + **supertest** + Oracle uji (dari migrasi) + Redis |
+| **Manual / e2e** | Hal yang hanya terbukti manual: simulator webhook end-to-end, signed URL R2, push FCM, unduh PDF/CSV | checklist manual |
+
+**Dijalankan di CI** (per push/PR): statis + unit + integrasi. Manual/e2e = sebelum rilis.
+
+## 2. Peta risiko → uji (utamakan yang mahal bila salah)
+| Risiko | Dampak | Dijaga uji |
+|---|---|---|
+| **Bypass auth / forge token** | Akses tanpa hak | Unit: verifikasi JWT (exp, sig, secret salah). Integrasi: tanpa/salah token → 401 |
+| **Kebocoran lintas-merchant (BC-31)** | Data merchant lain bocor | Integrasi: user merchant A akses resource B → **404** |
+| **Otorisasi peran longgar** | Kasir akses menu OWNER | Integrasi: CASHIER → **403** pada endpoint OWNER; VERIFIER tak bisa endpoint merchant |
+| **Integritas callback / idempotensi (QR-05/13/14)** | Double-credit / status salah | Unit: verifikasi HMAC-SHA512 & nominal-match. Integrasi: callback ganda `X-EXTERNAL-ID` → proses **sekali**; callback telat → **NEEDS_REVIEW** |
+| **Korupsi / negatif stok & reservasi (BC-23)** | Oversell, stok salah | Unit: hitung `available = stok − reservasi PENDING`. Integrasi: **balapan checkout** (row lock → hanya 1 sukses, lain INSUFFICIENT_STOCK) |
+| **Pembulatan uang (BC-15)** | Selisih rupiah | Unit: round half-up untuk nominal, diskon, MDR |
+| **Transisi status tak sah (BC-06/22)** | State machine bocor | Unit: tabel transisi. Integrasi: transisi ilegal → **409 INVALID_STATUS_TRANSITION** |
+| **APPROVE tidak atomik (QR-01)** | Merchant ACTIVE tanpa QRIS / sebaliknya | Integrasi: gagal di tengah → **rollback** penuh (tak ada sisa parsial) |
+| **Refund di luar 7 hari WIB (POS-10)** | Refund tak sah | Unit: window WIB. Integrasi: hari ke-8 → ditolak |
+| **Drift kontrak** | Klien web/mobile rusak | Statis: `redocly lint`. Integrasi: validasi bentuk respons terhadap schema kontrak |
+| **Rahasia bocor** | Kredensial di repo | Statis: **gitleaks** gate |
+
+## 3. Konvensi
+- **Tiap fitur membawa 3 kasus minimal**: **sukses + penolakan + kosong/galat** (mis. create sukses, duplikat→409, input invalid→400).
+- **Nama uji menyebut perilaku**: `menolak login kasir saat POS nonaktif`, bukan `test login 3`.
+- **Data uji unik** per test (email/username/kode di-generate) — **jangan andalkan DB bersih**; setiap test idempoten & bisa paralel.
+- **Isolasi**: integrasi pakai schema/DB uji terpisah (bukan dev/prod); migrasi dijalankan di awal, data uji di-seed per test.
+- **Jangan uji framework**: fokus logika bisnis & kontrak, bukan Express/Zod itu sendiri.
+
+## 4. Rahasia & keamanan
+- `.env` sudah gitignored; **tidak ada secret di kode/commit**. CI memakai **GitHub Secrets**.
+- **gitleaks** sebagai gate di tiap push/PR; temuan = build gagal.
+- Kredensial uji (DB/Redis uji) hanya di CI service containers / `.env.test` lokal (tak di-commit).
+
+## 5. CI (GitHub Actions) — `.github/workflows/ci.yml`
+Per **push/PR**, gate wajib hijau sebelum merge:
+1. **lint-contract** — `redocly lint` (aktif sekarang).
+2. **secret-scan** — gitleaks (aktif sekarang).
+3. **quality-test** — `npm ci` → ESLint → `node --test` + **coverage floor via c8** → integrasi dengan **service Oracle + Redis** + migrasi (aktif setelah M0).
+
+- **Coverage sebagai lantai** (floor), mis. mulai 70% baris pada logika bisnis; dinaikkan bertahap.
+- **Deploy staging** boleh **otomatis** di `main` setelah gate hijau.
+- **Promote produksi = keputusan manual** (GitHub Environment dengan required reviewer); tidak pernah otomatis.
+
+> Catatan: job `quality-test` menjadi bermakna setelah **M0** menambahkan devDeps (`eslint`, `c8`, `supertest`),
+> konfigurasi lint, dan test pertama. Gate `lint-contract` & `secret-scan` sudah berfungsi sejak sekarang.
+
+## 6. Perintah
+| Perintah | Fungsi |
+|---|---|
+| `npm run lint:api` | Lint kontrak OpenAPI (Redocly) |
+| `npm test` | Jalankan semua uji (`node --test`) |
+| `npm run test:coverage` *(ditambah M0)* | Uji + laporan coverage (c8) |
+| `npm run lint` *(ditambah M0)* | ESLint |
+| `npm run mock:api` | Mock server dari kontrak (Prism) — untuk dev paralel |

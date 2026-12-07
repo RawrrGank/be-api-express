@@ -1,0 +1,173 @@
+# Respons galat BERSAMA — semua memakai ErrorEnvelope. Dirujuk operasi domain mulai B1.
+# Contoh `code` memakai nilai dari schemas.yaml#/ErrorCode.
+
+ValidationError:
+  description: 400 — Input tidak lolos validasi (Zod) atau aturan request.
+  content:
+    application/json:
+      schema:
+        $ref: './schemas.yaml#/ErrorEnvelope'
+      example:
+        success: false
+        data: null
+        message: Validasi gagal.
+        errors:
+          - code: VALIDATION_ERROR
+            field: email
+            message: Format email tidak valid.
+
+Unauthorized:
+  description: 401 — Token tidak ada/kedaluwarsa/kredensial salah/tanda tangan tidak valid.
+  content:
+    application/json:
+      schema:
+        $ref: './schemas.yaml#/ErrorEnvelope'
+      example:
+        success: false
+        data: null
+        message: Autentikasi diperlukan.
+        errors:
+          - code: UNAUTHORIZED
+            field: null
+            message: Token tidak valid atau tidak ada.
+
+Forbidden:
+  description: 403 — Peran tidak berhak, akun belum terverifikasi/nonaktif, atau merchant SUSPENDED.
+  content:
+    application/json:
+      schema:
+        $ref: './schemas.yaml#/ErrorEnvelope'
+      example:
+        success: false
+        data: null
+        message: Anda tidak berhak mengakses sumber daya ini.
+        errors:
+          - code: FORBIDDEN
+            field: null
+            message: Peran Anda tidak diizinkan.
+
+NotFound:
+  description: 404 — Sumber daya tidak ditemukan (termasuk data milik merchant lain, BC-31).
+  content:
+    application/json:
+      schema:
+        $ref: './schemas.yaml#/ErrorEnvelope'
+      example:
+        success: false
+        data: null
+        message: Sumber daya tidak ditemukan.
+        errors:
+          - code: NOT_FOUND
+            field: null
+            message: Data tidak ditemukan.
+
+Conflict:
+  description: 409 — Pelanggaran integritas/transisi status (mis. email dipakai, transisi status tak sah).
+  content:
+    application/json:
+      schema:
+        $ref: './schemas.yaml#/ErrorEnvelope'
+      example:
+        success: false
+        data: null
+        message: Konflik dengan keadaan sumber daya saat ini.
+        errors:
+          - code: INVALID_STATUS_TRANSITION
+            field: null
+            message: Transisi status tidak diizinkan.
+
+PayloadTooLarge:
+  description: 413 — Berkas melebihi batas ukuran (ONB-03 ≤5MB; foto produk ≤2MB).
+  content:
+    application/json:
+      schema:
+        $ref: './schemas.yaml#/ErrorEnvelope'
+      example:
+        success: false
+        data: null
+        message: Ukuran berkas terlalu besar.
+        errors:
+          - code: FILE_TOO_LARGE
+            field: file
+            message: Maksimum 5MB.
+
+UnsupportedMediaType:
+  description: 415 — Tipe berkas tidak didukung (hanya JPG/PNG/PDF).
+  content:
+    application/json:
+      schema:
+        $ref: './schemas.yaml#/ErrorEnvelope'
+      example:
+        success: false
+        data: null
+        message: Tipe berkas tidak didukung.
+        errors:
+          - code: UNSUPPORTED_FILE_TYPE
+            field: file
+            message: Hanya JPG, PNG, atau PDF.
+
+Locked:
+  description: 423 — Akun terkunci sementara (AUTH-06, ≥5 gagal login = 15 menit).
+  content:
+    application/json:
+      schema:
+        $ref: './schemas.yaml#/ErrorEnvelope'
+      example:
+        success: false
+        data: null
+        message: Akun terkunci sementara.
+        errors:
+          - code: ACCOUNT_LOCKED
+            field: null
+            message: Coba lagi dalam 15 menit.
+
+TooManyRequests:
+  description: 429 — Rate limit atau batas kirim ulang OTP terlampaui (AUTH-02).
+  headers:
+    Retry-After:
+      description: Detik hingga permintaan diperbolehkan lagi.
+      schema:
+        type: integer
+        example: 60
+  content:
+    application/json:
+      schema:
+        $ref: './schemas.yaml#/ErrorEnvelope'
+      example:
+        success: false
+        data: null
+        message: Terlalu banyak permintaan.
+        errors:
+          - code: RATE_LIMITED
+            field: null
+            message: Coba lagi nanti.
+
+InternalError:
+  description: 500 — Galat tak terduga di server.
+  content:
+    application/json:
+      schema:
+        $ref: './schemas.yaml#/ErrorEnvelope'
+      example:
+        success: false
+        data: null
+        message: Terjadi kesalahan internal.
+        errors:
+          - code: INTERNAL_ERROR
+            field: null
+            message: Silakan coba lagi.
+
+ServiceUnavailable:
+  description: 503 — Dependensi (DB/Redis) tidak sehat; dipakai oleh `/health`.
+  content:
+    application/json:
+      schema:
+        $ref: './schemas.yaml#/ErrorEnvelope'
+      example:
+        success: false
+        data: null
+        message: Layanan tidak tersedia.
+        errors:
+          - code: INTERNAL_ERROR
+            field: null
+            message: Database tidak dapat dijangkau.

@@ -10,7 +10,6 @@ const formatPath = (path) =>
 const send = (res, status, message, errors) =>
   res.status(status).json({ success: false, data: null, message, errors });
 
-// eslint-disable-next-line no-unused-vars
 export const errorHandler = (err, req, res, next) => {
   if (err instanceof AppError) {
     const errors = err.errors?.length

@@ -13,6 +13,10 @@ const schema = z.object({
   JWT_ACCESS_TTL: z.coerce.number().int().positive().default(900),
   JWT_REFRESH_TTL: z.coerce.number().int().positive().default(604800),
 
+  // Enkripsi kolom sensitif (NIK, rekening) & hash dedup (BC-32/35) — 32 byte (hex 64 / base64)
+  ENCRYPTION_KEY: z.string().optional(),
+  HASH_KEY: z.string().optional(),
+
   // Webhook QRIS
   QRIS_WEBHOOK_SECRET: z.string().optional(),
   QRIS_WEBHOOK_TOLERANCE_SEC: z.coerce.number().int().positive().default(300),
@@ -47,6 +51,25 @@ if (!parsed.success) {
 
 const e = parsed.data;
 
+// Fail-fast: secret wajib lengkap di produksi (di dev/test boleh kosong agar mudah dijalankan).
+if (e.NODE_ENV === 'production') {
+  const requiredInProd = [
+    'JWT_ACCESS_SECRET',
+    'ENCRYPTION_KEY',
+    'HASH_KEY',
+    'QRIS_WEBHOOK_SECRET',
+    'DB_USER',
+    'DB_PASSWORD',
+    'DB_CONNECT_STRING',
+    'REDIS_URL',
+  ];
+  const missing = requiredInProd.filter((k) => !e[k]);
+  if (missing.length) {
+    console.error('Secret wajib tidak lengkap di production:', missing.join(', '));
+    process.exit(1);
+  }
+}
+
 export const env = {
   nodeEnv: e.NODE_ENV,
   isProd: e.NODE_ENV === 'production',
@@ -58,6 +81,10 @@ export const env = {
     accessSecret: e.JWT_ACCESS_SECRET,
     accessTtl: e.JWT_ACCESS_TTL,
     refreshTtl: e.JWT_REFRESH_TTL,
+  },
+  security: {
+    encryptionKey: e.ENCRYPTION_KEY,
+    nikHashKey: e.HASH_KEY,
   },
   qris: {
     webhookSecret: e.QRIS_WEBHOOK_SECRET,

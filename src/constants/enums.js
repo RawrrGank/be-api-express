@@ -7,10 +7,11 @@ export const DocumentType = values('KTP', 'SELFIE_KTP', 'NPWP', 'NIB', 'STORE_FR
 export const DocumentReviewStatus = values('PENDING', 'VALID', 'INVALID');
 export const MerchantStatus = values('ACTIVE', 'SUSPENDED');
 export const OrderStatus = values('PENDING', 'PAID', 'EXPIRED', 'CANCELLED', 'REFUNDED');
-export const OrderSource = values('POS', 'STATIC_QRIS');
+export const OrderSource = values('POS');
+export const PaymentSource = values('STATIC_QRIS', 'TERIMA_PEMBAYARAN', 'POS');
 export const PaymentMethod = values('CASH', 'QRIS');
-export const PaymentStatus = values('PENDING', 'SUCCESS', 'FAILED', 'EXPIRED');
-export const StockMovementType = values('IN', 'SALE', 'RESERVE', 'RELEASE', 'ADJUSTMENT');
+export const PaymentStatus = values('PENDING', 'SUCCESS', 'EXPIRED', 'CANCELLED', 'NEEDS_REVIEW');
+export const StockMovementType = values('IN', 'SALE', 'ADJUSTMENT', 'RELEASE', 'REFUND');
 export const OtpPurpose = values('REGISTRATION', 'PASSWORD_RESET');
 export const NotificationType = values(
   'APPLICATION_SUBMITTED',

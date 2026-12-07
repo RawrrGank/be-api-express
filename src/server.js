@@ -1,22 +1,38 @@
 import { createServer } from 'node:http';
 import { createApp } from './app.js';
 import { env } from './config/env.js';
+import { closeOraclePool, initOraclePool } from './lib/oracle.js';
+import { closeRedis, initRedis } from './lib/redis.js';
 
-const app = createApp();
-const server = createServer(app);
+const start = async () => {
+  // Inisialisasi infra resilient: bila gagal, server tetap jalan & /health melaporkan 'down'.
+  await initOraclePool().catch((err) => console.error('Oracle pool gagal diinisialisasi:', err.message));
+  await initRedis().catch((err) => console.error('Redis gagal diinisialisasi:', err.message));
 
-// TODO: pasang WebSocket /ws/orders/{orderId} (src/websocket) dan job kedaluwarsa order (src/jobs) di sini.
+  const app = createApp();
+  const server = createServer(app);
 
-server.listen(env.port, () => {
-  console.log(`Wondr Merchant API (${env.nodeEnv}) di http://localhost:${env.port}${env.apiPrefix}`);
-});
+  // TODO: pasang WebSocket /ws/orders/{orderId} (src/websocket) dan job kedaluwarsa order (src/jobs).
 
-const shutdown = (signal) => {
-  console.log(`${signal} diterima, menutup server...`);
-  // TODO: tutup pool Oracle dan koneksi Redis.
-  server.close(() => process.exit(0));
-  setTimeout(() => process.exit(1), 10_000).unref();
+  server.listen(env.port, () => {
+    console.log(`Wondr Merchant API (${env.nodeEnv}) di http://localhost:${env.port}${env.apiPrefix}`);
+  });
+
+  const shutdown = (signal) => {
+    console.log(`${signal} diterima, menutup server...`);
+    server.close(async () => {
+      await closeOraclePool().catch(() => {});
+      await closeRedis().catch(() => {});
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(1), 10_000).unref();
+  };
+
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
 };
 
-process.on('SIGINT', () => shutdown('SIGINT'));
-process.on('SIGTERM', () => shutdown('SIGTERM'));
+start().catch((err) => {
+  console.error('Gagal memulai server:', err.message);
+  process.exit(1);
+});

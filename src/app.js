@@ -8,6 +8,18 @@ import { notFound } from './middlewares/not-found.js';
 import { requestId } from './middlewares/request-id.js';
 import healthRoutes from './modules/health/health.routes.js';
 import apiRoutes from './routes/index.js';
+import { serve, setup } from 'swagger-ui-express';
+import YAML from 'yaml';
+import { readFileSync } from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const fileSwagger = readFileSync(path.join(__dirname, '../docs/openapi.yaml'), 'utf8');
+
+const swaggerDoc = YAML.parse(fileSwagger);
 
 export const createApp = () => {
   const app = express();
@@ -35,6 +47,8 @@ export const createApp = () => {
 
   app.use('/health', healthRoutes);
   app.use(env.apiPrefix, apiRoutes);
+
+  app.use('/api-docs', serve, setup(swaggerDoc));
 
   app.use(notFound);
   app.use(errorHandler);

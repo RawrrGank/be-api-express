@@ -1,0 +1,86 @@
+import { z } from 'zod';
+
+// Variabel yang belum dipakai dibuat opsional dulu; jadikan wajib saat modul pemakainya diimplementasikan.
+const schema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'staging', 'production']).default('development'),
+  PORT: z.coerce.number().int().positive().default(3000),
+  API_PREFIX: z.string().default('/api/v1'),
+  CORS_ORIGINS: z.string().default('*'),
+  TZ_APP: z.string().default('Asia/Jakarta'),
+
+  // Auth (AUTH-03): access 15 menit, refresh 7 hari
+  JWT_ACCESS_SECRET: z.string().optional(),
+  JWT_ACCESS_TTL: z.coerce.number().int().positive().default(900),
+  JWT_REFRESH_TTL: z.coerce.number().int().positive().default(604800),
+
+  // Webhook QRIS
+  QRIS_WEBHOOK_SECRET: z.string().optional(),
+  QRIS_WEBHOOK_TOLERANCE_SEC: z.coerce.number().int().positive().default(300),
+
+  // Oracle
+  DB_USER: z.string().optional(),
+  DB_PASSWORD: z.string().optional(),
+  DB_CONNECT_STRING: z.string().optional(),
+
+  // Redis
+  REDIS_URL: z.string().optional(),
+
+  // Cloudflare R2 (S3-compatible)
+  R2_ACCOUNT_ID: z.string().optional(),
+  R2_ENDPOINT: z.url().optional(), // default: https://<R2_ACCOUNT_ID>.r2.cloudflarestorage.com
+  R2_ACCESS_KEY_ID: z.string().optional(),
+  R2_SECRET_ACCESS_KEY: z.string().optional(),
+  R2_BUCKET_KYC: z.string().default('wondr-kyc-private'),
+  R2_BUCKET_PRODUCTS: z.string().default('wondr-products'),
+  R2_BUCKET_QRIS: z.string().default('wondr-qris'),
+  R2_PUBLIC_URL_PRODUCTS: z.url().optional(), // domain publik bucket produk (r2.dev / custom domain)
+  R2_SIGNED_URL_TTL: z.coerce.number().int().positive().max(604800).default(300),
+});
+
+// Variabel yang ditulis kosong di .env (mis. `R2_ENDPOINT=`) dianggap tidak diisi.
+const raw = Object.fromEntries(Object.entries(process.env).filter(([, v]) => v !== ''));
+const parsed = schema.safeParse(raw);
+if (!parsed.success) {
+  console.error('Konfigurasi environment tidak valid:', z.flattenError(parsed.error).fieldErrors);
+  process.exit(1);
+}
+
+const e = parsed.data;
+
+export const env = {
+  nodeEnv: e.NODE_ENV,
+  isProd: e.NODE_ENV === 'production',
+  port: e.PORT,
+  apiPrefix: e.API_PREFIX,
+  corsOrigins: e.CORS_ORIGINS === '*' ? '*' : e.CORS_ORIGINS.split(',').map((s) => s.trim()),
+  timezone: e.TZ_APP,
+  jwt: {
+    accessSecret: e.JWT_ACCESS_SECRET,
+    accessTtl: e.JWT_ACCESS_TTL,
+    refreshTtl: e.JWT_REFRESH_TTL,
+  },
+  qris: {
+    webhookSecret: e.QRIS_WEBHOOK_SECRET,
+    webhookToleranceSec: e.QRIS_WEBHOOK_TOLERANCE_SEC,
+  },
+  db: {
+    user: e.DB_USER,
+    password: e.DB_PASSWORD,
+    connectString: e.DB_CONNECT_STRING,
+  },
+  redis: { url: e.REDIS_URL },
+  storage: {
+    provider: 'r2',
+    region: 'auto', // R2 selalu memakai region "auto"
+    endpoint: e.R2_ENDPOINT ?? (e.R2_ACCOUNT_ID ? `https://${e.R2_ACCOUNT_ID}.r2.cloudflarestorage.com` : undefined),
+    accessKeyId: e.R2_ACCESS_KEY_ID,
+    secretAccessKey: e.R2_SECRET_ACCESS_KEY,
+    buckets: {
+      kyc: e.R2_BUCKET_KYC, // privat, akses hanya lewat signed URL
+      products: e.R2_BUCKET_PRODUCTS,
+      qris: e.R2_BUCKET_QRIS,
+    },
+    publicUrlProducts: e.R2_PUBLIC_URL_PRODUCTS,
+    signedUrlTtl: e.R2_SIGNED_URL_TTL, // kontrak: 5 menit
+  },
+};

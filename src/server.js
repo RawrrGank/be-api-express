@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { createApp } from './app.js';
 import { env } from './config/env.js';
+import { startOnboardingJob } from './jobs/onboarding.job.js';
 import { closeOraclePool, initOraclePool } from './lib/oracle.js';
 import { closeRedis, initRedis } from './lib/redis.js';
 
@@ -13,6 +14,7 @@ const start = async () => {
   const server = createServer(app);
 
   // TODO: pasang WebSocket /ws/orders/{orderId} (src/websocket) dan job kedaluwarsa order (src/jobs).
+  startOnboardingJob();
 
   server.listen(env.port, () => {
     console.log(`Wondr Merchant API (${env.nodeEnv}) di http://localhost:${env.port}${env.apiPrefix}`);

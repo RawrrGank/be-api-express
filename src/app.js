@@ -5,6 +5,7 @@ import morgan from 'morgan';
 import { env } from './config/env.js';
 import { errorHandler } from './middlewares/error-handler.js';
 import { notFound } from './middlewares/not-found.js';
+import { localFilesRouter } from './lib/storage.js';
 import { requestId } from './middlewares/request-id.js';
 import healthRoutes from './modules/health/health.routes.js';
 import apiRoutes from './routes/index.js';
@@ -44,6 +45,8 @@ export const createApp = () => {
   );
 
   app.use('/health', healthRoutes);
+  // Driver storage local (dev/test tanpa R2): penyaji signed URL berkas privat.
+  if (env.storage.provider === 'local') app.use('/_files', localFilesRouter());
   app.use(env.apiPrefix, apiRoutes);
 
   app.use('/api-docs', serve, setup(swaggerDoc));

@@ -426,7 +426,12 @@ ApplicationBusinessData:
     city: { type: string, description: Kode kota/kabupaten (lookup → label QRIS ≤15). }
     address: { type: string }
     location: { $ref: '#/GeoPoint' }
-    monthlyTurnover: { type: string, description: 'Bracket omzet/bulan (ASUMSI: nilai bracket dari master; QR-08).' }
+    monthlyTurnover:
+      type: string
+      enum: [UP_TO_5JT, 5JT_TO_50JT, 50JT_TO_167JT, 167JT_TO_1250JT, 1250JT_TO_4170JT]
+      description: >-
+        Bracket omzet/bulan → skala usaha untuk tarif MDR (QR-08). ASUMSI batas PP 7/2021 dibagi 12:
+        UP_TO_5JT, 5JT_TO_50JT, 50JT_TO_167JT = MIKRO; 167JT_TO_1250JT = KECIL; 1250JT_TO_4170JT = MENENGAH.
     npwp: { type: [string, 'null'], description: 'Opsional, 15–16 digit bila diisi (ONB-02).' }
     nib: { type: [string, 'null'], description: 'Opsional, 13 digit bila diisi (ONB-02).' }
 
@@ -482,7 +487,7 @@ Application:
     documents: { type: array, items: { $ref: '#/ApplicationDocument' } }
     consents: { $ref: '#/ConsentRecord' }
     statusHistory: { type: array, items: { $ref: '#/ApplicationStatusEvent' } }
-    revisionFields: { type: array, items: { type: string }, description: Field/berkas yang harus direvisi saat NEED_REVISION (ONB-06). }
+    revisionFields: { type: array, items: { $ref: '#/RevisionField' }, description: Field/berkas yang harus direvisi saat NEED_REVISION (ONB-06). }
     revisionDeadline: { type: [string, 'null'], format: date-time, description: Batas 14 hari; lewat = auto-REJECTED (ONB-06). }
     draftExpiresAt: { type: [string, 'null'], format: date-time, description: Draft tak dilanjut 30 hari = dihapus (ONB-01). }
     submittedAt: { type: [string, 'null'], format: date-time }
@@ -508,6 +513,33 @@ SubmitApplicationRequest:
     agreeDataPrivacy: { type: boolean, description: Wajib true (BC-11). }
     termsVersion: { type: string }
     privacyVersion: { type: string }
+
+RevisionField:
+  type: string
+  description: >-
+    Path field/berkas yang ditandai verifikator untuk direvisi (ONB-06, BC-07). Saat NEED_REVISION hanya path ini
+    yang boleh diubah lewat PUT /onboarding/application dan unggah/hapus berkas.
+  enum:
+    - owner.name
+    - owner.nik
+    - owner.address
+    - business.businessName
+    - business.displayNameQris
+    - business.businessType
+    - business.city
+    - business.address
+    - business.location
+    - business.monthlyTurnover
+    - business.npwp
+    - business.nib
+    - bankAccount.accountNumber
+    - bankAccount.accountHolderName
+    - documents.KTP
+    - documents.SELFIE_KTP
+    - documents.NPWP
+    - documents.NIB
+    - documents.STORE_FRONT
+    - documents.PRODUCT_PHOTO
 
 ApplicationSummaryItem:
   type: object
@@ -580,7 +612,10 @@ VerifierDecisionRequest:
     decision: { type: string, enum: [APPROVE, REJECT, REQUEST_REVISION] }
     note: { type: string, description: Catatan untuk pemohon (ONB-05). }
     rejectionReason: { type: string, description: Wajib bila REJECT (ONB-10). }
-    revisionFields: { type: array, items: { type: string }, description: Wajib bila REQUEST_REVISION (ONB-06). }
+    revisionFields:
+      type: array
+      items: { $ref: '#/RevisionField' }
+      description: Wajib bila REQUEST_REVISION (ONB-06).
     revisionDeadlineDays: { type: integer, default: 14, description: Batas revisi (ONB-06). }
 
 MerchantStatusRequest:

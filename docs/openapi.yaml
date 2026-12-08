@@ -552,7 +552,10 @@ paths:
     post:
       operationId: uploadApplicationDocument
       summary: Unggah berkas KYC/KYB
-      description: Unggah satu berkas (JPG/PNG/PDF ≤5MB) (ONB-03). Disimpan privat di R2.
+      description: >-
+        Unggah satu berkas (JPG/PNG/PDF ≤5MB, dicek dari isi berkas) (ONB-03). Disimpan privat di R2.
+        Satu berkas per jenis: unggah ulang jenis yang sama menggantikan berkas lama. Ditolak 409
+        DOCUMENT_NOT_REVISABLE bila pengajuan terkunci atau jenis berkas tidak ditandai revisi (BC-07, ONB-06).
       tags: [Onboarding]
       requestBody:
         required: true
@@ -580,6 +583,7 @@ paths:
                       data: { $ref: './openapi/components/schemas.yaml#/ApplicationDocument' }
         '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
         '413': { $ref: './openapi/components/responses.yaml#/PayloadTooLarge' }
         '415': { $ref: './openapi/components/responses.yaml#/UnsupportedMediaType' }
         '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }

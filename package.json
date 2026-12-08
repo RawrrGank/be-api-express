@@ -15,7 +15,8 @@
     "lint:api": "npx @redocly/cli@2 lint docs/openapi.yaml",
     "bundle:api": "npx @redocly/cli@2 bundle docs/openapi.yaml -o docs/openapi.bundled.yaml",
     "mock:api": "npx @stoplight/prism-cli@5 mock docs/openapi.yaml --host 0.0.0.0 --port 4010",
-    "user:backoffice": "node --env-file-if-exists=.env scripts/create-backoffice-user.js"
+    "user:backoffice": "node --env-file-if-exists=.env scripts/create-backoffice-user.js",
+    "seed:merchant": "node --env-file-if-exists=.env scripts/seed-demo-merchant.js"
   },
   "keywords": [],
   "author": "",

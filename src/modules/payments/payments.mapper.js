@@ -1,0 +1,51 @@
+import { toJakartaIso } from '../../utils/datetime.js';
+
+const iso = (v) => (v ? toJakartaIso(v) : null);
+
+/** components.schemas.MdrEstimate (hanya pembayaran QRIS). */
+const toMdr = (mdr) =>
+  mdr ? { tariffPercent: Number(mdr.ratePercent), mdrAmount: mdr.mdrAmount, netAmount: mdr.netAmount } : undefined;
+
+/** components.schemas.Payment */
+export const toPayment = (p, mdr = null) => ({
+  id: p.id,
+  source: p.source,
+  method: p.method,
+  amount: p.amount,
+  status: p.status,
+  orderId: p.orderId ?? null,
+  referenceNo: p.referenceNo ?? null,
+  partnerReferenceNo: p.partnerReferenceNo ?? null,
+  validityPeriod: iso(p.validityPeriod),
+  mdr: toMdr(mdr),
+  createdAt: iso(p.createdAt),
+  completedAt: iso(p.completedAt),
+});
+
+/** components.schemas.PaymentListItem */
+export const toPaymentListItem = (p) => ({
+  id: p.id,
+  source: p.source,
+  method: p.method,
+  amount: p.amount,
+  status: p.status,
+  createdAt: iso(p.createdAt),
+});
+
+/** components.schemas.DynamicQris */
+export const toDynamicQris = (p) => ({
+  paymentId: p.id,
+  qrString: p.qrString,
+  amount: p.amount,
+  validityPeriod: iso(p.validityPeriod),
+  status: p.status,
+  partnerReferenceNo: p.partnerReferenceNo,
+});
+
+/** components.schemas.OrderPayment — dipakai modul order (M5). */
+export const toOrderPayment = (p) => ({
+  paymentId: p.id,
+  status: p.status,
+  qrString: p.method === 'QRIS' ? p.qrString : null,
+  validityPeriod: iso(p.validityPeriod),
+});

@@ -56,7 +56,7 @@ info:
 
 servers:
   - url: '{scheme}://{host}'
-    description: Health di `/health`, API di `/api/v1`. Lokal default `http://localhost:3000`.
+    description: Health di `/health` dan webhook SNAP di `/snap/v1.0/...` (root, tanpa prefix), API lain di `/api/v1`. Lokal default `http://localhost:3000`.
     variables:
       scheme:
         default: http
@@ -1185,6 +1185,13 @@ paths:
           content:
             application/json:
               schema: { $ref: './openapi/components/schemas.yaml#/SnapTokenResponse' }
+        '400':
+          description: Format/field wajib salah (4007301/4007302).
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+          content:
+            application/json:
+              schema: { $ref: './openapi/components/schemas.yaml#/SnapNotificationResponse' }
         '401':
           description: Tanda tangan/klien tidak valid (SNAP).
           headers:

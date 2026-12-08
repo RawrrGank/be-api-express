@@ -104,6 +104,10 @@ export const createUser = async (createdUserIds, { role = 'OWNER', password = 'r
 export const cleanupUsers = async (createdUserIds) => {
   for (const id of createdUserIds) {
     const binds = { id };
+    const ofMerchant = 'SELECT id FROM merchants WHERE owner_user_id = :id';
+    await query(`DELETE FROM order_items WHERE order_id IN (SELECT id FROM orders WHERE merchant_id IN (${ofMerchant}))`, binds);
+    await query(`DELETE FROM orders WHERE merchant_id IN (${ofMerchant})`, binds);
+    await query(`DELETE FROM payments WHERE merchant_id IN (${ofMerchant})`, binds);
     await query(
       `DELETE FROM qris_static WHERE merchant_id IN (SELECT id FROM merchants WHERE owner_user_id = :id)`,
       binds,

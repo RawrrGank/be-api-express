@@ -1,173 +1,227 @@
-# Respons galat BERSAMA — semua memakai ErrorEnvelope. Dirujuk operasi domain mulai B1.
-# Contoh `code` memakai nilai dari schemas.yaml#/ErrorCode.
+# Respons galat BERSAMA — semua memakai ErrorEnvelope `{ error: { code, message, details?, requestId } }`
+# dan header X-Request-Id. Nilai `code` dari schemas.yaml#/ErrorCode (default per status sesuai Panduan API Response).
 
-ValidationError:
-  description: 400 — Input tidak lolos validasi (Zod) atau aturan request.
+MalformedRequest:
+  description: 400 — Body tidak bisa dibaca (mis. JSON rusak).
+  headers:
+    X-Request-Id:
+      $ref: './headers.yaml#/XRequestId'
   content:
     application/json:
       schema:
         $ref: './schemas.yaml#/ErrorEnvelope'
       example:
-        success: false
-        data: null
-        message: Validasi gagal.
-        errors:
-          - code: VALIDATION_ERROR
-            field: email
-            message: Format email tidak valid.
+        error:
+          code: MALFORMED_REQUEST
+          message: Body request tidak dapat dibaca.
+          requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
 
 Unauthorized:
-  description: 401 — Token tidak ada/kedaluwarsa/kredensial salah/tanda tangan tidak valid.
+  description: 401 — Belum login, token salah/kedaluwarsa, atau kredensial salah (pesan login gagal selalu sama).
+  headers:
+    X-Request-Id:
+      $ref: './headers.yaml#/XRequestId'
+    WWW-Authenticate:
+      $ref: './headers.yaml#/WWWAuthenticate'
   content:
     application/json:
       schema:
         $ref: './schemas.yaml#/ErrorEnvelope'
       example:
-        success: false
-        data: null
-        message: Autentikasi diperlukan.
-        errors:
-          - code: UNAUTHORIZED
-            field: null
-            message: Token tidak valid atau tidak ada.
+        error:
+          code: UNAUTHENTICATED
+          message: Autentikasi diperlukan.
+          requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
 
 Forbidden:
-  description: 403 — Peran tidak berhak, akun belum terverifikasi/nonaktif, atau merchant SUSPENDED.
+  description: 403 — Sudah login tapi tidak berhak (peran, akun belum terverifikasi/nonaktif, merchant SUSPENDED).
+  headers:
+    X-Request-Id:
+      $ref: './headers.yaml#/XRequestId'
   content:
     application/json:
       schema:
         $ref: './schemas.yaml#/ErrorEnvelope'
       example:
-        success: false
-        data: null
-        message: Anda tidak berhak mengakses sumber daya ini.
-        errors:
-          - code: FORBIDDEN
-            field: null
-            message: Peran Anda tidak diizinkan.
+        error:
+          code: FORBIDDEN
+          message: Anda tidak berhak mengakses sumber daya ini.
+          requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
 
 NotFound:
-  description: 404 — Sumber daya tidak ditemukan (termasuk data milik merchant lain, BC-31).
+  description: 404 — Data atau route tidak ditemukan (termasuk data milik merchant lain, BC-31).
+  headers:
+    X-Request-Id:
+      $ref: './headers.yaml#/XRequestId'
   content:
     application/json:
       schema:
         $ref: './schemas.yaml#/ErrorEnvelope'
       example:
-        success: false
-        data: null
-        message: Sumber daya tidak ditemukan.
-        errors:
-          - code: NOT_FOUND
-            field: null
-            message: Data tidak ditemukan.
+        error:
+          code: NOT_FOUND
+          message: Data tidak ditemukan.
+          requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
+
+MethodNotAllowed:
+  description: 405 — Method tidak didukung pada route ini.
+  headers:
+    X-Request-Id:
+      $ref: './headers.yaml#/XRequestId'
+    Allow:
+      $ref: './headers.yaml#/Allow'
+  content:
+    application/json:
+      schema:
+        $ref: './schemas.yaml#/ErrorEnvelope'
+      example:
+        error:
+          code: METHOD_NOT_ALLOWED
+          message: Method tidak didukung.
+          requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
 
 Conflict:
-  description: 409 — Pelanggaran integritas/transisi status (mis. email dipakai, transisi status tak sah).
+  description: 409 — Bentrok dengan kondisi data saat ini (mis. email dipakai, transisi status tak sah, stok tidak cukup).
+  headers:
+    X-Request-Id:
+      $ref: './headers.yaml#/XRequestId'
   content:
     application/json:
       schema:
         $ref: './schemas.yaml#/ErrorEnvelope'
       example:
-        success: false
-        data: null
-        message: Konflik dengan keadaan sumber daya saat ini.
-        errors:
-          - code: INVALID_STATUS_TRANSITION
-            field: null
-            message: Transisi status tidak diizinkan.
+        error:
+          code: INVALID_STATUS_TRANSITION
+          message: Transisi status tidak diizinkan.
+          requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
 
 PayloadTooLarge:
   description: 413 — Berkas melebihi batas ukuran (ONB-03 ≤5MB; foto produk ≤2MB).
+  headers:
+    X-Request-Id:
+      $ref: './headers.yaml#/XRequestId'
   content:
     application/json:
       schema:
         $ref: './schemas.yaml#/ErrorEnvelope'
       example:
-        success: false
-        data: null
-        message: Ukuran berkas terlalu besar.
-        errors:
-          - code: FILE_TOO_LARGE
-            field: file
-            message: Maksimum 5MB.
+        error:
+          code: FILE_TOO_LARGE
+          message: Ukuran berkas maksimum 5MB.
+          requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
 
 UnsupportedMediaType:
-  description: 415 — Tipe berkas tidak didukung (hanya JPG/PNG/PDF).
+  description: 415 — Content-Type request atau tipe berkas tidak didukung (hanya JPG/PNG/PDF).
+  headers:
+    X-Request-Id:
+      $ref: './headers.yaml#/XRequestId'
   content:
     application/json:
       schema:
         $ref: './schemas.yaml#/ErrorEnvelope'
       example:
-        success: false
-        data: null
-        message: Tipe berkas tidak didukung.
-        errors:
-          - code: UNSUPPORTED_FILE_TYPE
-            field: file
-            message: Hanya JPG, PNG, atau PDF.
+        error:
+          code: UNSUPPORTED_FILE_TYPE
+          message: Hanya berkas JPG, PNG, atau PDF.
+          requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
 
-Locked:
-  description: 423 — Akun terkunci sementara (AUTH-06, ≥5 gagal login = 15 menit).
+ValidationError:
+  description: 422 — Isi body/query gagal validasi. SEMUA field yang gagal dikembalikan sekaligus di `details`.
+  headers:
+    X-Request-Id:
+      $ref: './headers.yaml#/XRequestId'
   content:
     application/json:
       schema:
         $ref: './schemas.yaml#/ErrorEnvelope'
       example:
-        success: false
-        data: null
-        message: Akun terkunci sementara.
-        errors:
-          - code: ACCOUNT_LOCKED
-            field: null
-            message: Coba lagi dalam 15 menit.
+        error:
+          code: VALIDATION_ERROR
+          message: Data yang dikirim tidak valid.
+          details:
+            - field: email
+              code: INVALID_FORMAT
+              message: Format email tidak valid.
+            - field: items.0.quantity
+              code: TOO_SMALL
+              message: Jumlah minimal 1.
+          requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
 
 TooManyRequests:
-  description: 429 — Rate limit atau batas kirim ulang OTP terlampaui (AUTH-02).
+  description: 429 — Rate limit, batas kirim ulang OTP, atau akun terkunci sementara (AUTH-02/06).
   headers:
+    X-Request-Id:
+      $ref: './headers.yaml#/XRequestId'
     Retry-After:
-      description: Detik hingga permintaan diperbolehkan lagi.
-      schema:
-        type: integer
-        example: 60
+      $ref: './headers.yaml#/RetryAfter'
   content:
     application/json:
       schema:
         $ref: './schemas.yaml#/ErrorEnvelope'
       example:
-        success: false
-        data: null
-        message: Terlalu banyak permintaan.
-        errors:
-          - code: RATE_LIMITED
-            field: null
-            message: Coba lagi nanti.
+        error:
+          code: RATE_LIMITED
+          message: Terlalu banyak permintaan. Coba lagi nanti.
+          requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
 
 InternalError:
-  description: 500 — Galat tak terduga di server.
+  description: 500 — Galat tak terduga. Pesan selalu generik; detail hanya di log server bersama requestId.
+  headers:
+    X-Request-Id:
+      $ref: './headers.yaml#/XRequestId'
   content:
     application/json:
       schema:
         $ref: './schemas.yaml#/ErrorEnvelope'
       example:
-        success: false
-        data: null
-        message: Terjadi kesalahan internal.
-        errors:
-          - code: INTERNAL_ERROR
-            field: null
-            message: Silakan coba lagi.
+        error:
+          code: INTERNAL_ERROR
+          message: Terjadi kesalahan pada server. Silakan coba lagi.
+          requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
+
+UpstreamError:
+  description: 502 — Layanan pihak ketiga (penyedia QRIS/SNAP) membalas galat.
+  headers:
+    X-Request-Id:
+      $ref: './headers.yaml#/XRequestId'
+  content:
+    application/json:
+      schema:
+        $ref: './schemas.yaml#/ErrorEnvelope'
+      example:
+        error:
+          code: UPSTREAM_ERROR
+          message: Layanan mitra sedang bermasalah. Silakan coba lagi.
+          requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
 
 ServiceUnavailable:
-  description: 503 — Dependensi (DB/Redis) tidak sehat; dipakai oleh `/health`.
+  description: 503 — Maintenance atau dependensi (DB/Redis) tidak sehat; dipakai oleh `/health`.
+  headers:
+    X-Request-Id:
+      $ref: './headers.yaml#/XRequestId'
+    Retry-After:
+      $ref: './headers.yaml#/RetryAfter'
   content:
     application/json:
       schema:
         $ref: './schemas.yaml#/ErrorEnvelope'
       example:
-        success: false
-        data: null
-        message: Layanan tidak tersedia.
-        errors:
-          - code: INTERNAL_ERROR
-            field: null
-            message: Database tidak dapat dijangkau.
+        error:
+          code: SERVICE_UNAVAILABLE
+          message: Layanan sedang tidak tersedia.
+          requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
+
+UpstreamTimeout:
+  description: 504 — Layanan pihak ketiga (penyedia QRIS/SNAP) timeout.
+  headers:
+    X-Request-Id:
+      $ref: './headers.yaml#/XRequestId'
+  content:
+    application/json:
+      schema:
+        $ref: './schemas.yaml#/ErrorEnvelope'
+      example:
+        error:
+          code: UPSTREAM_TIMEOUT
+          message: Layanan mitra tidak merespons. Silakan coba lagi.
+          requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73

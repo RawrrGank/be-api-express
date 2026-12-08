@@ -7,3 +7,11 @@ export const paginationQuery = z.object({
 });
 
 export const toOffset = ({ page, size }) => ({ offset: (page - 1) * size, limit: size });
+
+/** Bentuk `meta` respons daftar (components.schemas.PaginationMeta). */
+export const toPageMeta = ({ page, size, total }) => ({
+  page,
+  perPage: size,
+  total,
+  totalPages: Math.ceil(total / size),
+});

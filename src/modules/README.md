@@ -5,7 +5,7 @@ Satu folder per kelompok endpoint (tag) di `docs/openapi.yaml`. Contoh lengkap: 
 ```
 modules/auth/
 ├── auth.routes.js       # path + middleware (rate limit, auth/role, validate) -> controller
-├── auth.controller.js   # ambil req.validated, panggil service, balas ok/created/paged
+├── auth.controller.js   # ambil req.validated, panggil service, balas ok/created/noContent/paged (src/utils/response.js)
 ├── auth.service.js      # logika bisnis, transisi status, transaksi; lempar AppError
 ├── auth.repository.js   # akses data (Oracle), tanpa aturan bisnis
 ├── auth.schema.js       # skema zod request (body/query/params), field camelCase
@@ -22,6 +22,8 @@ Aturan:
 - Jangan kirim objek repository langsung ke klien; selalu lewat mapper (hindari bocor `passwordHash`, NIK utuh, dll.).
 - Data selalu difilter `merchant_id` milik pengguna; data merchant lain dibalas 404.
 - Kode galat diambil dari `src/constants/error-codes.js`, enum dari `src/constants/enums.js`.
+- Respons sukses `{ data }` / `{ data, meta }` hanya lewat helper `response.js`; galat cukup `throw AppError`
+  (error-handler membentuk `{ error: { code, message, details?, requestId } }`). Jangan menyusun JSON galat di controller.
 
 Membuat modul baru:
 

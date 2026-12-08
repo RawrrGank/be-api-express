@@ -9,17 +9,15 @@ import { requestId } from './middlewares/request-id.js';
 import healthRoutes from './modules/health/health.routes.js';
 import apiRoutes from './routes/index.js';
 import { serve, setup } from 'swagger-ui-express';
-import YAML from 'yaml';
-import { readFileSync } from 'fs';
+import { bundleOpenApi } from './utils/openapi-bundle.js';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const fileSwagger = readFileSync(path.join(__dirname, '../docs/openapi.yaml'), 'utf8');
-
-const swaggerDoc = YAML.parse(fileSwagger);
+// $ref ke docs/openapi/components/*.yaml digabung di server agar Swagger UI tak perlu mengambilnya dari browser.
+const swaggerDoc = bundleOpenApi(path.join(__dirname, '../docs/openapi.yaml'));
 
 export const createApp = () => {
   const app = express();
@@ -29,7 +27,7 @@ export const createApp = () => {
 
   app.use(requestId);
   app.use(helmet());
-  app.use(cors({ origin: env.corsOrigins, exposedHeaders: ['X-Request-Id', 'Retry-After', 'Content-Disposition'] }));
+  app.use(cors({ origin: env.corsOrigins, exposedHeaders: ['X-Request-Id', 'Retry-After', 'Location', 'Content-Disposition'] }));
   if (env.nodeEnv !== 'test') {
     morgan.token('id', (req) => req.id);
     app.use(morgan(':id :method :url :status :response-time ms'));

@@ -8,15 +8,26 @@ info:
     Dibangun bertahap per domain (lihat `docs/openapi/README.md`). Dokumen ini (B0) menetapkan FONDASI:
     envelope, kode galat, enum, paginasi, auth, dan kebijakan versioning. Endpoint per-domain menyusul (B1–B4).
 
-    ## Envelope respons (src/utils/response.js)
-    - Sukses: `{ "success": true, "data": <muatan>, "message": "OK", "errors": null }`
-    - Galat: `{ "success": false, "data": null, "message": <ringkas>, "errors": [ { "code", "field", "message" } ] }`
-    - Daftar: `data` = `{ items, page, size, totalItems, totalPages }` (lihat `PaginationMeta`).
-    - Pengecualian: `GET /health` sengaja TANPA envelope.
+    ## Envelope respons (Panduan API Response)
+    - Sukses/gagal DITENTUKAN oleh HTTP status code. Galat tidak pernah dikirim dengan status `200`.
+    - Sukses satu data: `{ "data": <muatan> }` (lihat `SuccessEnvelope`). TANPA field `success`/`status`/`message`.
+    - Sukses daftar: `{ "data": [ ... ], "meta": { page, perPage, total, totalPages } }` (lihat `PaginatedEnvelope`).
+      Hasil kosong = `200` dengan `"data": []`, bukan `404`/`null`.
+    - Galat: `{ "error": { "code", "message", "details"?, "requestId" } }` (lihat `ErrorEnvelope`). `data` dan `error`
+      tidak pernah muncul bersamaan. `details` (per-field, notasi titik mis. `items.0.quantity`) hanya bila ada.
+    - Status sukses: buat `201` + header `Location`; ubah/aksi `200` + objek terbaru; hapus/aksi tanpa muatan
+      `204` tanpa body; proses background `202`.
+    - SEMUA respons membawa header `X-Request-Id` (= `error.requestId`). `429`/`503` menyertakan `Retry-After`.
+    - Berlaku juga untuk galat framework/middleware: JSON rusak `400 MALFORMED_REQUEST`, route tak dikenal
+      `404 NOT_FOUND`, method salah `405 METHOD_NOT_ALLOWED` (+ `Allow`), galat tak terduga `500 INTERNAL_ERROR`
+      (pesan generik; stack trace/SQL/path tidak pernah dikirim — hanya di log bersama `requestId`).
+    - Pengecualian: `GET /health` (probe infrastruktur) dan webhook SNAP (`/snap/...`, format standar SNAP BI)
+      sengaja TANPA envelope ini.
 
     ## Kode galat
-    Nilai `errors[].code` terdaftar di `components.schemas.ErrorCode` beserta pemetaan HTTP-nya.
-    Daftar ini adalah sumber kebenaran untuk `src/constants/error-codes.js`.
+    Nilai `error.code` terdaftar di `components.schemas.ErrorCode` beserta pemetaan HTTP-nya; `error.details[].code`
+    di `FieldErrorCode`. Daftar ini adalah sumber kebenaran untuk `src/constants/error-codes.js`. Setiap kode baru
+    WAJIB didaftarkan di sana; kode yang sudah dirilis tidak boleh diubah/dipakai ulang untuk arti lain.
 
     ## Autentikasi & otorisasi
     - Skema default seluruh endpoint: **bearerAuth** (JWT access, HS256, TTL 15 menit).
@@ -106,6 +117,8 @@ paths:
       responses:
         '200':
           description: Layanan sehat.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -155,6 +168,9 @@ paths:
       responses:
         '201':
           description: Akun dibuat; OTP dikirim.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+            Location: { $ref: './openapi/components/headers.yaml#/Location' }
           content:
             application/json:
               schema:
@@ -163,9 +179,11 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: './openapi/components/schemas.yaml#/RegisterResult' }
-        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
         '429': { $ref: './openapi/components/responses.yaml#/TooManyRequests' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /auth/otp/verify:
     post:
@@ -180,21 +198,14 @@ paths:
           application/json:
             schema: { $ref: './openapi/components/schemas.yaml#/OtpVerifyRequest' }
       responses:
-        '200':
-          description: OTP valid.
-          content:
-            application/json:
-              schema:
-                allOf:
-                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
-                  - type: object
-                    properties:
-                      data:
-                        type: object
-                        properties:
-                          verified: { type: boolean, const: true }
-        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '204':
+          description: OTP valid. Tanpa body.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
         '429': { $ref: './openapi/components/responses.yaml#/TooManyRequests' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /auth/otp/resend:
     post:
@@ -209,21 +220,14 @@ paths:
           application/json:
             schema: { $ref: './openapi/components/schemas.yaml#/OtpResendRequest' }
       responses:
-        '200':
-          description: OTP dikirim ulang.
-          content:
-            application/json:
-              schema:
-                allOf:
-                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
-                  - type: object
-                    properties:
-                      data:
-                        type: object
-                        properties:
-                          sent: { type: boolean, const: true }
-        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '204':
+          description: OTP dikirim ulang. Tanpa body.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
         '429': { $ref: './openapi/components/responses.yaml#/TooManyRequests' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /auth/login:
     post:
@@ -240,6 +244,8 @@ paths:
       responses:
         '200':
           description: Berhasil; token diterbitkan.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -248,10 +254,12 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: './openapi/components/schemas.yaml#/AuthSession' }
-        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
-        '423': { $ref: './openapi/components/responses.yaml#/Locked' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '429': { $ref: './openapi/components/responses.yaml#/TooManyRequests' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /auth/cashier/login:
     post:
@@ -268,6 +276,8 @@ paths:
       responses:
         '200':
           description: Berhasil; token diterbitkan (access 15m, refresh 12h).
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -276,10 +286,12 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: './openapi/components/schemas.yaml#/AuthSession' }
-        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
-        '423': { $ref: './openapi/components/responses.yaml#/Locked' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '429': { $ref: './openapi/components/responses.yaml#/TooManyRequests' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /auth/refresh:
     post:
@@ -296,6 +308,8 @@ paths:
       responses:
         '200':
           description: Token baru.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -304,7 +318,9 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: './openapi/components/schemas.yaml#/TokenPair' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /auth/logout:
     post:
@@ -318,20 +334,13 @@ paths:
           application/json:
             schema: { $ref: './openapi/components/schemas.yaml#/LogoutRequest' }
       responses:
-        '200':
-          description: Keluar.
-          content:
-            application/json:
-              schema:
-                allOf:
-                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
-                  - type: object
-                    properties:
-                      data:
-                        type: object
-                        properties:
-                          loggedOut: { type: boolean, const: true }
+        '204':
+          description: Keluar. Tanpa body.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /auth/logout-all:
     post:
@@ -340,20 +349,12 @@ paths:
       description: Cabut semua sesi aktif pengguna (AUTH-10).
       tags: [Auth]
       responses:
-        '200':
-          description: Semua sesi dicabut.
-          content:
-            application/json:
-              schema:
-                allOf:
-                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
-                  - type: object
-                    properties:
-                      data:
-                        type: object
-                        properties:
-                          loggedOut: { type: boolean, const: true }
+        '204':
+          description: Semua sesi dicabut. Tanpa body.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /auth/password/forgot:
     post:
@@ -368,20 +369,13 @@ paths:
           application/json:
             schema: { $ref: './openapi/components/schemas.yaml#/ForgotPasswordRequest' }
       responses:
-        '200':
-          description: Bila email terdaftar, OTP dikirim (respons selalu sama demi privasi).
-          content:
-            application/json:
-              schema:
-                allOf:
-                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
-                  - type: object
-                    properties:
-                      data:
-                        type: object
-                        properties:
-                          sent: { type: boolean, const: true }
+        '204':
+          description: Bila email terdaftar, OTP dikirim (respons selalu sama demi privasi). Tanpa body.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '429': { $ref: './openapi/components/responses.yaml#/TooManyRequests' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /auth/password/reset:
     post:
@@ -396,20 +390,13 @@ paths:
           application/json:
             schema: { $ref: './openapi/components/schemas.yaml#/ResetPasswordRequest' }
       responses:
-        '200':
-          description: Password diganti.
-          content:
-            application/json:
-              schema:
-                allOf:
-                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
-                  - type: object
-                    properties:
-                      data:
-                        type: object
-                        properties:
-                          reset: { type: boolean, const: true }
-        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '204':
+          description: Password diganti. Tanpa body.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /auth/me:
     get:
@@ -420,6 +407,8 @@ paths:
       responses:
         '200':
           description: Profil.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -429,6 +418,7 @@ paths:
                     properties:
                       data: { $ref: './openapi/components/schemas.yaml#/UserProfile' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /auth/me/password:
     patch:
@@ -442,21 +432,14 @@ paths:
           application/json:
             schema: { $ref: './openapi/components/schemas.yaml#/ChangePasswordRequest' }
       responses:
-        '200':
-          description: Password diganti.
-          content:
-            application/json:
-              schema:
-                allOf:
-                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
-                  - type: object
-                    properties:
-                      data:
-                        type: object
-                        properties:
-                          changed: { type: boolean, const: true }
-        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '204':
+          description: Password diganti. Tanpa body.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   # ================= Onboarding (B1, OWNER mobile) =================
   /onboarding/application:
@@ -468,6 +451,8 @@ paths:
       responses:
         '200':
           description: Pengajuan.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -478,6 +463,7 @@ paths:
                       data: { $ref: './openapi/components/schemas.yaml#/Application' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
     put:
       operationId: upsertMyApplication
       summary: Simpan draft pengajuan
@@ -491,6 +477,8 @@ paths:
       responses:
         '200':
           description: Draft tersimpan.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -499,9 +487,11 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: './openapi/components/schemas.yaml#/Application' }
-        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /onboarding/application/summary:
     get:
@@ -512,6 +502,8 @@ paths:
       responses:
         '200':
           description: Ringkasan.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -522,6 +514,7 @@ paths:
                       data: { $ref: './openapi/components/schemas.yaml#/ApplicationSummary' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /onboarding/application/submit:
     post:
@@ -537,6 +530,8 @@ paths:
       responses:
         '200':
           description: Terkirim (status SUBMITTED).
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -545,9 +540,11 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: './openapi/components/schemas.yaml#/Application' }
-        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /onboarding/application/documents:
     post:
@@ -568,6 +565,9 @@ paths:
       responses:
         '201':
           description: Berkas tersimpan.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+            Location: { $ref: './openapi/components/headers.yaml#/Location' }
           content:
             application/json:
               schema:
@@ -576,10 +576,12 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: './openapi/components/schemas.yaml#/ApplicationDocument' }
-        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '413': { $ref: './openapi/components/responses.yaml#/PayloadTooLarge' }
         '415': { $ref: './openapi/components/responses.yaml#/UnsupportedMediaType' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /onboarding/application/documents/{documentId}:
     delete:
@@ -593,10 +595,14 @@ paths:
           required: true
           schema: { type: string, format: uuid }
       responses:
-        '204': { description: Terhapus. }
+        '204':
+          description: Terhapus.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /onboarding/application/documents/{documentId}/signed-url:
     get:
@@ -612,6 +618,8 @@ paths:
       responses:
         '200':
           description: Signed URL.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -622,6 +630,7 @@ paths:
                       data: { $ref: './openapi/components/schemas.yaml#/SignedUrlResult' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   # ================= Merchant (B1, OWNER) =================
   /merchant:
@@ -633,6 +642,8 @@ paths:
       responses:
         '200':
           description: Profil merchant.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -643,6 +654,7 @@ paths:
                       data: { $ref: './openapi/components/schemas.yaml#/Merchant' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   # ================= Backoffice — verifikasi (B1, VERIFIER/SUPER_ADMIN) =================
   /backoffice/applications:
@@ -663,23 +675,22 @@ paths:
       responses:
         '200':
           description: Daftar berpaginasi.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
                 allOf:
-                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - $ref: './openapi/components/schemas.yaml#/PaginatedEnvelope'
                   - type: object
                     properties:
                       data:
-                        allOf:
-                          - $ref: './openapi/components/schemas.yaml#/PaginationMeta'
-                          - type: object
-                            properties:
-                              items:
-                                type: array
-                                items: { $ref: './openapi/components/schemas.yaml#/ApplicationListItem' }
+                        type: array
+                        items: { $ref: './openapi/components/schemas.yaml#/ApplicationListItem' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /backoffice/applications/{applicationId}:
     get:
@@ -695,6 +706,8 @@ paths:
       responses:
         '200':
           description: Detail pengajuan.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -706,6 +719,7 @@ paths:
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /backoffice/applications/{applicationId}/claim:
     post:
@@ -721,6 +735,8 @@ paths:
       responses:
         '200':
           description: Terkunci oleh Anda.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -733,6 +749,7 @@ paths:
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /backoffice/applications/{applicationId}/documents/{documentId}/signed-url:
     get:
@@ -752,6 +769,8 @@ paths:
       responses:
         '200':
           description: Signed URL.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -763,6 +782,7 @@ paths:
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /backoffice/applications/{applicationId}/documents/{documentId}/review:
     patch:
@@ -787,6 +807,8 @@ paths:
       responses:
         '200':
           description: Berkas diperbarui.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -795,10 +817,12 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: './openapi/components/schemas.yaml#/ApplicationDocument' }
-        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /backoffice/applications/{applicationId}/decision:
     post:
@@ -822,6 +846,8 @@ paths:
       responses:
         '200':
           description: Keputusan diterapkan.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -830,11 +856,13 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: './openapi/components/schemas.yaml#/Application' }
-        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /backoffice/merchants:
     get:
@@ -852,23 +880,22 @@ paths:
       responses:
         '200':
           description: Daftar berpaginasi.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
                 allOf:
-                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - $ref: './openapi/components/schemas.yaml#/PaginatedEnvelope'
                   - type: object
                     properties:
                       data:
-                        allOf:
-                          - $ref: './openapi/components/schemas.yaml#/PaginationMeta'
-                          - type: object
-                            properties:
-                              items:
-                                type: array
-                                items: { $ref: './openapi/components/schemas.yaml#/MerchantListItem' }
+                        type: array
+                        items: { $ref: './openapi/components/schemas.yaml#/MerchantListItem' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /backoffice/merchants/{merchantId}/status:
     patch:
@@ -889,6 +916,8 @@ paths:
       responses:
         '200':
           description: Status merchant diperbarui.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -897,11 +926,13 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: './openapi/components/schemas.yaml#/Merchant' }
-        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   # ================= QRIS (B2, OWNER) =================
   /qris/static:
@@ -913,6 +944,8 @@ paths:
       responses:
         '200':
           description: QRIS statis.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -923,6 +956,7 @@ paths:
                       data: { $ref: './openapi/components/schemas.yaml#/QrisStatic' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /qris/static/pdf:
     get:
@@ -933,11 +967,14 @@ paths:
       responses:
         '200':
           description: Berkas PDF.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/pdf:
               schema: { type: string, format: binary }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /qris/dynamic:
     post:
@@ -953,6 +990,9 @@ paths:
       responses:
         '201':
           description: QR dinamis dibuat.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+            Location: { $ref: './openapi/components/headers.yaml#/Location' }
           content:
             application/json:
               schema:
@@ -961,9 +1001,11 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: './openapi/components/schemas.yaml#/DynamicQris' }
-        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   # ================= Payments / Mutasi (B2, OWNER) =================
   /payments:
@@ -988,23 +1030,22 @@ paths:
       responses:
         '200':
           description: Daftar berpaginasi.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
                 allOf:
-                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - $ref: './openapi/components/schemas.yaml#/PaginatedEnvelope'
                   - type: object
                     properties:
                       data:
-                        allOf:
-                          - $ref: './openapi/components/schemas.yaml#/PaginationMeta'
-                          - type: object
-                            properties:
-                              items:
-                                type: array
-                                items: { $ref: './openapi/components/schemas.yaml#/PaymentListItem' }
+                        type: array
+                        items: { $ref: './openapi/components/schemas.yaml#/PaymentListItem' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /payments/{paymentId}:
     get:
@@ -1020,6 +1061,8 @@ paths:
       responses:
         '200':
           description: Detail pembayaran.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -1030,6 +1073,7 @@ paths:
                       data: { $ref: './openapi/components/schemas.yaml#/Payment' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /payments/{paymentId}/inquiry:
     post:
@@ -1045,6 +1089,8 @@ paths:
       responses:
         '200':
           description: Hasil inquiry.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -1055,6 +1101,9 @@ paths:
                       data: { $ref: './openapi/components/schemas.yaml#/InquiryResult' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+        '502': { $ref: './openapi/components/responses.yaml#/UpstreamError' }
+        '504': { $ref: './openapi/components/responses.yaml#/UpstreamTimeout' }
 
   /payments/{paymentId}/cancel:
     post:
@@ -1070,6 +1119,8 @@ paths:
       responses:
         '200':
           description: Dibatalkan.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -1081,6 +1132,7 @@ paths:
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   # ================= Webhook SNAP (B2, inbound; bentuk SNAP, bukan envelope) =================
   /snap/v1.0/access-token/b2b:
@@ -1105,11 +1157,15 @@ paths:
       responses:
         '200':
           description: Token terbit (atau kode galat SNAP).
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema: { $ref: './openapi/components/schemas.yaml#/SnapTokenResponse' }
         '401':
           description: Tanda tangan/klien tidak valid (SNAP).
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema: { $ref: './openapi/components/schemas.yaml#/SnapNotificationResponse' }
@@ -1137,16 +1193,22 @@ paths:
       responses:
         '200':
           description: Diterima/diproses (atau dicatat late/duplikat) — kode SNAP di body.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema: { $ref: './openapi/components/schemas.yaml#/SnapNotificationResponse' }
         '400':
           description: Format/field wajib salah (4005201/4005202).
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema: { $ref: './openapi/components/schemas.yaml#/SnapNotificationResponse' }
         '401':
           description: Token/tanda tangan tidak valid.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema: { $ref: './openapi/components/schemas.yaml#/SnapNotificationResponse' }
@@ -1160,6 +1222,8 @@ paths:
       responses:
         '200':
           description: Status POS.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -1172,6 +1236,7 @@ paths:
                         properties:
                           posActive: { type: boolean }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /pos/activate:
     post:
@@ -1182,6 +1247,8 @@ paths:
       responses:
         '200':
           description: POS aktif.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -1195,6 +1262,7 @@ paths:
                           posActive: { type: boolean, const: true }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /pos/deactivate:
     post:
@@ -1205,6 +1273,8 @@ paths:
       responses:
         '200':
           description: POS nonaktif.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -1219,6 +1289,7 @@ paths:
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   # ================= POS - Catalog (B3, OWNER) =================
   /pos/categories:
@@ -1229,6 +1300,8 @@ paths:
       responses:
         '200':
           description: Daftar kategori.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -1240,6 +1313,7 @@ paths:
                         type: array
                         items: { $ref: './openapi/components/schemas.yaml#/Category' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
     post:
       operationId: createCategory
       summary: Buat kategori
@@ -1253,6 +1327,9 @@ paths:
       responses:
         '201':
           description: Kategori dibuat.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+            Location: { $ref: './openapi/components/headers.yaml#/Location' }
           content:
             application/json:
               schema:
@@ -1261,9 +1338,11 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: './openapi/components/schemas.yaml#/Category' }
-        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /pos/categories/{categoryId}:
     patch:
@@ -1283,6 +1362,8 @@ paths:
       responses:
         '200':
           description: Kategori diubah.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -1291,10 +1372,12 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: './openapi/components/schemas.yaml#/Category' }
-        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
     delete:
       operationId: deleteCategory
       summary: Hapus kategori
@@ -1306,10 +1389,14 @@ paths:
           required: true
           schema: { type: string, format: uuid }
       responses:
-        '204': { description: Terhapus. }
+        '204':
+          description: Terhapus.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /pos/products:
     get:
@@ -1335,22 +1422,21 @@ paths:
       responses:
         '200':
           description: Daftar berpaginasi.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
                 allOf:
-                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - $ref: './openapi/components/schemas.yaml#/PaginatedEnvelope'
                   - type: object
                     properties:
                       data:
-                        allOf:
-                          - $ref: './openapi/components/schemas.yaml#/PaginationMeta'
-                          - type: object
-                            properties:
-                              items:
-                                type: array
-                                items: { $ref: './openapi/components/schemas.yaml#/Product' }
+                        type: array
+                        items: { $ref: './openapi/components/schemas.yaml#/Product' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
     post:
       operationId: createProduct
       summary: Buat produk
@@ -1364,6 +1450,9 @@ paths:
       responses:
         '201':
           description: Produk dibuat.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+            Location: { $ref: './openapi/components/headers.yaml#/Location' }
           content:
             application/json:
               schema:
@@ -1372,9 +1461,11 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: './openapi/components/schemas.yaml#/Product' }
-        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /pos/products/import:
     post:
@@ -1394,6 +1485,8 @@ paths:
       responses:
         '200':
           description: Hasil impor.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -1402,9 +1495,11 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: './openapi/components/schemas.yaml#/CsvImportResult' }
-        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '415': { $ref: './openapi/components/responses.yaml#/UnsupportedMediaType' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /pos/products/{productId}:
     get:
@@ -1419,6 +1514,8 @@ paths:
       responses:
         '200':
           description: Detail produk.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -1429,6 +1526,7 @@ paths:
                       data: { $ref: './openapi/components/schemas.yaml#/Product' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
     patch:
       operationId: updateProduct
       summary: Ubah produk
@@ -1446,6 +1544,8 @@ paths:
       responses:
         '200':
           description: Produk diubah.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -1454,10 +1554,12 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: './openapi/components/schemas.yaml#/Product' }
-        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
     delete:
       operationId: deleteProduct
       summary: Hapus produk
@@ -1469,10 +1571,14 @@ paths:
           required: true
           schema: { type: string, format: uuid }
       responses:
-        '204': { description: Terhapus. }
+        '204':
+          description: Terhapus.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /pos/products/{productId}/status:
     patch:
@@ -1493,6 +1599,8 @@ paths:
       responses:
         '200':
           description: Status produk diubah.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -1501,8 +1609,10 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: './openapi/components/schemas.yaml#/Product' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /pos/products/{productId}/images:
     post:
@@ -1527,6 +1637,9 @@ paths:
       responses:
         '201':
           description: Foto diunggah.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+            Location: { $ref: './openapi/components/headers.yaml#/Location' }
           content:
             application/json:
               schema:
@@ -1535,11 +1648,13 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: './openapi/components/schemas.yaml#/ProductImage' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
         '413': { $ref: './openapi/components/responses.yaml#/PayloadTooLarge' }
         '415': { $ref: './openapi/components/responses.yaml#/UnsupportedMediaType' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /pos/products/{productId}/images/{imageId}:
     delete:
@@ -1556,9 +1671,13 @@ paths:
           required: true
           schema: { type: string, format: uuid }
       responses:
-        '204': { description: Terhapus. }
+        '204':
+          description: Terhapus.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   # ================= POS - Stock (B3, OWNER) =================
   /pos/products/{productId}/stock:
@@ -1580,6 +1699,8 @@ paths:
       responses:
         '200':
           description: Stok diperbarui.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -1588,9 +1709,11 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: './openapi/components/schemas.yaml#/Product' }
-        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /pos/products/{productId}/stock/history:
     get:
@@ -1608,23 +1731,22 @@ paths:
       responses:
         '200':
           description: Riwayat berpaginasi.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
                 allOf:
-                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - $ref: './openapi/components/schemas.yaml#/PaginatedEnvelope'
                   - type: object
                     properties:
                       data:
-                        allOf:
-                          - $ref: './openapi/components/schemas.yaml#/PaginationMeta'
-                          - type: object
-                            properties:
-                              items:
-                                type: array
-                                items: { $ref: './openapi/components/schemas.yaml#/StockHistoryItem' }
+                        type: array
+                        items: { $ref: './openapi/components/schemas.yaml#/StockHistoryItem' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /pos/stock/low:
     get:
@@ -1635,6 +1757,8 @@ paths:
       responses:
         '200':
           description: Daftar stok menipis.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -1646,6 +1770,7 @@ paths:
                         type: array
                         items: { $ref: './openapi/components/schemas.yaml#/LowStockItem' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   # ================= POS - Cashier (B3, OWNER) =================
   /pos/cashiers:
@@ -1657,6 +1782,8 @@ paths:
       responses:
         '200':
           description: Daftar kasir.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -1668,6 +1795,7 @@ paths:
                         type: array
                         items: { $ref: './openapi/components/schemas.yaml#/Cashier' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
     post:
       operationId: createCashier
       summary: Buat akun kasir
@@ -1681,6 +1809,9 @@ paths:
       responses:
         '201':
           description: Kasir dibuat (password awal ditampilkan sekali).
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+            Location: { $ref: './openapi/components/headers.yaml#/Location' }
           content:
             application/json:
               schema:
@@ -1689,9 +1820,11 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: './openapi/components/schemas.yaml#/CashierCreateResult' }
-        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /pos/cashiers/{cashierId}:
     get:
@@ -1706,6 +1839,8 @@ paths:
       responses:
         '200':
           description: Detail kasir.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -1716,6 +1851,7 @@ paths:
                       data: { $ref: './openapi/components/schemas.yaml#/Cashier' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
     patch:
       operationId: updateCashier
       summary: Ubah nama kasir
@@ -1734,6 +1870,8 @@ paths:
       responses:
         '200':
           description: Kasir diperbarui.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -1742,9 +1880,11 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: './openapi/components/schemas.yaml#/Cashier' }
-        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /pos/cashiers/{cashierId}/reset-password:
     post:
@@ -1760,6 +1900,8 @@ paths:
       responses:
         '200':
           description: Password direset (ditampilkan sekali).
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -1773,6 +1915,7 @@ paths:
                           initialPassword: { type: string }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /pos/cashiers/{cashierId}/status:
     patch:
@@ -1793,6 +1936,8 @@ paths:
       responses:
         '200':
           description: Status kasir diubah.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -1801,8 +1946,10 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: './openapi/components/schemas.yaml#/Cashier' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /pos/cashiers/{cashierId}/login-history:
     get:
@@ -1820,23 +1967,22 @@ paths:
       responses:
         '200':
           description: Riwayat login berpaginasi.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
                 allOf:
-                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - $ref: './openapi/components/schemas.yaml#/PaginatedEnvelope'
                   - type: object
                     properties:
                       data:
-                        allOf:
-                          - $ref: './openapi/components/schemas.yaml#/PaginationMeta'
-                          - type: object
-                            properties:
-                              items:
-                                type: array
-                                items: { $ref: './openapi/components/schemas.yaml#/CashierLoginHistoryItem' }
+                        type: array
+                        items: { $ref: './openapi/components/schemas.yaml#/CashierLoginHistoryItem' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   # ================= POS - Orders (B3) =================
   /pos/cart/validate:
@@ -1853,6 +1999,8 @@ paths:
       responses:
         '200':
           description: Hasil validasi.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -1861,8 +2009,10 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: './openapi/components/schemas.yaml#/CartValidateResult' }
-        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /pos/orders/checkout/cash:
     post:
@@ -1878,6 +2028,9 @@ paths:
       responses:
         '201':
           description: Order PAID.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+            Location: { $ref: './openapi/components/headers.yaml#/Location' }
           content:
             application/json:
               schema:
@@ -1886,9 +2039,11 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: './openapi/components/schemas.yaml#/Order' }
-        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /pos/orders/checkout/qris:
     post:
@@ -1904,6 +2059,9 @@ paths:
       responses:
         '201':
           description: Order PENDING + QR dinamis.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+            Location: { $ref: './openapi/components/headers.yaml#/Location' }
           content:
             application/json:
               schema:
@@ -1912,9 +2070,11 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: './openapi/components/schemas.yaml#/Order' }
-        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /pos/orders:
     get:
@@ -1942,22 +2102,21 @@ paths:
       responses:
         '200':
           description: Daftar berpaginasi.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
                 allOf:
-                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - $ref: './openapi/components/schemas.yaml#/PaginatedEnvelope'
                   - type: object
                     properties:
                       data:
-                        allOf:
-                          - $ref: './openapi/components/schemas.yaml#/PaginationMeta'
-                          - type: object
-                            properties:
-                              items:
-                                type: array
-                                items: { $ref: './openapi/components/schemas.yaml#/OrderListItem' }
+                        type: array
+                        items: { $ref: './openapi/components/schemas.yaml#/OrderListItem' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /pos/orders/{orderId}:
     get:
@@ -1972,6 +2131,8 @@ paths:
       responses:
         '200':
           description: Detail order.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -1982,6 +2143,7 @@ paths:
                       data: { $ref: './openapi/components/schemas.yaml#/Order' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /pos/orders/{orderId}/cancel:
     post:
@@ -1997,6 +2159,8 @@ paths:
       responses:
         '200':
           description: Dibatalkan.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -2008,6 +2172,7 @@ paths:
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /pos/orders/{orderId}/reopen:
     post:
@@ -2023,6 +2188,8 @@ paths:
       responses:
         '200':
           description: Order PENDING + QR.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -2034,6 +2201,7 @@ paths:
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /pos/orders/{orderId}/receipt:
     get:
@@ -2049,6 +2217,8 @@ paths:
       responses:
         '200':
           description: Struk.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -2061,6 +2231,7 @@ paths:
               schema: { type: string, format: binary }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /pos/orders/{orderId}/refund:
     post:
@@ -2081,6 +2252,8 @@ paths:
       responses:
         '200':
           description: Order REFUNDED.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -2089,11 +2262,13 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: './openapi/components/schemas.yaml#/Order' }
-        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   # ================= POS - Reports (B3, OWNER) =================
   /pos/reports/sales:
@@ -2108,6 +2283,8 @@ paths:
       responses:
         '200':
           description: Laporan penjualan.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -2118,6 +2295,8 @@ paths:
                       data: { $ref: './openapi/components/schemas.yaml#/SalesReport' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /pos/reports/cashiers:
     get:
@@ -2131,6 +2310,8 @@ paths:
       responses:
         '200':
           description: Penjualan per kasir.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -2143,6 +2324,8 @@ paths:
                         items: { $ref: './openapi/components/schemas.yaml#/CashierSalesReportItem' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   # ================= Analytics (B4, OWNER) =================
   /analytics/revenue:
@@ -2154,6 +2337,8 @@ paths:
       responses:
         '200':
           description: Ringkasan pendapatan.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -2164,6 +2349,7 @@ paths:
                       data: { $ref: './openapi/components/schemas.yaml#/RevenueSummary' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /analytics/busy-hours:
     get:
@@ -2174,6 +2360,8 @@ paths:
       responses:
         '200':
           description: Distribusi jam.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -2184,6 +2372,7 @@ paths:
                       data: { $ref: './openapi/components/schemas.yaml#/BusyHours' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /analytics/by-source:
     get:
@@ -2197,6 +2386,8 @@ paths:
       responses:
         '200':
           description: Rincian per sumber.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -2207,6 +2398,8 @@ paths:
                       data: { $ref: './openapi/components/schemas.yaml#/SourceBreakdown' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /analytics/revenue/export:
     get:
@@ -2226,14 +2419,17 @@ paths:
       responses:
         '200':
           description: Berkas rekap.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/pdf:
               schema: { type: string, format: binary }
             text/csv:
               schema: { type: string }
-        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   # ================= Notifications (B4) =================
   /notifications:
@@ -2252,22 +2448,21 @@ paths:
       responses:
         '200':
           description: Daftar berpaginasi.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
                 allOf:
-                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - $ref: './openapi/components/schemas.yaml#/PaginatedEnvelope'
                   - type: object
                     properties:
                       data:
-                        allOf:
-                          - $ref: './openapi/components/schemas.yaml#/PaginationMeta'
-                          - type: object
-                            properties:
-                              items:
-                                type: array
-                                items: { $ref: './openapi/components/schemas.yaml#/NotificationItem' }
+                        type: array
+                        items: { $ref: './openapi/components/schemas.yaml#/NotificationItem' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /notifications/read-all:
     post:
@@ -2277,6 +2472,8 @@ paths:
       responses:
         '200':
           description: Semua ditandai dibaca.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -2289,6 +2486,7 @@ paths:
                         properties:
                           updated: { type: integer }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /notifications/{notificationId}/read:
     patch:
@@ -2303,6 +2501,8 @@ paths:
       responses:
         '200':
           description: Ditandai dibaca.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -2313,6 +2513,7 @@ paths:
                       data: { $ref: './openapi/components/schemas.yaml#/NotificationItem' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   # ================= Reference / master data (B4) =================
   /reference/business-types:
@@ -2324,6 +2525,8 @@ paths:
       responses:
         '200':
           description: Daftar jenis usaha.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -2335,6 +2538,7 @@ paths:
                         type: array
                         items: { $ref: './openapi/components/schemas.yaml#/BusinessType' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
     post:
       operationId: createBusinessType
       summary: Tambah jenis usaha (SUPER_ADMIN)
@@ -2348,6 +2552,9 @@ paths:
       responses:
         '201':
           description: Dibuat.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+            Location: { $ref: './openapi/components/headers.yaml#/Location' }
           content:
             application/json:
               schema:
@@ -2356,10 +2563,12 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: './openapi/components/schemas.yaml#/BusinessType' }
-        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /reference/cities:
     get:
@@ -2369,6 +2578,8 @@ paths:
       responses:
         '200':
           description: Daftar kota.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -2380,6 +2591,7 @@ paths:
                         type: array
                         items: { $ref: './openapi/components/schemas.yaml#/City' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
     post:
       operationId: createCity
       summary: Tambah kota (SUPER_ADMIN)
@@ -2392,6 +2604,9 @@ paths:
       responses:
         '201':
           description: Dibuat.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+            Location: { $ref: './openapi/components/headers.yaml#/Location' }
           content:
             application/json:
               schema:
@@ -2400,10 +2615,12 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: './openapi/components/schemas.yaml#/City' }
-        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /reference/mdr-tariffs:
     get:
@@ -2414,6 +2631,8 @@ paths:
       responses:
         '200':
           description: Daftar tarif.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -2425,6 +2644,7 @@ paths:
                         type: array
                         items: { $ref: './openapi/components/schemas.yaml#/MdrTariff' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
     post:
       operationId: createMdrTariff
       summary: Tambah tarif MDR (SUPER_ADMIN)
@@ -2437,6 +2657,9 @@ paths:
       responses:
         '201':
           description: Dibuat.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+            Location: { $ref: './openapi/components/headers.yaml#/Location' }
           content:
             application/json:
               schema:
@@ -2445,10 +2668,12 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: './openapi/components/schemas.yaml#/MdrTariff' }
-        '400': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /reference/nominal-limits:
     get:
@@ -2459,6 +2684,8 @@ paths:
       responses:
         '200':
           description: Batas nominal.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
             application/json:
               schema:
@@ -2468,6 +2695,7 @@ paths:
                     properties:
                       data: { $ref: './openapi/components/schemas.yaml#/NominalLimit' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
 components:
   securitySchemes:

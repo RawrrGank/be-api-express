@@ -1,3 +1,4 @@
+import { env } from '../../config/env.js';
 import { created, ok } from '../../utils/response.js';
 import * as authService from './auth.service.js';
 
@@ -6,10 +7,10 @@ import * as authService from './auth.service.js';
 
 export const register = async (req, res) => {
   const data = await authService.register(req.validated.body);
-  return created(res, data, 'Akun dibuat, OTP terkirim');
+  return created(res, data, `${env.apiPrefix}/auth/me`);
 };
 
 export const login = async (req, res) => {
   const data = await authService.login(req.validated.body);
-  return ok(res, data, 'Login berhasil');
+  return ok(res, data);
 };

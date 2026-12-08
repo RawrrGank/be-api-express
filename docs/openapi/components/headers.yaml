@@ -1,0 +1,37 @@
+# Header respons BERSAMA. X-Request-Id dikirim di SEMUA respons (sukses maupun galat).
+
+XRequestId:
+  description: >-
+    ID unik per request: UUID v4 dari middleware, atau ID dari klien/gateway bila 1–100 karakter `[A-Za-z0-9._:-]`.
+    Nilainya sama dengan `error.requestId` pada respons galat.
+  required: true
+  schema:
+    type: string
+    example: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
+
+Location:
+  description: URL sumber daya yang baru dibuat (wajib pada 201 Created).
+  required: true
+  schema:
+    type: string
+    format: uri-reference
+    example: /api/v1/pos/products/3f6c1e0a-8b2d-4c1e-9a77-2d4b5e6f7a81
+
+RetryAfter:
+  description: Detik hingga permintaan boleh dicoba lagi.
+  schema:
+    type: integer
+    minimum: 0
+    example: 60
+
+WWWAuthenticate:
+  description: Skema autentikasi yang diharapkan.
+  schema:
+    type: string
+    example: Bearer
+
+Allow:
+  description: Daftar method yang didukung route ini.
+  schema:
+    type: string
+    example: GET, POST

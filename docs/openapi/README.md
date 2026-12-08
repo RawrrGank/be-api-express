@@ -11,7 +11,8 @@ docs/
     └── components/
         ├── schemas.yaml         # envelope + enum + ErrorCode (SUMBER KEBENARAN)
         ├── parameters.yaml      # paginasi & filter umum
-        └── responses.yaml       # respons galat standar (400–503)
+        ├── responses.yaml       # respons galat standar (400–504), bentuk { error: {...} }
+        └── headers.yaml         # X-Request-Id, Location, Retry-After, dll.
 ```
 
 ## Navigasi cepat
@@ -30,7 +31,9 @@ docs/
 - Setiap operasi WAJIB: `operationId` unik, `summary`, `tags`, minimal satu respons sukses, dan respons galat relevan.
 - Rujuk kamus bersama via `$ref: './openapi/components/schemas.yaml#/Nama'` (dari root) — JANGAN duplikasi enum/kode galat.
 - Enum di `schemas.yaml` = acuan; `src/constants/enums.js` & `error-codes.js` mengikutinya.
-- Spesialisasi `data` envelope: `allOf: [ {$ref: '.../SuccessEnvelope'}, { properties: { data: <Schema> } } ]`.
+- Spesialisasi `data` envelope: `allOf: [ {$ref: '.../SuccessEnvelope'}, { properties: { data: <Schema> } } ]`;
+  daftar berpaginasi pakai `PaginatedEnvelope` dengan `data: { type: array, items: <Schema> }`.
+- Setiap respons inline WAJIB header `X-Request-Id`; `201` juga `Location`. Galat validasi = `422`, JSON rusak = `400`.
 
 ## Status pembangunan (89 operation, lint bersih)
 - [x] B0 — Fondasi (envelope, kode galat, enum, paginasi, securitySchemes, `/health`).

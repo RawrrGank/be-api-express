@@ -26,7 +26,7 @@
 
 ## 3. Arsitektur & konvensi (dari boilerplate — dihormati)
 - Modul by-feature: `routes → validate(zod) → controller → service → repository (+ mapper)` (`src/modules/README.md`).
-- Envelope `{success,data,message,errors}`; `AppError` + error-handler terpusat; helper `ok/created/paged`.
+- Envelope sukses `{data}`/`{data,meta}`, galat `{error:{code,message,details?,requestId}}`; `AppError` + error-handler terpusat; helper `ok/created/accepted/noContent/paged`; header `X-Request-Id`.
 - Controller tak menyentuh repository; repository tak melempar AppError bisnis; mapper menyaring field sensitif.
 
 ## 4. Model data (tabel Oracle — dibuat via migrasi; nama indikatif)

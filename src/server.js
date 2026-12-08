@@ -21,8 +21,8 @@ const start = async () => {
   const shutdown = (signal) => {
     console.log(`${signal} diterima, menutup server...`);
     server.close(async () => {
-      await closeOraclePool().catch(() => {});
-      await closeRedis().catch(() => {});
+      await closeOraclePool().catch(() => { });
+      await closeRedis().catch(() => { });
       process.exit(0);
     });
     setTimeout(() => process.exit(1), 10_000).unref();

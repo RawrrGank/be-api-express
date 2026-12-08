@@ -18,10 +18,10 @@ const MAX_OTP_RESENDS = 3;
  */
 export const register = async ({ name, email, phone, password }) => {
   if (await userRepo.findByEmail(email)) {
-    throw AppError.conflict(ErrorCode.EMAIL_ALREADY_USED, 'Email sudah terdaftar', 'email');
+    throw AppError.conflict(ErrorCode.EMAIL_ALREADY_USED, 'Email sudah terdaftar');
   }
   if (await userRepo.findByPhone(phone)) {
-    throw AppError.conflict(ErrorCode.PHONE_ALREADY_USED, 'Nomor HP sudah terdaftar', 'phone');
+    throw AppError.conflict(ErrorCode.PHONE_ALREADY_USED, 'Nomor HP sudah terdaftar');
   }
 
   await userRepo.create({
@@ -49,7 +49,7 @@ export const register = async ({ name, email, phone, password }) => {
  * Login dengan email atau nomor HP.
  */
 export const login = async ({ identifier, password }) => {
-  // TODO (AUTH-06): kunci akun 15 menit setelah 5x gagal berturut-turut (423 ACCOUNT_LOCKED).
+  // TODO (AUTH-06): kunci akun 15 menit setelah 5x gagal berturut-turut (429 ACCOUNT_LOCKED + Retry-After, lihat AppError.tooManyRequests).
   const user = await userRepo.findByIdentifier(identifier);
 
   // Pesan sama untuk "akun tidak ada" dan "password salah" agar tidak membocorkan akun terdaftar.

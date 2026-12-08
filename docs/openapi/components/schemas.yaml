@@ -3,80 +3,114 @@
 # Perubahan vs enum boilerplate ditandai "REKONSILIASI".
 
 # =========================================================================
-# Envelope respons (sesuai src/utils/response.js)
+# Envelope respons (Panduan API Response). Sukses → `data` (+ `meta` untuk daftar);
+# galat → `error`. Keduanya TIDAK PERNAH muncul bersamaan. Tanpa field success/status/message.
 # =========================================================================
-ErrorItem:
+FieldErrorCode:
+  type: string
+  description: Kode rincian galat per-field (`error.details[].code`). Stabil; jangan dipakai ulang untuk arti lain.
+  enum:
+    - REQUIRED
+    - INVALID_TYPE
+    - INVALID_FORMAT
+    - INVALID_VALUE
+    - TOO_SMALL
+    - TOO_LARGE
+    - TOO_SHORT
+    - TOO_LONG
+    - NOT_ALLOWED
+
+FieldError:
   type: object
-  required: [code, message]
+  description: Rincian galat satu field. Nilai input sensitif (password, token, OTP) TIDAK pernah dikirim balik.
+  required: [field, code, message]
+  additionalProperties: false
+  properties:
+    field:
+      type: string
+      description: Path field dengan notasi titik untuk data bersarang/array (mis. `items.0.quantity`).
+      example: items.0.quantity
+    code:
+      $ref: '#/FieldErrorCode'
+    message:
+      type: string
+      example: Jumlah minimal 1.
+
+ErrorBody:
+  type: object
+  required: [code, message, requestId]
   additionalProperties: false
   properties:
     code:
       $ref: '#/ErrorCode'
-    field:
-      type: [string, 'null']
-      description: Nama field penyebab (camelCase, mis. `items[0].qty`), atau null bila tidak spesifik.
-      example: email
     message:
       type: string
-      example: Format email tidak valid.
+      description: Pesan aman untuk manusia; boleh berubah/diterjemahkan. Galat 5xx selalu generik.
+      example: Data yang dikirim tidak valid.
+    details:
+      type: array
+      minItems: 1
+      description: >-
+        Rincian per-field (terutama VALIDATION_ERROR). SEMUA field yang gagal dikirim sekaligus.
+        Dihilangkan bila kosong.
+      items:
+        $ref: '#/FieldError'
+    requestId:
+      type: string
+      description: Sama dengan header `X-Request-Id`; dipakai untuk menelusuri log server.
+      example: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
 
 ErrorEnvelope:
   type: object
-  description: Bentuk respons galat seragam untuk SEMUA endpoint di bawah `apiPrefix`.
-  required: [success, data, message, errors]
+  description: Bentuk respons galat seragam untuk SEMUA endpoint di bawah `/api/v1` (termasuk 404 route & galat framework).
+  required: [error]
   additionalProperties: false
   properties:
-    success:
-      type: boolean
-      const: false
-    data:
-      type: 'null'
-    message:
-      type: string
-      example: Validasi gagal.
-    errors:
-      type: array
-      items:
-        $ref: '#/ErrorItem'
+    error:
+      $ref: '#/ErrorBody'
 
 SuccessEnvelope:
   type: object
   description: >-
-    Envelope sukses generik. Endpoint domain menspesialisasi `data` dengan
+    Envelope sukses untuk satu data. Endpoint domain menspesialisasi `data` dengan
     `allOf: [SuccessEnvelope, { properties: { data: <SchemaKhusus> } }]`.
-  required: [success, data, message, errors]
+  required: [data]
   properties:
-    success:
-      type: boolean
-      const: true
     data:
-      description: Muatan spesifik per-endpoint (objek, array, atau null).
-    message:
-      type: string
-      example: OK
-    errors:
-      type: 'null'
+      description: Muatan spesifik per-endpoint. Field kosong tetap ada bernilai `null`; list kosong = `[]`.
+
+PaginatedEnvelope:
+  type: object
+  description: >-
+    Envelope daftar berpaginasi. `data` = array item (kosong → `[]` dengan status 200, bukan 404/null).
+    Endpoint menspesialisasi `data` dengan `allOf: [PaginatedEnvelope, { properties: { data: { type: array, items: <Schema> } } }]`.
+  required: [data, meta]
+  properties:
+    data:
+      type: array
+      items: {}
+    meta:
+      $ref: '#/PaginationMeta'
 
 PaginationMeta:
   type: object
-  description: Bentuk `data` untuk daftar berpaginasi (sesuai helper `paged()`).
-  required: [items, page, size, totalItems, totalPages]
+  description: Metadata paginasi offset (query `page` & `size`; `perPage` = `size` efektif, maks 100).
+  required: [page, perPage, total, totalPages]
+  additionalProperties: false
   properties:
-    items:
-      type: array
-      items: {}
     page:
       type: integer
       minimum: 1
       example: 1
-    size:
+    perPage:
       type: integer
       minimum: 1
+      maximum: 100
       example: 20
-    totalItems:
+    total:
       type: integer
       minimum: 0
-      example: 42
+      example: 57
     totalPages:
       type: integer
       minimum: 0
@@ -166,31 +200,32 @@ NotificationType:
     - LOW_STOCK
 
 # =========================================================================
-# Tabel kode galat (errors[].code) — SUMBER KEBENARAN untuk src/constants/error-codes.js
+# Katalog kode galat (error.code) — SUMBER KEBENARAN untuk src/constants/error-codes.js
+# Pola <OBJEK>_<MASALAH>, UPPER_SNAKE_CASE, tidak boleh berubah/dipakai ulang setelah rilis.
 # =========================================================================
 ErrorCode:
   type: string
   description: |
-    Kode galat stabil. Pemetaan ke HTTP:
-    - 400: VALIDATION_ERROR, OTP_INVALID, OTP_EXPIRED, APPLICATION_INCOMPLETE, CASH_INSUFFICIENT
-    - 401: UNAUTHORIZED, TOKEN_EXPIRED, INVALID_CREDENTIALS, REFRESH_TOKEN_INVALID, INVALID_SIGNATURE
+    Kode galat stabil (dibaca program). Pemetaan ke HTTP:
+    - 400: MALFORMED_REQUEST (body tak bisa dibaca, mis. JSON rusak)
+    - 401: UNAUTHENTICATED, TOKEN_EXPIRED, INVALID_CREDENTIALS, REFRESH_TOKEN_INVALID, INVALID_SIGNATURE
     - 403: FORBIDDEN, ACCOUNT_NOT_VERIFIED, ACCOUNT_INACTIVE, MERCHANT_SUSPENDED, APPLICATION_LOCKED_BY_OTHER
-    - 404: NOT_FOUND, APPLICATION_NOT_FOUND
-    - 409: INVALID_STATUS_TRANSITION, EMAIL_ALREADY_USED, PHONE_ALREADY_USED, SKU_ALREADY_USED,
-           CATEGORY_NAME_ALREADY_USED, CATEGORY_NOT_EMPTY, ACTIVE_APPLICATION_EXISTS,
+    - 404: NOT_FOUND, APPLICATION_NOT_FOUND (termasuk data milik merchant lain & route tak dikenal)
+    - 405: METHOD_NOT_ALLOWED
+    - 409: CONFLICT, INVALID_STATUS_TRANSITION, EMAIL_ALREADY_USED, PHONE_ALREADY_USED, SKU_ALREADY_USED,
+           CATEGORY_NAME_ALREADY_USED, CATEGORY_NOT_EMPTY, ACTIVE_APPLICATION_EXISTS, APPLICATION_INCOMPLETE,
            DOCUMENT_NOT_REVISABLE, DOCUMENTS_NOT_REVIEWED, INSUFFICIENT_STOCK, PRODUCT_INACTIVE, PRODUCT_IMAGE_LIMIT
     - 413: FILE_TOO_LARGE
-    - 415: UNSUPPORTED_FILE_TYPE
-    - 423: ACCOUNT_LOCKED
-    - 429: RATE_LIMITED, OTP_RESEND_LIMIT
-    - 500: INTERNAL_ERROR
+    - 415: UNSUPPORTED_MEDIA_TYPE (Content-Type request), UNSUPPORTED_FILE_TYPE (jenis berkas unggahan)
+    - 422: VALIDATION_ERROR (+ details per-field), OTP_INVALID, OTP_EXPIRED, CASH_INSUFFICIENT
+    - 429: RATE_LIMITED, OTP_RESEND_LIMIT, ACCOUNT_LOCKED (selalu dengan header Retry-After)
+    - 500: INTERNAL_ERROR (pesan generik; detail hanya di log bersama requestId)
+    - 502: UPSTREAM_ERROR (penyedia QRIS/SNAP membalas galat)
+    - 503: SERVICE_UNAVAILABLE (maintenance/dependensi tidak sehat; header Retry-After)
+    - 504: UPSTREAM_TIMEOUT (penyedia QRIS/SNAP timeout)
   enum:
-    - VALIDATION_ERROR
-    - OTP_INVALID
-    - OTP_EXPIRED
-    - APPLICATION_INCOMPLETE
-    - CASH_INSUFFICIENT
-    - UNAUTHORIZED
+    - MALFORMED_REQUEST
+    - UNAUTHENTICATED
     - TOKEN_EXPIRED
     - INVALID_CREDENTIALS
     - REFRESH_TOKEN_INVALID
@@ -202,6 +237,8 @@ ErrorCode:
     - APPLICATION_LOCKED_BY_OTHER
     - NOT_FOUND
     - APPLICATION_NOT_FOUND
+    - METHOD_NOT_ALLOWED
+    - CONFLICT
     - INVALID_STATUS_TRANSITION
     - EMAIL_ALREADY_USED
     - PHONE_ALREADY_USED
@@ -209,17 +246,26 @@ ErrorCode:
     - CATEGORY_NAME_ALREADY_USED
     - CATEGORY_NOT_EMPTY
     - ACTIVE_APPLICATION_EXISTS
+    - APPLICATION_INCOMPLETE
     - DOCUMENT_NOT_REVISABLE
     - DOCUMENTS_NOT_REVIEWED
     - INSUFFICIENT_STOCK
     - PRODUCT_INACTIVE
     - PRODUCT_IMAGE_LIMIT
     - FILE_TOO_LARGE
+    - UNSUPPORTED_MEDIA_TYPE
     - UNSUPPORTED_FILE_TYPE
-    - ACCOUNT_LOCKED
+    - VALIDATION_ERROR
+    - OTP_INVALID
+    - OTP_EXPIRED
+    - CASH_INSUFFICIENT
     - RATE_LIMITED
     - OTP_RESEND_LIMIT
+    - ACCOUNT_LOCKED
     - INTERNAL_ERROR
+    - UPSTREAM_ERROR
+    - SERVICE_UNAVAILABLE
+    - UPSTREAM_TIMEOUT
 
 # =========================================================================
 # B1 — IDENTITAS & SIKLUS HIDUP

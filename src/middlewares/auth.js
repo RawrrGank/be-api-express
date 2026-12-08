@@ -16,7 +16,7 @@ export const signAccessToken = ({ userId, role, merchantId = null }) =>
 export const authenticate = (req, res, next) => {
   const [scheme, token] = (req.headers.authorization || '').split(' ');
   if (scheme !== 'Bearer' || !token) {
-    throw AppError.unauthorized('Token tidak ada', ErrorCode.UNAUTHORIZED);
+    throw AppError.unauthorized('Token tidak ada', ErrorCode.UNAUTHENTICATED);
   }
   try {
     const claims = jwt.verify(token, env.jwt.accessSecret, { algorithms: ['HS256'] });
@@ -25,7 +25,7 @@ export const authenticate = (req, res, next) => {
   } catch (err) {
     throw AppError.unauthorized(
       'Token tidak valid',
-      err.name === 'TokenExpiredError' ? ErrorCode.TOKEN_EXPIRED : ErrorCode.UNAUTHORIZED,
+      err.name === 'TokenExpiredError' ? ErrorCode.TOKEN_EXPIRED : ErrorCode.UNAUTHENTICATED,
     );
   }
 };

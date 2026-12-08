@@ -2,32 +2,57 @@ import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
 import { ErrorCode } from '../constants/error-codes.js';
 import { query } from '../lib/oracle.js';
+import { getSessionRevocation, RevokeReason } from '../lib/session-revocation.js';
 import { AppError } from '../utils/app-error.js';
 
-/** Terbitkan access token JWT (HS256, TTL dari env; AUTH-03). */
-export const signAccessToken = ({ userId, role, merchantId = null }) =>
-  jwt.sign({ role, merchantId }, env.jwt.accessSecret, {
+/**
+ * Terbitkan access token JWT (HS256, TTL dari env; AUTH-03).
+ * `sid` = id baris SESSIONS; dipakai untuk mencabut access token sebelum kedaluwarsa (logout, AUTH-08).
+ */
+export const signAccessToken = ({ userId, role, merchantId = null, sessionId = null }) =>
+  jwt.sign({ role, merchantId, ...(sessionId && { sid: sessionId }) }, env.jwt.accessSecret, {
     algorithm: 'HS256',
     subject: userId,
     expiresIn: env.jwt.accessTtl,
   });
 
-/** Verifikasi Bearer JWT → req.user = { userId, role, merchantId }. */
-export const authenticate = (req, res, next) => {
+const verifyToken = (token) => {
+  try {
+    return jwt.verify(token, env.jwt.accessSecret, { algorithms: ['HS256'] });
+  } catch (err) {
+    throw AppError.unauthorized(
+      err.name === 'TokenExpiredError' ? 'Token kedaluwarsa' : 'Token tidak valid',
+      err.name === 'TokenExpiredError' ? ErrorCode.TOKEN_EXPIRED : ErrorCode.UNAUTHENTICATED,
+    );
+  }
+};
+
+/**
+ * Verifikasi Bearer JWT → req.user = { userId, role, merchantId, sessionId }.
+ * Token yang sesinya sudah dicabut (logout / login di perangkat lain) ditolak 401.
+ */
+export const authenticate = async (req, res, next) => {
   const [scheme, token] = (req.headers.authorization || '').split(' ');
   if (scheme !== 'Bearer' || !token) {
     throw AppError.unauthorized('Token tidak ada', ErrorCode.UNAUTHENTICATED);
   }
-  try {
-    const claims = jwt.verify(token, env.jwt.accessSecret, { algorithms: ['HS256'] });
-    req.user = { userId: claims.sub, role: claims.role, merchantId: claims.merchantId ?? null };
-    next();
-  } catch (err) {
-    throw AppError.unauthorized(
-      'Token tidak valid',
-      err.name === 'TokenExpiredError' ? ErrorCode.TOKEN_EXPIRED : ErrorCode.UNAUTHENTICATED,
-    );
+  const claims = verifyToken(token);
+  if (claims.sid) {
+    const reason = await getSessionRevocation(claims.sid);
+    if (reason) {
+      throw AppError.unauthorized(
+        reason === RevokeReason.SUPERSEDED ? 'Sesi berakhir karena akun login di perangkat lain' : 'Sesi telah berakhir',
+        ErrorCode.UNAUTHENTICATED,
+      );
+    }
   }
+  req.user = {
+    userId: claims.sub,
+    role: claims.role,
+    merchantId: claims.merchantId ?? null,
+    sessionId: claims.sid ?? null,
+  };
+  next();
 };
 
 /** Batasi akses ke peran tertentu (otorisasi per peran). */

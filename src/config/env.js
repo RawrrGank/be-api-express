@@ -8,10 +8,11 @@ const schema = z.object({
   CORS_ORIGINS: z.string().default('*'),
   TZ_APP: z.string().default('Asia/Jakarta'),
 
-  // Auth (AUTH-03): access 15 menit, refresh 7 hari
+  // Auth (AUTH-03): access 15 menit, refresh 7 hari (OWNER/backoffice) & 12 jam (CASHIER)
   JWT_ACCESS_SECRET: z.string().optional(),
   JWT_ACCESS_TTL: z.coerce.number().int().positive().default(900),
   JWT_REFRESH_TTL: z.coerce.number().int().positive().default(604800),
+  JWT_CASHIER_REFRESH_TTL: z.coerce.number().int().positive().default(43200),
 
   // Enkripsi kolom sensitif (NIK, rekening) & hash dedup (BC-32/35) — 32 byte (hex 64 / base64)
   ENCRYPTION_KEY: z.string().optional(),
@@ -81,6 +82,7 @@ export const env = {
     accessSecret: e.JWT_ACCESS_SECRET,
     accessTtl: e.JWT_ACCESS_TTL,
     refreshTtl: e.JWT_REFRESH_TTL,
+    cashierRefreshTtl: e.JWT_CASHIER_REFRESH_TTL,
   },
   security: {
     encryptionKey: e.ENCRYPTION_KEY,

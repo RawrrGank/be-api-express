@@ -18,9 +18,18 @@ const schema = z.object({
   ENCRYPTION_KEY: z.string().optional(),
   HASH_KEY: z.string().optional(),
 
-  // Webhook QRIS
+  // Webhook QRIS (SNAP BI, QR-05). Secret = clientSecret HMAC-SHA512 notifikasi.
   QRIS_WEBHOOK_SECRET: z.string().optional(),
   QRIS_WEBHOOK_TOLERANCE_SEC: z.coerce.number().int().positive().default(300),
+  // clientId penyedia (X-CLIENT-KEY / X-PARTNER-ID) + public key RSA penyedia (PEM; boleh "\n" ter-escape)
+  SNAP_CLIENT_ID: z.string().optional(),
+  SNAP_PROVIDER_PUBLIC_KEY: z.string().optional(),
+  SNAP_ACCESS_TOKEN_TTL: z.coerce.number().int().positive().default(900),
+  // Penyedia QRIS / simulator untuk inquiry qr-mpm-query (POS-14, QR-06). Kosong = inquiry tidak tersedia.
+  QRIS_PROVIDER_BASE_URL: z.url().optional(),
+  QRIS_PROVIDER_TIMEOUT_MS: z.coerce.number().int().positive().default(10000),
+  // Job kedaluwarsa QRIS dinamis (QR-06): interval detik.
+  QRIS_EXPIRY_JOB_INTERVAL_SEC: z.coerce.number().int().positive().default(60),
 
   // Oracle
   DB_USER: z.string().optional(),
@@ -106,6 +115,12 @@ export const env = {
   qris: {
     webhookSecret: e.QRIS_WEBHOOK_SECRET,
     webhookToleranceSec: e.QRIS_WEBHOOK_TOLERANCE_SEC,
+    snapClientId: e.SNAP_CLIENT_ID,
+    snapProviderPublicKey: e.SNAP_PROVIDER_PUBLIC_KEY?.replace(/\\n/g, '\n'),
+    snapAccessTokenTtl: e.SNAP_ACCESS_TOKEN_TTL,
+    providerBaseUrl: e.QRIS_PROVIDER_BASE_URL?.replace(/\/$/, ''),
+    providerTimeoutMs: e.QRIS_PROVIDER_TIMEOUT_MS,
+    expiryJobIntervalSec: e.QRIS_EXPIRY_JOB_INTERVAL_SEC,
   },
   db: {
     user: e.DB_USER,

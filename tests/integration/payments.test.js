@@ -1,0 +1,511 @@
+// Uji integrasi M3 — QRIS, Payments, Webhook SNAP, job kedaluwarsa (Oracle + Redis nyata).
+// Penyedia QRIS (simulator) diperankan server HTTP lokal yang jawabannya bisa diatur per uji.
+import { generateKeyPairSync, randomInt, randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
+
+const { publicKey, privateKey } = generateKeyPairSync('rsa', {
+  modulusLength: 2048,
+  publicKeyEncoding: { type: 'spki', format: 'pem' },
+  privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+});
+const CLIENT_ID = 'SIM-TEST';
+const SECRET = 'test-snap-client-secret';
+
+/** Penyedia palsu: inquiry qr-mpm-query. */
+const provider = { mode: 'unpaid', paidTime: null, calls: 0 };
+const providerServer = createServer((req, res) => {
+  provider.calls += 1;
+  const send = (status, body) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
+  if (provider.mode === 'timeout') return setTimeout(() => send(200, {}), 2000);
+  if (provider.mode === 'error') return send(500, { responseCode: '5004700', responseMessage: 'General Error' });
+  const paid = provider.mode === 'paid';
+  return send(200, {
+    responseCode: '2004700',
+    responseMessage: 'Successful',
+    latestTransactionStatus: paid ? '00' : '03',
+    paidTime: paid ? (provider.paidTime ?? new Date().toISOString()) : null,
+  });
+});
+await new Promise((resolve) => providerServer.listen(0, '127.0.0.1', resolve));
+
+process.env.SNAP_CLIENT_ID = CLIENT_ID;
+process.env.SNAP_PROVIDER_PUBLIC_KEY = publicKey;
+process.env.QRIS_WEBHOOK_SECRET = SECRET;
+process.env.QRIS_PROVIDER_BASE_URL = `http://127.0.0.1:${providerServer.address().port}`;
+process.env.QRIS_PROVIDER_TIMEOUT_MS = '500';
+
+const h = await import('../helpers/integration.js');
+const { api, app, cleanupUsers, closeInfra, createUser, env, initInfra, query, runId } = h;
+
+const { default: assert } = await import('node:assert/strict');
+const { after, before, beforeEach, describe, it } = await import('node:test');
+const { default: request } = await import('supertest');
+const { signNotify, signTokenRequest } = await import('../../src/utils/snap-signature.js');
+const { buildStaticEmv, crc16ccitt, parseTlv } = await import('../../src/utils/qris.js');
+const { withTransaction } = await import('../../src/lib/oracle.js');
+const paymentsService = await import('../../src/modules/payments/payments.service.js');
+const { paymentEvents } = await import('../../src/lib/payment-events.js');
+
+const infraReady = await initInfra('payments.integration');
+const createdUserIds = new Set();
+const NOTIFY_PATH = '/snap/v1.0/qr-mpm-payment-notify';
+
+// ---------------- Fixture ----------------
+
+/** Owner dengan merchant ACTIVE + QRIS statis (setara hasil QR-01), token membawa merchantId. */
+const merchantOwner = async ({ status = 'ACTIVE', scale = 'MIKRO' } = {}) => {
+  const owner = await createUser(createdUserIds);
+  const merchantId = randomUUID();
+  const nmid = `ID10${String(randomInt(1e10, 1e11))}`;
+  const mid = `1${String(randomInt(1e13, 1e14))}`;
+  await query(
+    `INSERT INTO merchants (id, owner_user_id, status, business_name, display_name_qris, merchant_code, mid, nmid, mcc,
+       business_type_code, city_code, scale, activated_at)
+     VALUES (:id, :owner, :status, 'Warung Budi', 'WARUNG BUDI', NULL, :mid, :nmid, '5812', 'FNB', 'JKT', :scale,
+       SYS_EXTRACT_UTC(SYSTIMESTAMP))`,
+    { id: merchantId, owner: owner.id, status, mid, nmid, scale },
+  );
+  await query(
+    `INSERT INTO qris_static (id, merchant_id, qr_string, nmid, mid, mcc, city) VALUES (:id, :m, :qr, :nmid, :mid, '5812', 'JAKARTA')`,
+    { id: randomUUID(), m: merchantId, qr: buildStaticEmv({ nmid, merchantName: 'WARUNG BUDI', city: 'JAKARTA', mcc: '5812' }), nmid, mid },
+  );
+  await query('UPDATE users SET merchant_id = :m WHERE id = :id', { m: merchantId, id: owner.id });
+  const login = await api().post('/auth/login').send({ identifier: owner.email, password: 'rahasia123' });
+  return { ...owner, token: login.body.data.tokens.accessToken, merchantId, nmid };
+};
+
+const createDynamic = async (owner, amount = 10000) => {
+  const res = await api(owner.token).post('/qris/dynamic').send({ amount });
+  assert.equal(res.status, 201, JSON.stringify(res.body));
+  return res.body.data;
+};
+
+const paymentRow = async (id) =>
+  (await query('SELECT status, amount, reference_no, mdr_amount, related_payment_id FROM payments WHERE id = :id', { id })).rows[0];
+
+const expireNow = (id) =>
+  query(`UPDATE payments SET validity_period = SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '1' SECOND WHERE id = :id`, { id });
+
+// ---------------- SNAP (peran penyedia) ----------------
+
+const nowTs = () => new Date().toISOString();
+
+const getSnapToken = async ({ clientKey = CLIENT_ID, timestamp = nowTs(), key = privateKey } = {}) =>
+  request(app)
+    .post('/snap/v1.0/access-token/b2b')
+    .set({ 'X-CLIENT-KEY': clientKey, 'X-TIMESTAMP': timestamp, 'X-SIGNATURE': signTokenRequest({ clientKey, timestamp, privateKey: key }) })
+    .send({ grantType: 'client_credentials' });
+
+let snapToken;
+const notify = async (body, { externalId = randomUUID(), token = snapToken, secret = SECRET, timestamp = nowTs(), headers = {} } = {}) =>
+  request(app)
+    .post(NOTIFY_PATH)
+    .set({
+      Authorization: `Bearer ${token}`,
+      'X-TIMESTAMP': timestamp,
+      'X-PARTNER-ID': CLIENT_ID,
+      'X-EXTERNAL-ID': externalId,
+      'X-SIGNATURE': signNotify({ secret, method: 'POST', path: NOTIFY_PATH, accessToken: token, body, timestamp }),
+      ...headers,
+    })
+    .send(body);
+
+let refSeq = 0;
+const providerRef = () => `${runId}R${++refSeq}`;
+const dynamicCallback = (qr, { amount = qr.amount, status = '00', referenceNo = providerRef() } = {}) => ({
+  originalReferenceNo: referenceNo,
+  originalPartnerReferenceNo: qr.partnerReferenceNo,
+  latestTransactionStatus: status,
+  transactionStatusDesc: status === '00' ? 'Success' : 'Failed',
+  amount: { value: `${amount}.00`, currency: 'IDR' },
+  additionalInfo: { issuerName: 'Bank Uji', issuerRrn: '123456789012' },
+});
+const staticCallback = (nmid, amount, referenceNo = providerRef()) => ({
+  originalReferenceNo: referenceNo,
+  originalPartnerReferenceNo: '',
+  latestTransactionStatus: '00',
+  transactionStatusDesc: 'Success',
+  amount: { value: `${amount}.00`, currency: 'IDR' },
+  additionalInfo: { issuerName: 'Bank Uji', issuerRrn: '999', nmid },
+});
+
+describe('M3 Pembayaran & QRIS (integrasi)', { skip: !infraReady && 'Oracle/Redis tidak tersedia' }, () => {
+  before(async () => {
+    const res = await getSnapToken();
+    snapToken = res.body.accessToken;
+  });
+  beforeEach(() => {
+    provider.mode = 'unpaid';
+    provider.paidTime = null;
+  });
+  after(async () => {
+    await query(`DELETE FROM webhook_log WHERE reference_no LIKE :p`, { p: `${runId}R%` }).catch(() => {});
+    await cleanupUsers(createdUserIds).catch((err) => console.error('cleanup gagal:', err.message));
+    await closeInfra();
+    providerServer.close();
+  });
+
+  describe('QRIS statis (QR-02, QR-12)', () => {
+    it('GET /qris/static → payload EMV valid + nama + NMID', async () => {
+      const owner = await merchantOwner();
+      const res = await api(owner.token).get('/qris/static');
+      assert.equal(res.status, 200);
+      const d = res.body.data;
+      assert.deepEqual([d.merchantName, d.nmid, d.city], ['WARUNG BUDI', owner.nmid, 'JAKARTA']);
+      assert.equal(d.qrString.slice(-4), crc16ccitt(d.qrString.slice(0, -4)));
+    });
+
+    it('PDF siap cetak → application/pdf + attachment', async () => {
+      const owner = await merchantOwner();
+      const res = await api(owner.token).get('/qris/static/pdf').buffer(true).parse((r, cb) => {
+        const chunks = [];
+        r.on('data', (c) => chunks.push(c));
+        r.on('end', () => cb(null, Buffer.concat(chunks)));
+      });
+      assert.equal(res.status, 200);
+      assert.equal(res.headers['content-type'], 'application/pdf');
+      assert.match(res.headers['content-disposition'], /attachment; filename="qris-ID10\d+\.pdf"/);
+      assert.equal(res.body.subarray(0, 5).toString(), '%PDF-');
+    });
+
+    it('belum punya merchant → 404; kasir/verifikator → 403', async () => {
+      const owner = await createUser(createdUserIds);
+      assert.equal((await api(owner.token).get('/qris/static')).status, 404);
+      const verifier = await createUser(createdUserIds, { role: 'VERIFIER' });
+      assert.equal((await api(verifier.token).get('/qris/static')).status, 403);
+    });
+  });
+
+  describe('Terima Pembayaran / QRIS dinamis (QR-03, QR-09)', () => {
+    it('membuat QR dinamis 15 menit: tag 54 nominal, tag 62 partnerReferenceNo, Location', async () => {
+      const owner = await merchantOwner();
+      const res = await api(owner.token).post('/qris/dynamic').send({ amount: 25000, note: 'Pesanan meja 3' });
+      assert.equal(res.status, 201);
+      assert.equal(res.headers.location, `${env.apiPrefix}/payments/${res.body.data.paymentId}`);
+      const qr = res.body.data;
+      assert.equal(qr.status, 'PENDING');
+      const tags = parseTlv(qr.qrString);
+      assert.equal(tags['54'], '25000');
+      assert.deepEqual(parseTlv(tags['62']), { '01': qr.partnerReferenceNo });
+      const minutes = (Date.parse(qr.validityPeriod) - Date.now()) / 60000;
+      assert.ok(minutes > 14.9 && minutes <= 15, `validityPeriod ${minutes} menit`);
+      assert.match(qr.validityPeriod, /\+07:00$/);
+    });
+
+    it('nominal di luar batas master data → 422; merchant SUSPENDED → 403', async () => {
+      const owner = await merchantOwner();
+      for (const amount of [0, 10_000_001, 1.5]) {
+        const res = await api(owner.token).post('/qris/dynamic').send({ amount });
+        assert.equal(res.status, 422, `amount ${amount}`);
+        assert.equal(res.body.error.details[0].field, 'amount');
+      }
+      const suspended = await merchantOwner({ status: 'SUSPENDED' });
+      const res = await api(suspended.token).post('/qris/dynamic').send({ amount: 1000 });
+      assert.equal(res.status, 403);
+      assert.equal(res.body.error.code, 'MERCHANT_SUSPENDED');
+    });
+
+    it('batalkan PENDING → CANCELLED; ulang → 409', async () => {
+      const owner = await merchantOwner();
+      const qr = await createDynamic(owner);
+      const res = await api(owner.token).post(`/payments/${qr.paymentId}/cancel`);
+      assert.equal(res.status, 200);
+      assert.equal(res.body.data.status, 'CANCELLED');
+      const again = await api(owner.token).post(`/payments/${qr.paymentId}/cancel`);
+      assert.equal(again.status, 409);
+      assert.equal(again.body.error.code, 'INVALID_STATUS_TRANSITION');
+    });
+  });
+
+  describe('SNAP access token B2B (QR-05 langkah 1)', () => {
+    it('tanda tangan valid → 2007300 + token 900 detik', async () => {
+      const res = await getSnapToken();
+      assert.equal(res.status, 200);
+      assert.deepEqual([res.body.responseCode, res.body.tokenType, res.body.expiresIn], ['2007300', 'Bearer', '900']);
+      assert.ok(res.body.accessToken);
+      assert.equal('data' in res.body, false, 'bukan envelope standar');
+    });
+
+    it('client salah / tanda tangan kunci lain / timestamp basi → 401 4017300', async () => {
+      const other = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
+      for (const res of [
+        await getSnapToken({ clientKey: 'ASING' }),
+        await getSnapToken({ key: other.privateKey }),
+        await getSnapToken({ timestamp: new Date(Date.now() - 3600_000).toISOString() }),
+      ]) {
+        assert.equal(res.status, 401);
+        assert.equal(res.body.responseCode, '4017300');
+      }
+    });
+
+    it('grantType salah → 400 4007301', async () => {
+      const ts = nowTs();
+      const res = await request(app)
+        .post('/snap/v1.0/access-token/b2b')
+        .set({ 'X-CLIENT-KEY': CLIENT_ID, 'X-TIMESTAMP': ts, 'X-SIGNATURE': signTokenRequest({ clientKey: CLIENT_ID, timestamp: ts, privateKey }) })
+        .send({ grantType: 'password' });
+      assert.equal(res.status, 400);
+      assert.equal(res.body.responseCode, '4007301');
+    });
+  });
+
+  describe('notifikasi pembayaran (QR-05/07/13/14/15)', () => {
+    it('token / tanda tangan tidak valid → 401 4015200; tanpa X-EXTERNAL-ID → 400 4005202', async () => {
+      const owner = await merchantOwner();
+      const qr = await createDynamic(owner);
+      const body = dynamicCallback(qr);
+      assert.equal((await notify(body, { token: 'palsu' })).body.responseCode, '4015200');
+      assert.equal((await notify(body, { secret: 'secret-lain' })).status, 401);
+      const tampered = await notify(body, { headers: { 'X-SIGNATURE': 'AAAA' } });
+      assert.equal(tampered.body.responseMessage, 'Unauthorized. [Signature]');
+      const noExt = await notify(body, { headers: { 'X-EXTERNAL-ID': '' } });
+      assert.deepEqual([noExt.status, noExt.body.responseCode], [400, '4005202']);
+      const badAmount = await notify({ ...body, amount: { value: '10.000', currency: 'IDR' } });
+      assert.deepEqual([badAmount.status, badAmount.body.responseCode], [400, '4005201']);
+      assert.equal((await paymentRow(qr.paymentId)).STATUS, 'PENDING');
+    });
+
+    it('JSON rusak → 400 SNAP (bukan envelope)', async () => {
+      const res = await request(app).post(NOTIFY_PATH).set('Content-Type', 'application/json').send('{"a":');
+      assert.deepEqual([res.status, res.body.responseCode], [400, '4005201']);
+    });
+
+    it('callback valid → SUCCESS + MDR; X-EXTERNAL-ID sama → respons sama tanpa proses ulang', async () => {
+      const owner = await merchantOwner();
+      const qr = await createDynamic(owner, 600000);
+      const events = [];
+      const listener = (e) => events.push(e);
+      paymentEvents.on('payment.succeeded', listener);
+
+      const externalId = randomUUID();
+      const body = dynamicCallback(qr);
+      const first = await notify(body, { externalId });
+      assert.deepEqual([first.status, first.body], [200, { responseCode: '2005200', responseMessage: 'Successful' }]);
+      const dup = await notify(body, { externalId });
+      assert.deepEqual(dup.body, first.body);
+      paymentEvents.off('payment.succeeded', listener);
+
+      const detail = await api(owner.token).get(`/payments/${qr.paymentId}`);
+      const p = detail.body.data;
+      assert.equal(p.status, 'SUCCESS');
+      assert.equal(p.referenceNo, body.originalReferenceNo);
+      assert.ok(p.completedAt);
+      assert.deepEqual(p.mdr, { tariffPercent: 0.3, mdrAmount: 1800, netAmount: 598200 });
+      assert.equal(events.filter((e) => e.paymentId === qr.paymentId).length, 1, 'event lunas sekali');
+
+      const [{ N }] = (await query('SELECT COUNT(*) AS n FROM webhook_log WHERE external_id = :e', { e: externalId })).rows;
+      assert.equal(N, 1);
+    });
+
+    it('nominal beda (QR-13) → tagihan tetap PENDING, catatan NEEDS_REVIEW di mutasi', async () => {
+      const owner = await merchantOwner();
+      const qr = await createDynamic(owner, 10000);
+      const res = await notify(dynamicCallback(qr, { amount: 9000 }));
+      assert.equal(res.body.responseCode, '2005200');
+      assert.equal((await paymentRow(qr.paymentId)).STATUS, 'PENDING');
+
+      const review = await api(owner.token).get('/payments?status=NEEDS_REVIEW');
+      const item = review.body.data.find((p) => p.amount === 9000);
+      assert.ok(item, 'NEEDS_REVIEW tampil');
+      assert.equal((await paymentRow(item.id)).RELATED_PAYMENT_ID, qr.paymentId);
+    });
+
+    it('status gagal (QR-15) tidak mengubah apa pun dan tidak dihitung duplikat', async () => {
+      const owner = await merchantOwner();
+      const qr = await createDynamic(owner);
+      const externalId = randomUUID();
+      const referenceNo = providerRef();
+      await notify(dynamicCallback(qr, { status: '06', referenceNo }), { externalId });
+      assert.equal((await paymentRow(qr.paymentId)).STATUS, 'PENDING');
+      await notify(dynamicCallback(qr, { referenceNo }), { externalId });
+      assert.equal((await paymentRow(qr.paymentId)).STATUS, 'SUCCESS');
+    });
+
+    it('callback untuk transaksi CANCELLED (QR-14) → tetap CANCELLED + NEEDS_REVIEW', async () => {
+      const owner = await merchantOwner();
+      const qr = await createDynamic(owner, 15000);
+      await api(owner.token).post(`/payments/${qr.paymentId}/cancel`);
+      assert.equal((await notify(dynamicCallback(qr))).body.responseCode, '2005200');
+      assert.equal((await paymentRow(qr.paymentId)).STATUS, 'CANCELLED');
+      const review = await api(owner.token).get('/payments?status=NEEDS_REVIEW');
+      assert.ok(review.body.data.some((p) => p.amount === 15000));
+    });
+
+    it('callback setelah validityPeriod (QR-03): inquiry lunas tepat waktu → SUCCESS; terlambat → NEEDS_REVIEW', async () => {
+      const owner = await merchantOwner();
+      const onTime = await createDynamic(owner, 20000);
+      await expireNow(onTime.paymentId);
+      provider.mode = 'paid';
+      provider.paidTime = new Date(Date.now() - 60_000).toISOString();
+      await notify(dynamicCallback(onTime));
+      assert.equal((await paymentRow(onTime.paymentId)).STATUS, 'SUCCESS');
+
+      const late = await createDynamic(owner, 21000);
+      await expireNow(late.paymentId);
+      provider.paidTime = new Date(Date.now() + 60_000).toISOString();
+      await notify(dynamicCallback(late));
+      assert.equal((await paymentRow(late.paymentId)).STATUS, 'PENDING', 'dibiarkan untuk job kedaluwarsa');
+      const review = await api(owner.token).get('/payments?status=NEEDS_REVIEW');
+      assert.ok(review.body.data.some((p) => p.amount === 21000));
+    });
+
+    it('QRIS statis (QR-07): nominal bebas langsung SUCCESS; NMID tak dikenal hanya dicatat', async () => {
+      const owner = await merchantOwner({ status: 'SUSPENDED' }); // BC-04: QRIS statis tetap tercatat
+      const ref = providerRef();
+      assert.equal((await notify(staticCallback(owner.nmid, 12345, ref))).body.responseCode, '2005200');
+      await notify(staticCallback(owner.nmid, 12345, ref)); // referensi sama, external id beda → tidak dobel
+
+      const list = await api(owner.token).get('/payments?source=STATIC_QRIS');
+      assert.equal(list.body.data.length, 1);
+      assert.deepEqual([list.body.data[0].amount, list.body.data[0].status], [12345, 'SUCCESS']);
+
+      const unknown = await notify(staticCallback('ID109999999999999', 5000));
+      assert.equal(unknown.body.responseCode, '2005200');
+      const [{ RESULT }] = (
+        await query('SELECT result FROM webhook_log WHERE reference_no = :r', { r: unknown.request._data.originalReferenceNo })
+      ).rows;
+      assert.equal(RESULT, 'UNKNOWN_MERCHANT');
+    });
+  });
+
+  describe('inquiry manual (POS-14)', () => {
+    it('lunas → SUCCESS updated=true; belum lunas → updated=false; bukan PENDING → tanpa panggil penyedia', async () => {
+      const owner = await merchantOwner();
+      const qr = await createDynamic(owner);
+      const unpaid = await api(owner.token).post(`/payments/${qr.paymentId}/inquiry`);
+      assert.deepEqual(unpaid.body.data, { paymentId: qr.paymentId, status: 'PENDING', updated: false });
+
+      provider.mode = 'paid';
+      const paid = await api(owner.token).post(`/payments/${qr.paymentId}/inquiry`);
+      assert.deepEqual(paid.body.data, { paymentId: qr.paymentId, status: 'SUCCESS', updated: true });
+
+      const calls = provider.calls;
+      const again = await api(owner.token).post(`/payments/${qr.paymentId}/inquiry`);
+      assert.equal(again.body.data.updated, false);
+      assert.equal(provider.calls, calls);
+    });
+
+    it('penyedia galat → 502 UPSTREAM_ERROR; timeout → 504 UPSTREAM_TIMEOUT', async () => {
+      const owner = await merchantOwner();
+      const qr = await createDynamic(owner);
+      provider.mode = 'error';
+      const err = await api(owner.token).post(`/payments/${qr.paymentId}/inquiry`);
+      assert.deepEqual([err.status, err.body.error.code], [502, 'UPSTREAM_ERROR']);
+      provider.mode = 'timeout';
+      const slow = await api(owner.token).post(`/payments/${qr.paymentId}/inquiry`);
+      assert.deepEqual([slow.status, slow.body.error.code], [504, 'UPSTREAM_TIMEOUT']);
+    });
+  });
+
+  describe('job kedaluwarsa (QR-06) & order POS (BC-34)', () => {
+    const orderFixture = async (owner, amount) => {
+      const orderId = randomUUID();
+      const payment = await withTransaction(async (conn) => {
+        await conn.execute(
+          `INSERT INTO orders (id, merchant_id, cashier_user_id, order_number, status, method, gross_total, net_total)
+           VALUES (:id, :m, :u, :num, 'PENDING', 'QRIS', :amt, :amt)`,
+          { id: orderId, m: owner.merchantId, u: owner.id, num: `TRX-${runId}-${randomInt(1e6)}`, amt: amount },
+        );
+        const p = await paymentsService.createForOrder(conn, { merchantId: owner.merchantId, orderId, amount, createdBy: owner.id });
+        await conn.execute('UPDATE orders SET payment_id = :p WHERE id = :id', { p: p.paymentId, id: orderId });
+        return p;
+      });
+      return { orderId, payment };
+    };
+    const orderStatus = async (id) => (await query('SELECT status FROM orders WHERE id = :id', { id })).rows[0].STATUS;
+
+    it('createForOrder: pembayaran POS PENDING + QR; callback lunas → order PAID', async () => {
+      const owner = await merchantOwner();
+      const { orderId, payment } = await orderFixture(owner, 30000);
+      assert.equal(payment.status, 'PENDING');
+      assert.ok(payment.qrString && payment.validityPeriod);
+      await notify(dynamicCallback({ amount: 30000, partnerReferenceNo: payment.partnerReferenceNo }));
+      assert.equal(await orderStatus(orderId), 'PAID');
+      const cancel = await api(owner.token).post(`/payments/${payment.paymentId}/cancel`);
+      assert.equal(cancel.status, 409, 'pembayaran POS tidak dibatalkan lewat /payments');
+    });
+
+    it('lewat masa berlaku & penyedia belum lunas → EXPIRED; order ikut EXPIRED', async () => {
+      const owner = await merchantOwner();
+      const { orderId, payment } = await orderFixture(owner, 40000);
+      await expireNow(payment.paymentId);
+      assert.equal(await paymentsService.expireOne(payment.paymentId), 'EXPIRED');
+      assert.equal((await paymentRow(payment.paymentId)).STATUS, 'EXPIRED');
+      assert.equal(await orderStatus(orderId), 'EXPIRED');
+      assert.equal(await paymentsService.expireOne(payment.paymentId), null, 'idempoten');
+    });
+
+    it('lewat masa berlaku tetapi lunas tepat waktu menurut inquiry → SUCCESS', async () => {
+      const owner = await merchantOwner();
+      const qr = await createDynamic(owner);
+      await expireNow(qr.paymentId);
+      provider.mode = 'paid';
+      provider.paidTime = new Date(Date.now() - 30_000).toISOString();
+      assert.equal(await paymentsService.expireOne(qr.paymentId), 'SUCCESS');
+      assert.equal((await paymentRow(qr.paymentId)).STATUS, 'SUCCESS');
+    });
+
+    it('penyedia tidak terjangkau → tetap EXPIRED (callback berikutnya jadi NEEDS_REVIEW)', async () => {
+      const owner = await merchantOwner();
+      const qr = await createDynamic(owner);
+      await expireNow(qr.paymentId);
+      provider.mode = 'error';
+      assert.equal(await paymentsService.expireOne(qr.paymentId), 'EXPIRED');
+    });
+
+    it('belum lewat masa berlaku → tidak disentuh', async () => {
+      const owner = await merchantOwner();
+      const qr = await createDynamic(owner);
+      assert.equal(await paymentsService.expireOne(qr.paymentId), null);
+    });
+  });
+
+  describe('mutasi & detail (QR-10/11, BC-30/31/39)', () => {
+    it('default hanya SUCCESS, filter sumber, paginasi; tunai tidak muncul', async () => {
+      const owner = await merchantOwner();
+      await createDynamic(owner, 5000); // PENDING
+      await notify(staticCallback(owner.nmid, 7000));
+      await withTransaction((conn) =>
+        paymentsService.createCashForOrder(conn, { merchantId: owner.merchantId, orderId: null, amount: 9999, createdBy: owner.id }),
+      );
+
+      const res = await api(owner.token).get('/payments');
+      assert.equal(res.status, 200);
+      assert.deepEqual(res.body.data.map((p) => [p.amount, p.status, p.method]), [[7000, 'SUCCESS', 'QRIS']]);
+      assert.deepEqual(res.body.meta, { page: 1, perPage: 20, total: 1, totalPages: 1 });
+
+      const pending = await api(owner.token).get('/payments?status=PENDING&source=TERIMA_PEMBAYARAN');
+      assert.deepEqual(pending.body.data.map((p) => p.amount), [5000]);
+      assert.deepEqual((await api(owner.token).get('/payments?source=POS')).body.data, []);
+    });
+
+    it('filter lebih dari 6 bulan ke belakang → 422 (BC-39)', async () => {
+      const owner = await merchantOwner();
+      const res = await api(owner.token).get('/payments?dateFrom=2020-01-01');
+      assert.equal(res.status, 422);
+      assert.equal(res.body.error.details[0].field, 'dateFrom');
+    });
+
+    it('pembayaran merchant lain → 404; kasir tidak bisa melihat mutasi → 403', async () => {
+      const a = await merchantOwner();
+      const b = await merchantOwner();
+      const qr = await createDynamic(a);
+      assert.equal((await api(b.token).get(`/payments/${qr.paymentId}`)).status, 404);
+      assert.equal((await api(b.token).post(`/payments/${qr.paymentId}/cancel`)).status, 404);
+
+      const cashierId = randomUUID();
+      const { hashPassword } = await import('../../src/utils/password.js');
+      await query(
+        `INSERT INTO users (id, merchant_id, role, name, username, password_hash, is_verified) VALUES (:id, :m, 'CASHIER', 'Andi', :u, :h, 1)`,
+        { id: cashierId, m: a.merchantId, u: `${runId.slice(0, 4)}.p${randomInt(1e6)}`, h: await hashPassword('kasir12345') },
+      );
+      createdUserIds.add(cashierId);
+      await query('UPDATE merchants SET pos_active = 1 WHERE id = :id', { id: a.merchantId });
+      const { username } = { username: (await query('SELECT username FROM users WHERE id = :id', { id: cashierId })).rows[0].USERNAME };
+      const login = await api().post('/auth/cashier/login').send({ username, password: 'kasir12345' });
+      const cashier = api(login.body.data.tokens.accessToken);
+      assert.equal((await cashier.get('/payments')).status, 403);
+      assert.equal((await cashier.post(`/payments/${qr.paymentId}/inquiry`)).status, 404, 'kasir hanya pembayaran POS');
+    });
+  });
+});

@@ -8,6 +8,7 @@ import { notFound } from './middlewares/not-found.js';
 import { localFilesRouter } from './lib/storage.js';
 import { requestId } from './middlewares/request-id.js';
 import healthRoutes from './modules/health/health.routes.js';
+import snapRoutes from './modules/webhook/webhook.routes.js';
 import apiRoutes from './routes/index.js';
 import { serve, setup } from 'swagger-ui-express';
 import { bundleOpenApi } from './utils/openapi-bundle.js';
@@ -33,6 +34,9 @@ export const createApp = () => {
     morgan.token('id', (req) => req.id);
     app.use(morgan(':id :method :url :status :response-time ms'));
   }
+
+  // Webhook SNAP (QR-05): parser & format galat sendiri (bukan envelope standar), jadi dipasang sebelum parser global.
+  app.use('/snap', snapRoutes);
 
   // rawBody disimpan untuk verifikasi HMAC webhook QRIS (tanda tangan dihitung dari body mentah).
   app.use(

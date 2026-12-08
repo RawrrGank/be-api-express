@@ -1,0 +1,23 @@
+import { z } from 'zod';
+import { PaymentSource, PaymentStatus } from '../../constants/enums.js';
+import { paginationQuery } from '../../utils/pagination.js';
+
+// Skema request Payments & QRIS dinamis (components.schemas.CreateDynamicQrisRequest + parameter mutasi).
+
+/** Batas nominal sesungguhnya dari master data (BC-37) dicek di service; di sini hanya batas kontrak. */
+export const createDynamicQrisBody = z.strictObject({
+  amount: z.number({ error: 'Nominal wajib berupa angka' }).int('Nominal harus rupiah bulat').min(1).max(10_000_000),
+  note: z.string().trim().max(500).optional(),
+});
+
+export const listPaymentsQuery = paginationQuery
+  .extend({
+    source: z.enum(Object.values(PaymentSource)).optional(),
+    status: z.enum(Object.values(PaymentStatus)).optional(),
+    dateFrom: z.iso.date('Format tanggal harus YYYY-MM-DD').optional(),
+    dateTo: z.iso.date('Format tanggal harus YYYY-MM-DD').optional(),
+  })
+  .refine((q) => !q.dateFrom || !q.dateTo || q.dateFrom <= q.dateTo, {
+    path: ['dateTo'],
+    message: 'dateTo tidak boleh sebelum dateFrom',
+  });

@@ -3,6 +3,8 @@ import authRoutes from '../modules/auth/auth.routes.js';
 import backofficeRoutes from '../modules/backoffice/backoffice.routes.js';
 import merchantRoutes from '../modules/merchant/merchant.routes.js';
 import onboardingRoutes from '../modules/onboarding/onboarding.routes.js';
+import paymentsRoutes from '../modules/payments/payments.routes.js';
+import qrisRoutes from '../modules/qris/qris.routes.js';
 
 /**
  * Router utama, di-mount pada env.apiPrefix (/api/v1).
@@ -14,5 +16,7 @@ router.use('/auth', authRoutes);
 router.use('/onboarding', onboardingRoutes);
 router.use('/merchant', merchantRoutes);
 router.use('/backoffice', backofficeRoutes);
+router.use('/qris', qrisRoutes);
+router.use('/payments', paymentsRoutes);
 
 export default router;

@@ -40,6 +40,12 @@ const schema = z.object({
   R2_BUCKET_QRIS: z.string().default('wondr-qris'),
   R2_PUBLIC_URL_PRODUCTS: z.url().optional(), // domain publik bucket produk (r2.dev / custom domain)
   R2_SIGNED_URL_TTL: z.coerce.number().int().positive().max(604800).default(300),
+
+  // Penyimpanan berkas: r2 (default bila kredensial R2 lengkap) atau local (dev/test; dilarang di production).
+  STORAGE_DRIVER: z.enum(['r2', 'local']).optional(),
+  STORAGE_LOCAL_DIR: z.string().default('.storage'),
+  // Basis URL publik server ini (dipakai signed URL driver local).
+  APP_BASE_URL: z.url().optional(),
 });
 
 // Variabel yang ditulis kosong di .env (mis. `R2_ENDPOINT=`) dianggap tidak diisi.
@@ -71,6 +77,15 @@ if (e.NODE_ENV === 'production') {
   }
 }
 
+const r2Configured = Boolean(
+  (e.R2_ENDPOINT || e.R2_ACCOUNT_ID) && e.R2_ACCESS_KEY_ID && e.R2_SECRET_ACCESS_KEY,
+);
+const storageDriver = e.STORAGE_DRIVER ?? (r2Configured ? 'r2' : 'local');
+if (storageDriver === 'local' && e.NODE_ENV === 'production') {
+  console.error('STORAGE_DRIVER=local tidak boleh dipakai di production; konfigurasi R2 wajib (BC-32).');
+  process.exit(1);
+}
+
 export const env = {
   nodeEnv: e.NODE_ENV,
   isProd: e.NODE_ENV === 'production',
@@ -98,8 +113,10 @@ export const env = {
     connectString: e.DB_CONNECT_STRING,
   },
   redis: { url: e.REDIS_URL },
+  appBaseUrl: e.APP_BASE_URL ?? `http://localhost:${e.PORT}`,
   storage: {
-    provider: 'r2',
+    provider: storageDriver,
+    localDir: e.STORAGE_LOCAL_DIR,
     region: 'auto', // R2 selalu memakai region "auto"
     endpoint: e.R2_ENDPOINT ?? (e.R2_ACCOUNT_ID ? `https://${e.R2_ACCOUNT_ID}.r2.cloudflarestorage.com` : undefined),
     accessKeyId: e.R2_ACCESS_KEY_ID,

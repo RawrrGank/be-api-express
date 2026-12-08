@@ -1,4 +1,4 @@
-import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { env } from '../config/env.js';
 
@@ -24,6 +24,11 @@ export const getR2 = () => {
 export const putObject = async (bucket, key, body, contentType) => {
   await getR2().send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: body, ContentType: contentType }));
   return key;
+};
+
+/** Hapus objek (idempoten). */
+export const deleteObject = async (bucket, key) => {
+  await getR2().send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
 };
 
 /** Signed URL GET berumur `ttl` detik (default env, kontrak 5 menit) — BC-32/ONB-11. */

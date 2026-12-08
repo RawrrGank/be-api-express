@@ -653,7 +653,7 @@ paths:
     post:
       operationId: uploadApplicationDocument
       summary: Unggah berkas KYC/KYB
-      description: Unggah satu berkas (JPG/PNG/PDF ≤5MB) (ONB-03). Disimpan privat di R2.
+      description: 'Unggah satu berkas (JPG/PNG/PDF ≤5MB, dicek dari isi berkas) (ONB-03). Disimpan privat di R2. Satu berkas per jenis: unggah ulang jenis yang sama menggantikan berkas lama. Ditolak 409 DOCUMENT_NOT_REVISABLE bila pengajuan terkunci atau jenis berkas tidak ditandai revisi (BC-07, ONB-06).'
       tags:
         - Onboarding
       requestBody:
@@ -692,6 +692,8 @@ paths:
           $ref: '#/components/responses/MalformedRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '415':
@@ -3919,7 +3921,13 @@ components:
           $ref: '#/components/schemas/GeoPoint'
         monthlyTurnover:
           type: string
-          description: 'Bracket omzet/bulan (ASUMSI: nilai bracket dari master; QR-08).'
+          enum:
+            - UP_TO_5JT
+            - 5JT_TO_50JT
+            - 50JT_TO_167JT
+            - 167JT_TO_1250JT
+            - 1250JT_TO_4170JT
+          description: 'Bracket omzet/bulan → skala usaha untuk tarif MDR (QR-08). ASUMSI batas PP 7/2021 dibagi 12: UP_TO_5JT, 5JT_TO_50JT, 50JT_TO_167JT = MIKRO; 167JT_TO_1250JT = KECIL; 1250JT_TO_4170JT = MENENGAH.'
         npwp:
           type:
             - string
@@ -4028,6 +4036,30 @@ components:
             - string
             - 'null'
           description: Pelaku (verifier/sistem).
+    RevisionField:
+      type: string
+      description: Path field/berkas yang ditandai verifikator untuk direvisi (ONB-06, BC-07). Saat NEED_REVISION hanya path ini yang boleh diubah lewat PUT /onboarding/application dan unggah/hapus berkas.
+      enum:
+        - owner.name
+        - owner.nik
+        - owner.address
+        - business.businessName
+        - business.displayNameQris
+        - business.businessType
+        - business.city
+        - business.address
+        - business.location
+        - business.monthlyTurnover
+        - business.npwp
+        - business.nib
+        - bankAccount.accountNumber
+        - bankAccount.accountHolderName
+        - documents.KTP
+        - documents.SELFIE_KTP
+        - documents.NPWP
+        - documents.NIB
+        - documents.STORE_FRONT
+        - documents.PRODUCT_PHOTO
     Application:
       type: object
       required:
@@ -4065,7 +4097,7 @@ components:
         revisionFields:
           type: array
           items:
-            type: string
+            $ref: '#/components/schemas/RevisionField'
           description: Field/berkas yang harus direvisi saat NEED_REVISION (ONB-06).
         revisionDeadline:
           type:
@@ -4321,7 +4353,7 @@ components:
         revisionFields:
           type: array
           items:
-            type: string
+            $ref: '#/components/schemas/RevisionField'
           description: Wajib bila REQUEST_REVISION (ONB-06).
         revisionDeadlineDays:
           type: integer

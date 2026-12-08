@@ -1,0 +1,5732 @@
+openapi: 3.1.0
+info:
+  title: wondr Merchant API
+  version: 1.0.0
+  description: |
+    Kontrak API **wondr Merchant** — SUMBER KEBENARAN TUNGGAL yang diikuti backend, web, dan mobile.
+    Dibangun bertahap per domain (lihat `docs/openapi/README.md`). Dokumen ini (B0) menetapkan FONDASI:
+    envelope, kode galat, enum, paginasi, auth, dan kebijakan versioning. Endpoint per-domain menyusul (B1–B4).
+
+    ## Envelope respons (Panduan API Response)
+    - Sukses/gagal DITENTUKAN oleh HTTP status code. Galat tidak pernah dikirim dengan status `200`.
+    - Sukses satu data: `{ "data": <muatan> }` (lihat `SuccessEnvelope`). TANPA field `success`/`status`/`message`.
+    - Sukses daftar: `{ "data": [ ... ], "meta": { page, perPage, total, totalPages } }` (lihat `PaginatedEnvelope`).
+      Hasil kosong = `200` dengan `"data": []`, bukan `404`/`null`.
+    - Galat: `{ "error": { "code", "message", "details"?, "requestId" } }` (lihat `ErrorEnvelope`). `data` dan `error`
+      tidak pernah muncul bersamaan. `details` (per-field, notasi titik mis. `items.0.quantity`) hanya bila ada.
+    - Status sukses: buat `201` + header `Location`; ubah/aksi `200` + objek terbaru; hapus/aksi tanpa muatan
+      `204` tanpa body; proses background `202`.
+    - SEMUA respons membawa header `X-Request-Id` (= `error.requestId`). `429`/`503` menyertakan `Retry-After`.
+    - Berlaku juga untuk galat framework/middleware: JSON rusak `400 MALFORMED_REQUEST`, route tak dikenal
+      `404 NOT_FOUND`, method salah `405 METHOD_NOT_ALLOWED` (+ `Allow`), galat tak terduga `500 INTERNAL_ERROR`
+      (pesan generik; stack trace/SQL/path tidak pernah dikirim — hanya di log bersama `requestId`).
+    - Pengecualian: `GET /health` (probe infrastruktur) dan webhook SNAP (`/snap/...`, format standar SNAP BI)
+      sengaja TANPA envelope ini.
+
+    ## Kode galat
+    Nilai `error.code` terdaftar di `components.schemas.ErrorCode` beserta pemetaan HTTP-nya; `error.details[].code`
+    di `FieldErrorCode`. Daftar ini adalah sumber kebenaran untuk `src/constants/error-codes.js`. Setiap kode baru
+    WAJIB didaftarkan di sana; kode yang sudah dirilis tidak boleh diubah/dipakai ulang untuk arti lain.
+
+    ## Autentikasi & otorisasi
+    - Skema default seluruh endpoint: **bearerAuth** (JWT access, HS256, TTL 15 menit).
+    - Refresh token opaque disimpan server-side (revocable); detail alur di domain `Auth` (B1).
+    - Peran: OWNER, CASHIER (merchant) dan VERIFIER, SUPER_ADMIN (backoffice). Otorisasi per-endpoint
+      dinyatakan di tiap operasi. Isolasi data per `merchantId` (BC-31): akses lintas-merchant dibalas 404.
+    - Webhook SNAP (B2) memakai skema keamanan sendiri (bukan bearerAuth).
+
+    ## Versioning & kompatibilitas mundur
+    - Versi ada di path: **`/api/v1`**. Mobile tak bisa dipaksa update → kompatibilitas mundur penting.
+    - Dalam v1 hanya perubahan **aditif** (endpoint baru, field opsional baru, nilai enum baru).
+      Klien WAJIB toleran terhadap field yang tidak dikenal.
+    - Perubahan breaking → versi path baru (`/api/v2`). Penghentian ditandai header `Deprecation` + `Sunset`.
+
+    ## Konvensi umum
+    - Paginasi: query `page` (≥1, default 1) & `size` (1–100, default 20).
+    - Filter tanggal: `dateFrom`/`dateTo` ISO 8601; batas hari dihitung **WIB** (BC-38); rentang riwayat maks **6 bulan** (BC-39).
+    - Uang: bilangan bulat rupiah; pembulatan setengah-ke-atas (BC-15).
+  contact:
+    name: Tim Backend wondr Merchant
+    url: https://github.com/RawrrGank/be-api-express
+    email: kelompok5.odp@gmail.com
+  license:
+    name: Proprietary
+    url: https://github.com/RawrrGank/be-api-express
+servers:
+  - url: '{scheme}://{host}'
+    description: Health di `/health`, API di `/api/v1`. Lokal default `http://localhost:3000`.
+    variables:
+      scheme:
+        default: http
+        enum:
+          - http
+          - https
+        description: http untuk lokal, https untuk terdeploy.
+      host:
+        default: localhost:3000
+        description: Host:port per-lingkungan (staging/produksi diisi saat deploy).
+security:
+  - bearerAuth: []
+tags:
+  - name: Analytics
+    description: Dashboard pendapatan, jam sibuk, rincian per-sumber, grafik, rekap bulanan (OWNER).
+  - name: Auth
+    description: Registrasi, OTP, login OWNER/CASHIER, refresh, logout, reset & ganti password, profil.
+  - name: Backoffice
+    description: Verifikator & super admin — review pengajuan/berkas, keputusan, suspend, master data.
+  - name: Health
+    description: Liveness/readiness check (publik, tanpa envelope).
+  - name: Merchant
+    description: Profil bisnis, MID/NMID/kode merchant, rekening termasking, status merchant.
+  - name: Notifications
+    description: Pusat notifikasi (daftar, tandai dibaca).
+  - name: Onboarding
+    description: Pengajuan KYC/KYB multi-langkah, unggah berkas, submit, status, revisi (OWNER).
+  - name: Payments
+    description: Mutasi pembayaran, detail, inquiry manual.
+  - name: POS - Cashier
+    description: Pengelolaan akun kasir & riwayat login (OWNER).
+  - name: POS - Catalog
+    description: Kategori, produk, foto produk, impor CSV.
+  - name: POS - Feature
+    description: Aktivasi/deaktivasi modul POS (OWNER).
+  - name: POS - Orders
+    description: Keranjang, checkout tunai/QRIS, batal/buka kembali, struk, refund, riwayat, laporan.
+  - name: POS - Stock
+    description: Penyesuaian stok, riwayat stok, peringatan stok menipis.
+  - name: QRIS
+    description: QRIS statis (tampil/unduh/PDF) & dinamis (Terima Pembayaran).
+  - name: Reference
+    description: Master data (baca untuk merchant; kelola untuk super admin).
+  - name: Webhook
+    description: Callback SNAP BI (inbound dari penyedia/simulator) — skema keamanan khusus.
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      summary: Health check
+      description: Status kesehatan layanan dan dependensinya. Respons TIDAK memakai envelope standar.
+      tags:
+        - Health
+      security: []
+      responses:
+        '200':
+          description: Layanan sehat.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - status
+                  - uptime
+                  - timestamp
+                properties:
+                  status:
+                    type: string
+                    enum:
+                      - ok
+                    example: ok
+                  uptime:
+                    type: number
+                    description: Detik sejak proses mulai.
+                    example: 1234.56
+                  timestamp:
+                    type: string
+                    format: date-time
+                    example: '2026-12-07T03:21:00.000Z'
+                  checks:
+                    type: object
+                    description: Status per-dependensi (diisi saat M0).
+                    properties:
+                      database:
+                        type: string
+                        enum:
+                          - up
+                          - down
+                          - unknown
+                        example: up
+                      redis:
+                        type: string
+                        enum:
+                          - up
+                          - down
+                          - unknown
+                        example: up
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /auth/register:
+    post:
+      operationId: registerOwner
+      summary: Registrasi OWNER
+      description: Buat akun OWNER (mobile). Email & phone unik; memicu OTP REGISTRATION ke email (AUTH-01/02).
+      tags:
+        - Auth
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        '201':
+          description: Akun dibuat; OTP dikirim.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Location:
+              $ref: '#/components/headers/Location'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/RegisterResult'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /auth/otp/verify:
+    post:
+      operationId: verifyOtp
+      summary: Verifikasi OTP
+      description: Verifikasi OTP 6 digit (REGISTRATION). 5 menit, maks 3 kirim ulang/15 menit (AUTH-02).
+      tags:
+        - Auth
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OtpVerifyRequest'
+      responses:
+        '204':
+          description: OTP valid. Tanpa body.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /auth/otp/resend:
+    post:
+      operationId: resendOtp
+      summary: Kirim ulang OTP
+      description: Kirim ulang OTP (AUTH-02). Dibatasi 3x/15 menit (OTP_RESEND_LIMIT).
+      tags:
+        - Auth
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OtpResendRequest'
+      responses:
+        '204':
+          description: OTP dikirim ulang. Tanpa body.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /auth/login:
+    post:
+      operationId: loginOwner
+      summary: Login OWNER
+      description: Login OWNER dengan email/phone + password (AUTH-03/07). ≥5 gagal = terkunci 15 menit (AUTH-06).
+      tags:
+        - Auth
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Berhasil; token diterbitkan.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AuthSession'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /auth/cashier/login:
+    post:
+      operationId: loginCashier
+      summary: Login CASHIER
+      description: Login kasir dengan username + password (tanpa OTP). Ditolak bila kasir nonaktif atau POS nonaktif; 1 sesi saja, login lain mengakhiri sesi sebelumnya (AUTH-08).
+      tags:
+        - Auth
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CashierLoginRequest'
+      responses:
+        '200':
+          description: Berhasil; token diterbitkan (access 15m, refresh 12h).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AuthSession'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /auth/refresh:
+    post:
+      operationId: refreshToken
+      summary: Perbarui access token
+      description: Tukar refresh token dengan access token baru (refresh dirotasi) (AUTH-03).
+      tags:
+        - Auth
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+      responses:
+        '200':
+          description: Token baru.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/TokenPair'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /auth/logout:
+    post:
+      operationId: logout
+      summary: Logout (sesi ini)
+      description: Cabut refresh token/sesi saat ini (AUTH-03).
+      tags:
+        - Auth
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LogoutRequest'
+      responses:
+        '204':
+          description: Keluar. Tanpa body.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /auth/logout-all:
+    post:
+      operationId: logoutAll
+      summary: Logout semua perangkat (OWNER)
+      description: Cabut semua sesi aktif pengguna (AUTH-10).
+      tags:
+        - Auth
+      responses:
+        '204':
+          description: Semua sesi dicabut. Tanpa body.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /auth/password/forgot:
+    post:
+      operationId: forgotPassword
+      summary: Lupa password (OWNER)
+      description: Kirim OTP/tautan reset (15 menit, sekali pakai) ke email (AUTH-04).
+      tags:
+        - Auth
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ForgotPasswordRequest'
+      responses:
+        '204':
+          description: Bila email terdaftar, OTP dikirim (respons selalu sama demi privasi). Tanpa body.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /auth/password/reset:
+    post:
+      operationId: resetPassword
+      summary: Reset password (OWNER)
+      description: Reset password dengan OTP valid (sekali pakai) (AUTH-04).
+      tags:
+        - Auth
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResetPasswordRequest'
+      responses:
+        '204':
+          description: Password diganti. Tanpa body.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /auth/me:
+    get:
+      operationId: getMe
+      summary: Profil pengguna saat ini
+      description: Profil OWNER/CASHIER/backoffice dari token (AUTH-10/11).
+      tags:
+        - Auth
+      responses:
+        '200':
+          description: Profil.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/UserProfile'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /auth/me/password:
+    patch:
+      operationId: changeOwnPassword
+      summary: Ganti password sendiri
+      description: Ganti password (butuh password lama). CASHIER wajib ganti saat pertama login (AUTH-10/11, CSH-02).
+      tags:
+        - Auth
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangePasswordRequest'
+      responses:
+        '204':
+          description: Password diganti. Tanpa body.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /onboarding/application:
+    get:
+      operationId: getMyApplication
+      summary: Pengajuan saya
+      description: Ambil pengajuan berjalan milik OWNER beserta timeline status (ONB-05). 404 bila belum ada draft.
+      tags:
+        - Onboarding
+      responses:
+        '200':
+          description: Pengajuan.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Application'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    put:
+      operationId: upsertMyApplication
+      summary: Simpan draft pengajuan
+      description: Buat/perbarui draft per langkah (ONB-01). Terkunci setelah SUBMITTED kecuali field revisi (BC-07).
+      tags:
+        - Onboarding
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpsertApplicationRequest'
+      responses:
+        '200':
+          description: Draft tersimpan.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Application'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /onboarding/application/summary:
+    get:
+      operationId: getApplicationSummary
+      summary: Ringkasan kelengkapan
+      description: Data/berkas yang belum lengkap sebelum submit (ONB-09).
+      tags:
+        - Onboarding
+      responses:
+        '200':
+          description: Ringkasan.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ApplicationSummary'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /onboarding/application/submit:
+    post:
+      operationId: submitApplication
+      summary: Submit / resubmit pengajuan
+      description: Kirim pengajuan dengan 2 persetujuan (BC-11); juga dipakai resubmit setelah NEED_REVISION (ONB-04/06). Data lengkap wajib.
+      tags:
+        - Onboarding
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubmitApplicationRequest'
+      responses:
+        '200':
+          description: Terkirim (status SUBMITTED).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Application'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /onboarding/application/documents:
+    post:
+      operationId: uploadApplicationDocument
+      summary: Unggah berkas KYC/KYB
+      description: Unggah satu berkas (JPG/PNG/PDF ≤5MB) (ONB-03). Disimpan privat di R2.
+      tags:
+        - Onboarding
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required:
+                - type
+                - file
+              properties:
+                type:
+                  $ref: '#/components/schemas/DocumentType'
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '201':
+          description: Berkas tersimpan.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Location:
+              $ref: '#/components/headers/Location'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ApplicationDocument'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /onboarding/application/documents/{documentId}:
+    delete:
+      operationId: deleteApplicationDocument
+      summary: Hapus berkas
+      description: Hapus berkas saat DRAFT atau NEED_REVISION. Terkunci bila sudah SUBMITTED (DOCUMENT_NOT_REVISABLE).
+      tags:
+        - Onboarding
+      parameters:
+        - name: documentId
+          in: path
+          description: ID berkas pengajuan (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Terhapus.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /onboarding/application/documents/{documentId}/signed-url:
+    get:
+      operationId: getMyApplicationDocumentUrl
+      summary: Pratinjau berkas sendiri
+      description: Signed URL privat 5 menit untuk melihat berkas sendiri (ONB-11, BC-32).
+      tags:
+        - Onboarding
+      parameters:
+        - name: documentId
+          in: path
+          description: ID berkas pengajuan (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Signed URL.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/SignedUrlResult'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /merchant:
+    get:
+      operationId: getMerchantProfile
+      summary: Profil bisnis merchant
+      description: Data bisnis, MID/NMID/kode merchant, nomor rekening termasking, status (WEB-05, read-only). 404 sebelum merchant ACTIVE.
+      tags:
+        - Merchant
+      responses:
+        '200':
+          description: Profil merchant.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Merchant'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /backoffice/applications:
+    get:
+      operationId: listApplications
+      summary: Daftar pengajuan (verifikator)
+      description: Daftar pengajuan untuk ditinjau; filter status & tanggal (BC-09).
+      tags:
+        - Backoffice
+      parameters:
+        - name: status
+          in: query
+          description: Filter status pengajuan.
+          required: false
+          schema:
+            $ref: '#/components/schemas/ApplicationStatus'
+        - $ref: '#/components/parameters/DateFromParam'
+        - $ref: '#/components/parameters/DateToParam'
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/SizeParam'
+      responses:
+        '200':
+          description: Daftar berpaginasi.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PaginatedEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/ApplicationListItem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /backoffice/applications/{applicationId}:
+    get:
+      operationId: getApplicationForReview
+      summary: Detail pengajuan (verifikator)
+      description: Detail lengkap pengajuan + berkas untuk ditinjau.
+      tags:
+        - Backoffice
+      parameters:
+        - name: applicationId
+          in: path
+          description: ID pengajuan (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Detail pengajuan.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Application'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /backoffice/applications/{applicationId}/claim:
+    post:
+      operationId: claimApplication
+      summary: Kunci pengajuan untuk ditinjau
+      description: Kunci pengajuan (→ IN_REVIEW) agar verifier lain tak menggarap bersamaan.
+      tags:
+        - Backoffice
+      parameters:
+        - name: applicationId
+          in: path
+          description: ID pengajuan (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Terkunci oleh Anda.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Application'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /backoffice/applications/{applicationId}/documents/{documentId}/signed-url:
+    get:
+      operationId: getApplicationDocumentUrl
+      summary: Lihat berkas KYC (verifikator)
+      description: Signed URL privat 5 menit untuk meninjau berkas pemohon (BC-32).
+      tags:
+        - Backoffice
+      parameters:
+        - name: applicationId
+          in: path
+          description: ID pengajuan (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: documentId
+          in: path
+          description: ID berkas pengajuan (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Signed URL.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/SignedUrlResult'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /backoffice/applications/{applicationId}/documents/{documentId}/review:
+    patch:
+      operationId: reviewApplicationDocument
+      summary: Review berkas (valid/invalid)
+      description: Tandai berkas VALID/INVALID + catatan (note wajib bila INVALID).
+      tags:
+        - Backoffice
+      parameters:
+        - name: applicationId
+          in: path
+          description: ID pengajuan (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: documentId
+          in: path
+          description: ID berkas pengajuan (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DocumentReviewRequest'
+      responses:
+        '200':
+          description: Berkas diperbarui.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ApplicationDocument'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /backoffice/applications/{applicationId}/decision:
+    post:
+      operationId: decideApplication
+      summary: Keputusan verifikator
+      description: Approve / reject / minta revisi (BC-09). APPROVE menjalankan QR-01 dalam satu transaksi (merchant ACTIVE + MID/NMID/kode + QRIS statis). Gagal bila berkas belum ditinjau (DOCUMENTS_NOT_REVIEWED) atau transisi tak sah (INVALID_STATUS_TRANSITION).
+      tags:
+        - Backoffice
+      parameters:
+        - name: applicationId
+          in: path
+          description: ID pengajuan (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VerifierDecisionRequest'
+      responses:
+        '200':
+          description: Keputusan diterapkan.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Application'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /backoffice/merchants:
+    get:
+      operationId: listMerchants
+      summary: Daftar merchant (backoffice)
+      description: Daftar merchant untuk pemantauan/admin.
+      tags:
+        - Backoffice
+      parameters:
+        - name: status
+          in: query
+          description: Filter status merchant (ACTIVE/SUSPENDED).
+          required: false
+          schema:
+            $ref: '#/components/schemas/MerchantStatus'
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/SizeParam'
+      responses:
+        '200':
+          description: Daftar berpaginasi.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PaginatedEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/MerchantListItem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /backoffice/merchants/{merchantId}/status:
+    patch:
+      operationId: setMerchantStatus
+      summary: Suspend / aktifkan merchant
+      description: Ubah status merchant ACTIVE/SUSPENDED (BC-04). Hanya dari backoffice; dicatat di audit (BC-33).
+      tags:
+        - Backoffice
+      parameters:
+        - name: merchantId
+          in: path
+          description: ID merchant (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MerchantStatusRequest'
+      responses:
+        '200':
+          description: Status merchant diperbarui.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Merchant'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /qris/static:
+    get:
+      operationId: getStaticQris
+      summary: QRIS statis merchant
+      description: QR statis + nama merchant + NMID (QR-02). 404 bila merchant belum ACTIVE.
+      tags:
+        - QRIS
+      responses:
+        '200':
+          description: QRIS statis.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/QrisStatic'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /qris/static/pdf:
+    get:
+      operationId: downloadStaticQrisPdf
+      summary: Unduh QRIS statis (PDF siap cetak)
+      description: PDF berisi QR + logo QRIS + nama merchant + NMID (QR-12).
+      tags:
+        - QRIS
+      responses:
+        '200':
+          description: Berkas PDF.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /qris/dynamic:
+    post:
+      operationId: createDynamicQris
+      summary: Terima Pembayaran (QRIS dinamis)
+      description: OWNER input nominal → QR dinamis 15 menit (QR-09/03). Membuat Payment PENDING (source=TERIMA_PEMBAYARAN, tanpa order).
+      tags:
+        - QRIS
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateDynamicQrisRequest'
+      responses:
+        '201':
+          description: QR dinamis dibuat.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Location:
+              $ref: '#/components/headers/Location'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/DynamicQris'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /payments:
+    get:
+      operationId: listPayments
+      summary: Mutasi pembayaran
+      description: Daftar pembayaran; filter sumber/status/tanggal; default hanya SUCCESS (QR-10). Rentang maks 6 bulan (BC-39).
+      tags:
+        - Payments
+      parameters:
+        - name: source
+          in: query
+          description: Filter sumber pembayaran (QRIS statis, Terima Pembayaran, POS).
+          required: false
+          schema:
+            $ref: '#/components/schemas/PaymentSource'
+        - name: status
+          in: query
+          description: Filter status pembayaran. Tanpa filter hanya SUCCESS yang ditampilkan (QR-10).
+          required: false
+          schema:
+            $ref: '#/components/schemas/PaymentStatus'
+        - $ref: '#/components/parameters/DateFromParam'
+        - $ref: '#/components/parameters/DateToParam'
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/SizeParam'
+      responses:
+        '200':
+          description: Daftar berpaginasi.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PaginatedEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/PaymentListItem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /payments/{paymentId}:
+    get:
+      operationId: getPayment
+      summary: Detail pembayaran
+      description: Nominal, waktu, referenceNo, partnerReferenceNo (dinamis), sumber, status, order# (bila POS), estimasi MDR (QR-11).
+      tags:
+        - Payments
+      parameters:
+        - name: paymentId
+          in: path
+          description: ID pembayaran (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Detail pembayaran.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Payment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /payments/{paymentId}/inquiry:
+    post:
+      operationId: inquiryPayment
+      summary: Cek pembayaran manual
+      description: Panggil inquiry qr-mpm-query; bila 00 diperbarui seperti callback valid (POS-14, QR-14).
+      tags:
+        - Payments
+      parameters:
+        - name: paymentId
+          in: path
+          description: ID pembayaran (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Hasil inquiry.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/InquiryResult'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '502':
+          $ref: '#/components/responses/UpstreamError'
+        '504':
+          $ref: '#/components/responses/UpstreamTimeout'
+  /payments/{paymentId}/cancel:
+    post:
+      operationId: cancelPayment
+      summary: Batalkan pembayaran PENDING
+      description: Batalkan QRIS dinamis Terima Pembayaran yang masih PENDING (QR-09). Tak berlaku untuk order POS (pakai pembatalan order).
+      tags:
+        - Payments
+      parameters:
+        - name: paymentId
+          in: path
+          description: ID pembayaran (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Dibatalkan.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Payment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /snap/v1.0/access-token/b2b:
+    post:
+      operationId: snapAccessToken
+      summary: Terbitkan token B2B (SNAP)
+      description: Penyedia minta access token B2B; verifikasi SHA256withRSA atas clientId|X-TIMESTAMP (QR-05 langkah 1). Token berlaku 15 menit.
+      tags:
+        - Webhook
+      security:
+        - snapClientKey: []
+          snapTimestamp: []
+          snapSignature: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - grantType
+              properties:
+                grantType:
+                  type: string
+                  const: client_credentials
+      responses:
+        '200':
+          description: Token terbit (atau kode galat SNAP).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SnapTokenResponse'
+        '401':
+          description: Tanda tangan/klien tidak valid (SNAP).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SnapNotificationResponse'
+  /snap/v1.0/qr-mpm-payment-notify:
+    post:
+      operationId: snapPaymentNotify
+      summary: Notifikasi pembayaran (SNAP)
+      description: 'Callback pembayaran QRIS. Verifikasi Bearer token + HMAC-SHA512 atas HTTPMethod:path:token:hex(SHA256(minified body)):X-TIMESTAMP. Idempoten per X-EXTERNAL-ID. Dinamis: nominal wajib cocok (mismatch → NEEDS_REVIEW, QR-13). Statis: nominal apa pun diterima (QR-07).'
+      tags:
+        - Webhook
+      security:
+        - snapAccessToken: []
+          snapTimestamp: []
+          snapSignature: []
+          snapExternalId: []
+          snapPartnerId: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SnapPaymentNotification'
+      responses:
+        '200':
+          description: Diterima/diproses (atau dicatat late/duplikat) — kode SNAP di body.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SnapNotificationResponse'
+        '400':
+          description: Format/field wajib salah (4005201/4005202).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SnapNotificationResponse'
+        '401':
+          description: Token/tanda tangan tidak valid.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SnapNotificationResponse'
+  /pos/status:
+    get:
+      operationId: getPosStatus
+      summary: Status modul POS
+      description: Status modul POS merchant (aktif/nonaktif). Dipakai klien untuk menampilkan menu POS atau kartu ajakan aktivasi (FEAT-01, HOME-02).
+      tags:
+        - POS - Feature
+      responses:
+        '200':
+          description: Status POS.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          posActive:
+                            type: boolean
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /pos/activate:
+    post:
+      operationId: activatePos
+      summary: Aktifkan modul POS
+      description: OWNER mengaktifkan POS; menu POS langsung muncul tanpa re-login (FEAT-01).
+      tags:
+        - POS - Feature
+      responses:
+        '200':
+          description: POS aktif.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          posActive:
+                            type: boolean
+                            const: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /pos/deactivate:
+    post:
+      operationId: deactivatePos
+      summary: Nonaktifkan modul POS
+      description: Ditolak bila masih ada order QRIS PENDING (FEAT-03). Sukses → kasir dinonaktifkan, sesi dicabut, data produk/penjualan tetap.
+      tags:
+        - POS - Feature
+      responses:
+        '200':
+          description: POS nonaktif.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          posActive:
+                            type: boolean
+                            const: false
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /pos/categories:
+    get:
+      operationId: listCategories
+      summary: Daftar kategori
+      description: Daftar semua kategori produk milik merchant (PRD-01).
+      tags:
+        - POS - Catalog
+      responses:
+        '200':
+          description: Daftar kategori.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/Category'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      operationId: createCategory
+      summary: Buat kategori
+      description: Nama unik per merchant (PRD-01).
+      tags:
+        - POS - Catalog
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CategoryRequest'
+      responses:
+        '201':
+          description: Kategori dibuat.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Location:
+              $ref: '#/components/headers/Location'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Category'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /pos/categories/{categoryId}:
+    patch:
+      operationId: updateCategory
+      summary: Ubah kategori
+      description: Ubah nama kategori. Nama kategori harus unik per merchant (PRD-01).
+      tags:
+        - POS - Catalog
+      parameters:
+        - name: categoryId
+          in: path
+          description: ID kategori (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CategoryRequest'
+      responses:
+        '200':
+          description: Kategori diubah.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Category'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      operationId: deleteCategory
+      summary: Hapus kategori
+      description: Ditolak bila masih berisi produk (CATEGORY_NOT_EMPTY, BC-25).
+      tags:
+        - POS - Catalog
+      parameters:
+        - name: categoryId
+          in: path
+          description: ID kategori (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Terhapus.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /pos/products:
+    get:
+      operationId: listProducts
+      summary: Daftar produk
+      description: Cari nama/SKU; filter kategori & status; paginasi 20 (PRD-07).
+      tags:
+        - POS - Catalog
+      parameters:
+        - name: search
+          in: query
+          description: Kata kunci pencarian nama atau SKU produk.
+          required: false
+          schema:
+            type: string
+        - name: categoryId
+          in: query
+          description: Filter produk berdasarkan ID kategori.
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: active
+          in: query
+          description: 'Filter status produk: true = aktif, false = nonaktif.'
+          required: false
+          schema:
+            type: boolean
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/SizeParam'
+      responses:
+        '200':
+          description: Daftar berpaginasi.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PaginatedEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/Product'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      operationId: createProduct
+      summary: Buat produk
+      description: Nama unik per merchant; SKU unik bila diisi; harga jual ≥ Rp1 (PRD-02).
+      tags:
+        - POS - Catalog
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProductRequest'
+      responses:
+        '201':
+          description: Produk dibuat.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Location:
+              $ref: '#/components/headers/Location'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Product'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /pos/products/import:
+    post:
+      operationId: importProductsCsv
+      summary: Impor produk via CSV (web)
+      description: Template disediakan; baris gagal dilaporkan tanpa membatalkan yang valid (PRD-09).
+      tags:
+        - POS - Catalog
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required:
+                - file
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '200':
+          description: Hasil impor.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/CsvImportResult'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /pos/products/{productId}:
+    get:
+      operationId: getProduct
+      summary: Detail produk
+      description: Detail produk termasuk stok, batas stok minimum, dan foto (PRD-02).
+      tags:
+        - POS - Catalog
+      parameters:
+        - name: productId
+          in: path
+          description: ID produk (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Detail produk.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Product'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      operationId: updateProduct
+      summary: Ubah produk
+      description: Ubah data produk. Perubahan tidak memengaruhi order, struk, atau riwayat yang sudah ada (BC-24).
+      tags:
+        - POS - Catalog
+      parameters:
+        - name: productId
+          in: path
+          description: ID produk (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProductRequest'
+      responses:
+        '200':
+          description: Produk diubah.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Product'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      operationId: deleteProduct
+      summary: Hapus produk
+      description: Produk yang pernah terjual tak bisa dihapus (nonaktifkan saja) (BC-25).
+      tags:
+        - POS - Catalog
+      parameters:
+        - name: productId
+          in: path
+          description: ID produk (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Terhapus.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /pos/products/{productId}/status:
+    patch:
+      operationId: setProductStatus
+      summary: Aktif/nonaktifkan produk
+      description: Nonaktif tak muncul di grid POS, tetap di riwayat (PRD-03).
+      tags:
+        - POS - Catalog
+      parameters:
+        - name: productId
+          in: path
+          description: ID produk (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProductStatusRequest'
+      responses:
+        '200':
+          description: Status produk diubah.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Product'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /pos/products/{productId}/images:
+    post:
+      operationId: uploadProductImage
+      summary: Unggah foto produk
+      description: Maks 3 foto, masing-masing ≤2MB (PRD-02). PRODUCT_IMAGE_LIMIT bila melebihi.
+      tags:
+        - POS - Catalog
+      parameters:
+        - name: productId
+          in: path
+          description: ID produk (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required:
+                - file
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '201':
+          description: Foto diunggah.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Location:
+              $ref: '#/components/headers/Location'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ProductImage'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /pos/products/{productId}/images/{imageId}:
+    delete:
+      operationId: deleteProductImage
+      summary: Hapus foto produk
+      description: Hapus satu foto produk (PRD-02).
+      tags:
+        - POS - Catalog
+      parameters:
+        - name: productId
+          in: path
+          description: ID produk (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: imageId
+          in: path
+          description: ID foto produk (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Terhapus.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /pos/products/{productId}/stock:
+    post:
+      operationId: adjustStock
+      summary: Tambah / koreksi stok
+      description: IN atau ADJUSTMENT dengan catatan; hasil tak boleh negatif (PRD-04). Tercatat di riwayat stok.
+      tags:
+        - POS - Stock
+      parameters:
+        - name: productId
+          in: path
+          description: ID produk (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StockAdjustRequest'
+      responses:
+        '200':
+          description: Stok diperbarui.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Product'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /pos/products/{productId}/stock/history:
+    get:
+      operationId: getStockHistory
+      summary: Riwayat stok produk
+      description: Setiap perubahan mencatat tipe, jumlah, sebelum/sesudah, pelaku, waktu, ref order (PRD-05). Immutable (BC-33).
+      tags:
+        - POS - Stock
+      parameters:
+        - name: productId
+          in: path
+          description: ID produk (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/SizeParam'
+      responses:
+        '200':
+          description: Riwayat berpaginasi.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PaginatedEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/StockHistoryItem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /pos/stock/low:
+    get:
+      operationId: listLowStock
+      summary: Produk stok menipis
+      description: Produk dengan stok ≤ ambang minimum (PRD-06).
+      tags:
+        - POS - Stock
+      responses:
+        '200':
+          description: Daftar stok menipis.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/LowStockItem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /pos/cashiers:
+    get:
+      operationId: listCashiers
+      summary: Daftar kasir
+      description: Nama, username, status, login terakhir (CSH-01).
+      tags:
+        - POS - Cashier
+      responses:
+        '200':
+          description: Daftar kasir.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/Cashier'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      operationId: createCashier
+      summary: Buat akun kasir
+      description: Sistem generate username (kodemerchant.nama, unik global); password awal wajib diganti saat login pertama (AUTH-05).
+      tags:
+        - POS - Cashier
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CashierCreateRequest'
+      responses:
+        '201':
+          description: Kasir dibuat (password awal ditampilkan sekali).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Location:
+              $ref: '#/components/headers/Location'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/CashierCreateResult'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /pos/cashiers/{cashierId}:
+    get:
+      operationId: getCashier
+      summary: Detail kasir
+      description: 'Detail akun kasir: nama, username, status, dan waktu login terakhir (CSH-01).'
+      tags:
+        - POS - Cashier
+      parameters:
+        - name: cashierId
+          in: path
+          description: ID akun kasir (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Detail kasir.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Cashier'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      operationId: updateCashier
+      summary: Ubah nama kasir
+      description: Rename; username immutable (CSH-02).
+      tags:
+        - POS - Cashier
+      parameters:
+        - name: cashierId
+          in: path
+          description: ID akun kasir (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CashierUpdateRequest'
+      responses:
+        '200':
+          description: Kasir diperbarui.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Cashier'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /pos/cashiers/{cashierId}/reset-password:
+    post:
+      operationId: resetCashierPassword
+      summary: Reset password kasir
+      description: OWNER reset; password baru wajib diganti kasir saat login berikutnya (CSH-02).
+      tags:
+        - POS - Cashier
+      parameters:
+        - name: cashierId
+          in: path
+          description: ID akun kasir (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Password direset (ditampilkan sekali).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          initialPassword:
+                            type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /pos/cashiers/{cashierId}/status:
+    patch:
+      operationId: setCashierStatus
+      summary: Aktif/nonaktifkan kasir
+      description: Nonaktif = tak bisa login, sesi dicabut; username tak bisa dipakai ulang (CSH-03).
+      tags:
+        - POS - Cashier
+      parameters:
+        - name: cashierId
+          in: path
+          description: ID akun kasir (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CashierStatusRequest'
+      responses:
+        '200':
+          description: Status kasir diubah.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Cashier'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /pos/cashiers/{cashierId}/login-history:
+    get:
+      operationId: getCashierLoginHistory
+      summary: Riwayat login kasir
+      description: Waktu & perangkat tiap login (CSH-01).
+      tags:
+        - POS - Cashier
+      parameters:
+        - name: cashierId
+          in: path
+          description: ID akun kasir (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/SizeParam'
+      responses:
+        '200':
+          description: Riwayat login berpaginasi.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PaginatedEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/CashierLoginHistoryItem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /pos/cart/validate:
+    post:
+      operationId: validateCart
+      summary: Validasi keranjang
+      description: Ambil harga/stok terkini; tolak bila berubah; stok = stok − reservasi QRIS PENDING (POS-02/03).
+      tags:
+        - POS - Orders
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CartValidateRequest'
+      responses:
+        '200':
+          description: Hasil validasi.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/CartValidateResult'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /pos/orders/checkout/cash:
+    post:
+      operationId: checkoutCash
+      summary: Checkout tunai
+      description: Bayar tunai ≥ total; hitung kembalian; order langsung PAID (POS-03). Konkurensi stok di-handle server.
+      tags:
+        - POS - Orders
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CheckoutCashRequest'
+      responses:
+        '201':
+          description: Order PAID.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Location:
+              $ref: '#/components/headers/Location'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Order'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /pos/orders/checkout/qris:
+    post:
+      operationId: checkoutQris
+      summary: Checkout QRIS
+      description: Buat order PENDING + QR dinamis 15 menit; stok direservasi (POS-04).
+      tags:
+        - POS - Orders
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CheckoutQrisRequest'
+      responses:
+        '201':
+          description: Order PENDING + QR dinamis.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Location:
+              $ref: '#/components/headers/Location'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Order'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /pos/orders:
+    get:
+      operationId: listOrders
+      summary: Riwayat transaksi
+      description: OWNER lihat semua kasir (POS-07); CASHIER hanya miliknya (POS-13). Filter tanggal/status/metode/kasir; rentang maks 6 bulan (BC-39).
+      tags:
+        - POS - Orders
+      parameters:
+        - name: status
+          in: query
+          description: Filter status order.
+          required: false
+          schema:
+            $ref: '#/components/schemas/OrderStatus'
+        - name: method
+          in: query
+          description: Filter metode bayar (tunai atau QRIS).
+          required: false
+          schema:
+            $ref: '#/components/schemas/PaymentMethod'
+        - name: cashierId
+          in: query
+          description: Filter transaksi berdasarkan ID kasir (khusus OWNER).
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/DateFromParam'
+        - $ref: '#/components/parameters/DateToParam'
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/SizeParam'
+      responses:
+        '200':
+          description: Daftar berpaginasi.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PaginatedEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/OrderListItem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /pos/orders/{orderId}:
+    get:
+      operationId: getOrder
+      summary: Detail order
+      description: 'Detail order: item dengan harga saat transaksi, kasir, metode bayar, status, dan nomor referensi pembayaran (POS-07). CASHIER hanya bisa membuka order miliknya (POS-13).'
+      tags:
+        - POS - Orders
+      parameters:
+        - name: orderId
+          in: path
+          description: ID order (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Detail order.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Order'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /pos/orders/{orderId}/cancel:
+    post:
+      operationId: cancelOrder
+      summary: Batalkan order QRIS PENDING
+      description: PENDING → CANCELLED; stok reservasi dilepas (POS-05). Kasir hanya order sendiri; OWNER semua.
+      tags:
+        - POS - Orders
+      parameters:
+        - name: orderId
+          in: path
+          description: ID order (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Dibatalkan.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Order'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /pos/orders/{orderId}/reopen:
+    post:
+      operationId: reopenOrder
+      summary: Buka kembali order QRIS PENDING
+      description: Tampilkan QR + sisa validitas; sesi berakhir tak otomatis membatalkan (POS-17).
+      tags:
+        - POS - Orders
+      parameters:
+        - name: orderId
+          in: path
+          description: ID order (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Order PENDING + QR.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Order'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /pos/orders/{orderId}/receipt:
+    get:
+      operationId: getReceipt
+      summary: Struk digital
+      description: Data struk (nama merchant, nomor transaksi, kasir, item, total, metode, tunai+kembalian) (POS-06). Unduh gambar/PDF via Accept.
+      tags:
+        - POS - Orders
+      parameters:
+        - name: orderId
+          in: path
+          description: ID order (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Struk.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Order'
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /pos/orders/{orderId}/refund:
+    post:
+      operationId: refundOrder
+      summary: Refund order (OWNER)
+      description: Order penuh; alasan wajib; ≤7 hari WIB; stok dikembalikan; dicatat di riwayat. QRIS = log saja (tanpa reversal dana) (POS-10).
+      tags:
+        - POS - Orders
+      parameters:
+        - name: orderId
+          in: path
+          description: ID order (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefundRequest'
+      responses:
+        '200':
+          description: Order REFUNDED.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Order'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /pos/reports/sales:
+    get:
+      operationId: getSalesReport
+      summary: Laporan penjualan
+      description: Per hari/rentang — kotor, diskon, bersih, jumlah transaksi, tunai vs QRIS, 5 produk teratas, estimasi laba kotor (POS-08/11).
+      tags:
+        - POS - Orders
+      parameters:
+        - $ref: '#/components/parameters/DateFromParam'
+        - $ref: '#/components/parameters/DateToParam'
+      responses:
+        '200':
+          description: Laporan penjualan.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/SalesReport'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /pos/reports/cashiers:
+    get:
+      operationId: getCashierSalesReport
+      summary: Penjualan per kasir
+      description: Penjualan bersih, jumlah transaksi, total tunai per kasir untuk rekonsiliasi (POS-12).
+      tags:
+        - POS - Orders
+      parameters:
+        - $ref: '#/components/parameters/DateFromParam'
+        - $ref: '#/components/parameters/DateToParam'
+      responses:
+        '200':
+          description: Penjualan per kasir.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/CashierSalesReportItem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /analytics/revenue:
+    get:
+      operationId: getRevenueDashboard
+      summary: Dashboard pendapatan
+      description: Total hari ini/7/30 hari (SUCCESS), jumlah transaksi, rata-rata, grafik harian (ANL-01). Hanya pembayaran SUCCESS (BC-40).
+      tags:
+        - Analytics
+      responses:
+        '200':
+          description: Ringkasan pendapatan.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/RevenueSummary'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /analytics/busy-hours:
+    get:
+      operationId: getBusyHours
+      summary: Jam sibuk
+      description: Distribusi transaksi per jam selama 7 hari (ANL-02).
+      tags:
+        - Analytics
+      responses:
+        '200':
+          description: Distribusi jam.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/BusyHours'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /analytics/by-source:
+    get:
+      operationId: getRevenueBySource
+      summary: Rincian per sumber
+      description: Total & jumlah per sumber (QRIS statis, Terima Pembayaran, POS bila aktif) (ANL-04).
+      tags:
+        - Analytics
+      parameters:
+        - $ref: '#/components/parameters/DateFromParam'
+        - $ref: '#/components/parameters/DateToParam'
+      responses:
+        '200':
+          description: Rincian per sumber.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/SourceBreakdown'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /analytics/revenue/export:
+    get:
+      operationId: exportMonthlyRecap
+      summary: Unduh rekap bulanan
+      description: Rekap pemasukan + penjualan (bila POS aktif) sebagai PDF/CSV (ANL-03).
+      tags:
+        - Analytics
+      parameters:
+        - name: month
+          in: query
+          description: Bulan rekap, format YYYY-MM.
+          required: true
+          schema:
+            type: string
+            pattern: ^[0-9]{4}-[0-9]{2}$
+            example: 2026-12
+        - name: format
+          in: query
+          description: 'Format berkas unduhan: pdf atau csv.'
+          required: false
+          schema:
+            type: string
+            enum:
+              - pdf
+              - csv
+            default: pdf
+      responses:
+        '200':
+          description: Berkas rekap.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+            text/csv:
+              schema:
+                type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /notifications:
+    get:
+      operationId: listNotifications
+      summary: Pusat notifikasi
+      description: Daftar notifikasi read/unread (NOTIF-04).
+      tags:
+        - Notifications
+      parameters:
+        - name: unreadOnly
+          in: query
+          description: Jika true, hanya tampilkan notifikasi yang belum dibaca.
+          required: false
+          schema:
+            type: boolean
+            default: false
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/SizeParam'
+      responses:
+        '200':
+          description: Daftar berpaginasi.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PaginatedEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/NotificationItem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /notifications/read-all:
+    post:
+      operationId: markAllNotificationsRead
+      summary: Tandai semua dibaca
+      description: Tandai semua notifikasi milik pengguna sebagai sudah dibaca (NOTIF-04).
+      tags:
+        - Notifications
+      responses:
+        '200':
+          description: Semua ditandai dibaca.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          updated:
+                            type: integer
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /notifications/{notificationId}/read:
+    patch:
+      operationId: markNotificationRead
+      summary: Tandai satu notifikasi dibaca
+      description: Tandai satu notifikasi sebagai sudah dibaca (NOTIF-04).
+      tags:
+        - Notifications
+      parameters:
+        - name: notificationId
+          in: path
+          description: ID notifikasi (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Ditandai dibaca.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/NotificationItem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /reference/business-types:
+    get:
+      operationId: listBusinessTypes
+      summary: Jenis usaha (→ MCC)
+      description: Lookup jenis usaha untuk onboarding (semua pengguna terautentikasi).
+      tags:
+        - Reference
+      responses:
+        '200':
+          description: Daftar jenis usaha.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/BusinessType'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      operationId: createBusinessType
+      summary: Tambah jenis usaha (SUPER_ADMIN)
+      description: Kelola master data; pada praktiknya di-seed via migrasi (BC-41).
+      tags:
+        - Reference
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BusinessTypeRequest'
+      responses:
+        '201':
+          description: Dibuat.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Location:
+              $ref: '#/components/headers/Location'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/BusinessType'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /reference/cities:
+    get:
+      operationId: listCities
+      summary: Kota/kabupaten (→ label QRIS)
+      description: Master data kota/kabupaten beserta label QRIS (maksimal 15 karakter) untuk tag 60 (QR-01, BC-41).
+      tags:
+        - Reference
+      responses:
+        '200':
+          description: Daftar kota.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/City'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      operationId: createCity
+      summary: Tambah kota (SUPER_ADMIN)
+      description: Tambah kota/kabupaten ke master data. Hanya SUPER_ADMIN (BC-41).
+      tags:
+        - Reference
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CityRequest'
+      responses:
+        '201':
+          description: Dibuat.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Location:
+              $ref: '#/components/headers/Location'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/City'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /reference/mdr-tariffs:
+    get:
+      operationId: listMdrTariffs
+      summary: Tarif MDR
+      description: Tarif MDR per skala & tanggal berlaku; estimasi pakai tarif aktif pada tanggal transaksi (QR-08, BC-41).
+      tags:
+        - Reference
+      responses:
+        '200':
+          description: Daftar tarif.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/MdrTariff'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      operationId: createMdrTariff
+      summary: Tambah tarif MDR (SUPER_ADMIN)
+      description: Tambah tarif MDR per skala usaha dengan tanggal mulai berlaku (QR-08, BC-41). Hanya SUPER_ADMIN.
+      tags:
+        - Reference
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MdrTariffRequest'
+      responses:
+        '201':
+          description: Dibuat.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Location:
+              $ref: '#/components/headers/Location'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/MdrTariff'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /reference/nominal-limits:
+    get:
+      operationId: getNominalLimits
+      summary: Batas nominal transaksi QRIS
+      description: Min/maks nominal (BC-37).
+      tags:
+        - Reference
+      responses:
+        '200':
+          description: Batas nominal.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/NominalLimit'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: 'JWT access token (TTL 15 menit). Kirim sebagai header `Authorization: Bearer <token>`.'
+    snapAccessToken:
+      type: http
+      scheme: bearer
+      description: Token B2B dari /access-token/b2b (Bearer).
+    snapClientKey:
+      type: apiKey
+      in: header
+      name: X-CLIENT-KEY
+      description: Client key penyedia (untuk /access-token/b2b).
+    snapTimestamp:
+      type: apiKey
+      in: header
+      name: X-TIMESTAMP
+      description: Stempel waktu ISO 8601 (toleransi QRIS_WEBHOOK_TOLERANCE_SEC).
+    snapSignature:
+      type: apiKey
+      in: header
+      name: X-SIGNATURE
+      description: 'Tanda tangan: SHA256withRSA (token) / HMAC-SHA512 (notifikasi) (QR-05).'
+    snapExternalId:
+      type: apiKey
+      in: header
+      name: X-EXTERNAL-ID
+      description: ID idempotensi; ID sama = respons sama tanpa proses ulang (QR-05).
+    snapPartnerId:
+      type: apiKey
+      in: header
+      name: X-PARTNER-ID
+      description: Identitas partner penyedia.
+  headers:
+    XRequestId:
+      description: 'ID unik per request: UUID v4 dari middleware, atau ID dari klien/gateway bila 1–100 karakter `[A-Za-z0-9._:-]`. Nilainya sama dengan `error.requestId` pada respons galat.'
+      required: true
+      schema:
+        type: string
+        example: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
+    RetryAfter:
+      description: Detik hingga permintaan boleh dicoba lagi.
+      schema:
+        type: integer
+        minimum: 0
+        example: 60
+    Location:
+      description: URL sumber daya yang baru dibuat (wajib pada 201 Created).
+      required: true
+      schema:
+        type: string
+        format: uri-reference
+        example: /api/v1/pos/products/3f6c1e0a-8b2d-4c1e-9a77-2d4b5e6f7a81
+    WWWAuthenticate:
+      description: Skema autentikasi yang diharapkan.
+      schema:
+        type: string
+        example: Bearer
+  schemas:
+    ErrorCode:
+      type: string
+      description: |
+        Kode galat stabil (dibaca program). Pemetaan ke HTTP:
+        - 400: MALFORMED_REQUEST (body tak bisa dibaca, mis. JSON rusak)
+        - 401: UNAUTHENTICATED, TOKEN_EXPIRED, INVALID_CREDENTIALS, REFRESH_TOKEN_INVALID, INVALID_SIGNATURE
+        - 403: FORBIDDEN, ACCOUNT_NOT_VERIFIED, ACCOUNT_INACTIVE, MERCHANT_SUSPENDED, APPLICATION_LOCKED_BY_OTHER
+        - 404: NOT_FOUND, APPLICATION_NOT_FOUND (termasuk data milik merchant lain & route tak dikenal)
+        - 405: METHOD_NOT_ALLOWED
+        - 409: CONFLICT, INVALID_STATUS_TRANSITION, EMAIL_ALREADY_USED, PHONE_ALREADY_USED, SKU_ALREADY_USED,
+               CATEGORY_NAME_ALREADY_USED, CATEGORY_NOT_EMPTY, ACTIVE_APPLICATION_EXISTS, APPLICATION_INCOMPLETE,
+               DOCUMENT_NOT_REVISABLE, DOCUMENTS_NOT_REVIEWED, INSUFFICIENT_STOCK, PRODUCT_INACTIVE, PRODUCT_IMAGE_LIMIT
+        - 413: FILE_TOO_LARGE
+        - 415: UNSUPPORTED_MEDIA_TYPE (Content-Type request), UNSUPPORTED_FILE_TYPE (jenis berkas unggahan)
+        - 422: VALIDATION_ERROR (+ details per-field), OTP_INVALID, OTP_EXPIRED, CASH_INSUFFICIENT
+        - 429: RATE_LIMITED, OTP_RESEND_LIMIT, ACCOUNT_LOCKED (selalu dengan header Retry-After)
+        - 500: INTERNAL_ERROR (pesan generik; detail hanya di log bersama requestId)
+        - 502: UPSTREAM_ERROR (penyedia QRIS/SNAP membalas galat)
+        - 503: SERVICE_UNAVAILABLE (maintenance/dependensi tidak sehat; header Retry-After)
+        - 504: UPSTREAM_TIMEOUT (penyedia QRIS/SNAP timeout)
+      enum:
+        - MALFORMED_REQUEST
+        - UNAUTHENTICATED
+        - TOKEN_EXPIRED
+        - INVALID_CREDENTIALS
+        - REFRESH_TOKEN_INVALID
+        - INVALID_SIGNATURE
+        - FORBIDDEN
+        - ACCOUNT_NOT_VERIFIED
+        - ACCOUNT_INACTIVE
+        - MERCHANT_SUSPENDED
+        - APPLICATION_LOCKED_BY_OTHER
+        - NOT_FOUND
+        - APPLICATION_NOT_FOUND
+        - METHOD_NOT_ALLOWED
+        - CONFLICT
+        - INVALID_STATUS_TRANSITION
+        - EMAIL_ALREADY_USED
+        - PHONE_ALREADY_USED
+        - SKU_ALREADY_USED
+        - CATEGORY_NAME_ALREADY_USED
+        - CATEGORY_NOT_EMPTY
+        - ACTIVE_APPLICATION_EXISTS
+        - APPLICATION_INCOMPLETE
+        - DOCUMENT_NOT_REVISABLE
+        - DOCUMENTS_NOT_REVIEWED
+        - INSUFFICIENT_STOCK
+        - PRODUCT_INACTIVE
+        - PRODUCT_IMAGE_LIMIT
+        - FILE_TOO_LARGE
+        - UNSUPPORTED_MEDIA_TYPE
+        - UNSUPPORTED_FILE_TYPE
+        - VALIDATION_ERROR
+        - OTP_INVALID
+        - OTP_EXPIRED
+        - CASH_INSUFFICIENT
+        - RATE_LIMITED
+        - OTP_RESEND_LIMIT
+        - ACCOUNT_LOCKED
+        - INTERNAL_ERROR
+        - UPSTREAM_ERROR
+        - SERVICE_UNAVAILABLE
+        - UPSTREAM_TIMEOUT
+    FieldErrorCode:
+      type: string
+      description: Kode rincian galat per-field (`error.details[].code`). Stabil; jangan dipakai ulang untuk arti lain.
+      enum:
+        - REQUIRED
+        - INVALID_TYPE
+        - INVALID_FORMAT
+        - INVALID_VALUE
+        - TOO_SMALL
+        - TOO_LARGE
+        - TOO_SHORT
+        - TOO_LONG
+        - NOT_ALLOWED
+    FieldError:
+      type: object
+      description: Rincian galat satu field. Nilai input sensitif (password, token, OTP) TIDAK pernah dikirim balik.
+      required:
+        - field
+        - code
+        - message
+      additionalProperties: false
+      properties:
+        field:
+          type: string
+          description: Path field dengan notasi titik untuk data bersarang/array (mis. `items.0.quantity`).
+          example: items.0.quantity
+        code:
+          $ref: '#/components/schemas/FieldErrorCode'
+        message:
+          type: string
+          example: Jumlah minimal 1.
+    ErrorBody:
+      type: object
+      required:
+        - code
+        - message
+        - requestId
+      additionalProperties: false
+      properties:
+        code:
+          $ref: '#/components/schemas/ErrorCode'
+        message:
+          type: string
+          description: Pesan aman untuk manusia; boleh berubah/diterjemahkan. Galat 5xx selalu generik.
+          example: Data yang dikirim tidak valid.
+        details:
+          type: array
+          minItems: 1
+          description: Rincian per-field (terutama VALIDATION_ERROR). SEMUA field yang gagal dikirim sekaligus. Dihilangkan bila kosong.
+          items:
+            $ref: '#/components/schemas/FieldError'
+        requestId:
+          type: string
+          description: Sama dengan header `X-Request-Id`; dipakai untuk menelusuri log server.
+          example: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
+    ErrorEnvelope:
+      type: object
+      description: Bentuk respons galat seragam untuk SEMUA endpoint di bawah `/api/v1` (termasuk 404 route & galat framework).
+      required:
+        - error
+      additionalProperties: false
+      properties:
+        error:
+          $ref: '#/components/schemas/ErrorBody'
+    RegisterRequest:
+      type: object
+      required:
+        - name
+        - email
+        - phone
+        - password
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          example: Budi Santoso
+        email:
+          type: string
+          format: email
+          example: budi@contoh.id
+        phone:
+          type: string
+          pattern: ^08[0-9]{8,13}$
+          description: Nomor HP Indonesia diawali 08 (AUTH-01).
+          example: '081234567890'
+        password:
+          type: string
+          minLength: 8
+          description: Minimal 8 karakter, mengandung huruf dan angka (AUTH-01).
+          example: rahasia123
+    SuccessEnvelope:
+      type: object
+      description: 'Envelope sukses untuk satu data. Endpoint domain menspesialisasi `data` dengan `allOf: [SuccessEnvelope, { properties: { data: <SchemaKhusus> } }]`.'
+      required:
+        - data
+      properties:
+        data:
+          description: Muatan spesifik per-endpoint. Field kosong tetap ada bernilai `null`; list kosong = `[]`.
+    RegisterResult:
+      type: object
+      required:
+        - userId
+        - otpRequired
+      properties:
+        userId:
+          type: string
+          format: uuid
+        otpRequired:
+          type: boolean
+          const: true
+          description: OTP REGISTRATION dikirim ke email (AUTH-02).
+    OtpPurpose:
+      type: string
+      description: Tujuan OTP (AUTH-02/04).
+      enum:
+        - REGISTRATION
+        - PASSWORD_RESET
+    OtpVerifyRequest:
+      type: object
+      required:
+        - email
+        - otp
+        - purpose
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+        otp:
+          type: string
+          pattern: ^[0-9]{6}$
+          example: '123456'
+        purpose:
+          $ref: '#/components/schemas/OtpPurpose'
+    OtpResendRequest:
+      type: object
+      required:
+        - email
+        - purpose
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+        purpose:
+          $ref: '#/components/schemas/OtpPurpose'
+    LoginRequest:
+      type: object
+      required:
+        - identifier
+        - password
+      additionalProperties: false
+      properties:
+        identifier:
+          type: string
+          description: Email atau nomor HP OWNER (AUTH-07).
+          example: budi@contoh.id
+        password:
+          type: string
+          example: rahasia123
+    Role:
+      type: string
+      description: Peran pengguna. MERCHANT=[OWNER,CASHIER]; BACKOFFICE=[VERIFIER,SUPER_ADMIN].
+      enum:
+        - OWNER
+        - CASHIER
+        - VERIFIER
+        - SUPER_ADMIN
+    UserProfile:
+      type: object
+      required:
+        - id
+        - role
+        - name
+        - isVerified
+        - isActive
+      properties:
+        id:
+          type: string
+          format: uuid
+        role:
+          $ref: '#/components/schemas/Role'
+        merchantId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+          description: null untuk peran backoffice.
+        name:
+          type: string
+        email:
+          type:
+            - string
+            - 'null'
+          format: email
+        phone:
+          type:
+            - string
+            - 'null'
+        username:
+          type:
+            - string
+            - 'null'
+          description: Diisi untuk CASHIER.
+        isVerified:
+          type: boolean
+        isActive:
+          type: boolean
+        mustChangePassword:
+          type: boolean
+          description: true saat kasir pertama login atau password direset (CSH-02).
+        lastLoginAt:
+          type:
+            - string
+            - 'null'
+          format: date-time
+    TokenPair:
+      type: object
+      required:
+        - accessToken
+        - refreshToken
+        - tokenType
+        - expiresIn
+      properties:
+        accessToken:
+          type: string
+        refreshToken:
+          type: string
+          description: Token opaque, disimpan server-side (revocable).
+        tokenType:
+          type: string
+          const: Bearer
+        expiresIn:
+          type: integer
+          description: Detik masa berlaku access token (900). OWNER refresh 7h, CASHIER 12h (AUTH-03).
+          example: 900
+    AuthSession:
+      type: object
+      required:
+        - user
+        - tokens
+      properties:
+        user:
+          $ref: '#/components/schemas/UserProfile'
+        tokens:
+          $ref: '#/components/schemas/TokenPair'
+    CashierLoginRequest:
+      type: object
+      required:
+        - username
+        - password
+      additionalProperties: false
+      properties:
+        username:
+          type: string
+          description: Username kasir (format kodemerchant.nama) (AUTH-08).
+          example: a1b2.budi
+        password:
+          type: string
+    RefreshRequest:
+      type: object
+      required:
+        - refreshToken
+      additionalProperties: false
+      properties:
+        refreshToken:
+          type: string
+    LogoutRequest:
+      type: object
+      required:
+        - refreshToken
+      additionalProperties: false
+      properties:
+        refreshToken:
+          type: string
+    ForgotPasswordRequest:
+      type: object
+      required:
+        - email
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+    ResetPasswordRequest:
+      type: object
+      required:
+        - email
+        - otp
+        - newPassword
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+        otp:
+          type: string
+          pattern: ^[0-9]{6}$
+        newPassword:
+          type: string
+          minLength: 8
+    ChangePasswordRequest:
+      type: object
+      required:
+        - oldPassword
+        - newPassword
+      additionalProperties: false
+      properties:
+        oldPassword:
+          type: string
+        newPassword:
+          type: string
+          minLength: 8
+    ApplicationStatus:
+      type: string
+      description: Status pengajuan onboarding (BC-06). Transisi DRAFT→SUBMITTED→IN_REVIEW→{APPROVED,NEED_REVISION,REJECTED}; NEED_REVISION→SUBMITTED.
+      enum:
+        - DRAFT
+        - SUBMITTED
+        - IN_REVIEW
+        - NEED_REVISION
+        - APPROVED
+        - REJECTED
+    ApplicationOwnerData:
+      type: object
+      description: Data pemilik (NIK dimasking pada respons; BC-32).
+      properties:
+        name:
+          type: string
+          example: Budi Santoso
+        nik:
+          type: string
+          description: 16 digit (ONB-02). Request=penuh; respons=termasking.
+          example: 3201********0001
+        address:
+          type: string
+    GeoPoint:
+      type: object
+      required:
+        - lat
+        - lng
+      properties:
+        lat:
+          type: number
+          example: -6.2
+        lng:
+          type: number
+          example: 106.816
+    ApplicationBusinessData:
+      type: object
+      properties:
+        businessName:
+          type: string
+        displayNameQris:
+          type: string
+          maxLength: 25
+          description: Nama tampil QRIS (≤25; huruf, angka, spasi, titik, koma, dash) (ONB-02, QR-01).
+        businessType:
+          type: string
+          description: Kode jenis_usaha (lookup → MCC; Reference).
+        city:
+          type: string
+          description: Kode kota/kabupaten (lookup → label QRIS ≤15).
+        address:
+          type: string
+        location:
+          $ref: '#/components/schemas/GeoPoint'
+        monthlyTurnover:
+          type: string
+          description: 'Bracket omzet/bulan (ASUMSI: nilai bracket dari master; QR-08).'
+        npwp:
+          type:
+            - string
+            - 'null'
+          description: Opsional, 15–16 digit bila diisi (ONB-02).
+        nib:
+          type:
+            - string
+            - 'null'
+          description: Opsional, 13 digit bila diisi (ONB-02).
+    ApplicationBankAccount:
+      type: object
+      description: Rekening pencairan BNI atas nama pemilik (BC-03). Nomor dimasking pada respons.
+      properties:
+        accountNumber:
+          type: string
+          description: Nomor rekening BNI (digit). Respons termasking.
+          example: 1234****7890
+        accountHolderName:
+          type: string
+    DocumentType:
+      type: string
+      description: Jenis berkas KYC/KYB (ONB-03).
+      enum:
+        - KTP
+        - SELFIE_KTP
+        - NPWP
+        - NIB
+        - STORE_FRONT
+        - PRODUCT_PHOTO
+    DocumentReviewStatus:
+      type: string
+      description: Hasil review berkas oleh verifikator.
+      enum:
+        - PENDING
+        - VALID
+        - INVALID
+    ApplicationDocument:
+      type: object
+      required:
+        - id
+        - type
+        - reviewStatus
+      properties:
+        id:
+          type: string
+          format: uuid
+        type:
+          $ref: '#/components/schemas/DocumentType'
+        fileName:
+          type: string
+        contentType:
+          type: string
+          example: image/jpeg
+        sizeBytes:
+          type: integer
+        uploadedAt:
+          type: string
+          format: date-time
+        reviewStatus:
+          $ref: '#/components/schemas/DocumentReviewStatus'
+        reviewNote:
+          type:
+            - string
+            - 'null'
+          description: Catatan verifikator (saat INVALID/NEED_REVISION).
+    ConsentRecord:
+      type: object
+      description: Dua persetujuan terpisah (UU PDP) dicatat beserta waktu & versi (ONB-04, BC-11).
+      properties:
+        agreeTerms:
+          type: boolean
+        agreeDataPrivacy:
+          type: boolean
+        termsVersion:
+          type:
+            - string
+            - 'null'
+        privacyVersion:
+          type:
+            - string
+            - 'null'
+        agreedAt:
+          type:
+            - string
+            - 'null'
+          format: date-time
+    ApplicationStatusEvent:
+      type: object
+      required:
+        - status
+        - at
+      properties:
+        status:
+          $ref: '#/components/schemas/ApplicationStatus'
+        at:
+          type: string
+          format: date-time
+        note:
+          type:
+            - string
+            - 'null'
+          description: Catatan verifikator / ETA fase (ONB-05).
+        actor:
+          type:
+            - string
+            - 'null'
+          description: Pelaku (verifier/sistem).
+    Application:
+      type: object
+      required:
+        - id
+        - status
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/ApplicationStatus'
+        applicationNumber:
+          type:
+            - string
+            - 'null'
+          description: REG-YYYYMMDD-NNNN (dibuat saat SUBMITTED; ONB-04).
+        owner:
+          $ref: '#/components/schemas/ApplicationOwnerData'
+        business:
+          $ref: '#/components/schemas/ApplicationBusinessData'
+        bankAccount:
+          $ref: '#/components/schemas/ApplicationBankAccount'
+        documents:
+          type: array
+          items:
+            $ref: '#/components/schemas/ApplicationDocument'
+        consents:
+          $ref: '#/components/schemas/ConsentRecord'
+        statusHistory:
+          type: array
+          items:
+            $ref: '#/components/schemas/ApplicationStatusEvent'
+        revisionFields:
+          type: array
+          items:
+            type: string
+          description: Field/berkas yang harus direvisi saat NEED_REVISION (ONB-06).
+        revisionDeadline:
+          type:
+            - string
+            - 'null'
+          format: date-time
+          description: Batas 14 hari; lewat = auto-REJECTED (ONB-06).
+        draftExpiresAt:
+          type:
+            - string
+            - 'null'
+          format: date-time
+          description: Draft tak dilanjut 30 hari = dihapus (ONB-01).
+        submittedAt:
+          type:
+            - string
+            - 'null'
+          format: date-time
+        decidedAt:
+          type:
+            - string
+            - 'null'
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    UpsertApplicationRequest:
+      type: object
+      description: Simpan draft per langkah (ONB-01). Kirim hanya bagian yang diubah.
+      additionalProperties: false
+      properties:
+        owner:
+          $ref: '#/components/schemas/ApplicationOwnerData'
+        business:
+          $ref: '#/components/schemas/ApplicationBusinessData'
+        bankAccount:
+          $ref: '#/components/schemas/ApplicationBankAccount'
+    ApplicationSummaryItem:
+      type: object
+      properties:
+        section:
+          type: string
+          example: business
+        field:
+          type: string
+          example: displayNameQris
+        message:
+          type: string
+          example: Belum diisi.
+    ApplicationSummary:
+      type: object
+      required:
+        - complete
+        - missing
+      properties:
+        complete:
+          type: boolean
+        missing:
+          type: array
+          items:
+            $ref: '#/components/schemas/ApplicationSummaryItem'
+    SubmitApplicationRequest:
+      type: object
+      required:
+        - agreeTerms
+        - agreeDataPrivacy
+      additionalProperties: false
+      properties:
+        agreeTerms:
+          type: boolean
+          description: Wajib true (BC-11).
+        agreeDataPrivacy:
+          type: boolean
+          description: Wajib true (BC-11).
+        termsVersion:
+          type: string
+        privacyVersion:
+          type: string
+    SignedUrlResult:
+      type: object
+      required:
+        - url
+        - expiresAt
+      properties:
+        url:
+          type: string
+          format: uri
+          description: Signed URL privat, berlaku 5 menit (BC-32, ONB-11).
+        expiresAt:
+          type: string
+          format: date-time
+    MerchantStatus:
+      type: string
+      description: Status operasional merchant setelah APPROVED (BC-04). SUSPENDED hanya dari backoffice.
+      enum:
+        - ACTIVE
+        - SUSPENDED
+    Merchant:
+      type: object
+      required:
+        - id
+        - status
+        - businessName
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/MerchantStatus'
+        businessName:
+          type: string
+        displayNameQris:
+          type: string
+        merchantCode:
+          type: string
+          description: Kode merchant 4 char alfanumerik (BC-10).
+          example: A1B2
+        mid:
+          type: string
+          description: Merchant ID simulasi (ASUMSI format numerik; BC-10).
+        nmid:
+          type: string
+          description: National Merchant ID simulasi (BC-10).
+        mcc:
+          type: string
+          description: Merchant Category Code (ISO 18245) dari jenis_usaha.
+        bankAccountMasked:
+          type: string
+          example: 1234****7890
+        accountHolderName:
+          type: string
+        city:
+          type: string
+        posActive:
+          type: boolean
+          description: Status modul POS (BC-19).
+        createdAt:
+          type: string
+          format: date-time
+        activatedAt:
+          type:
+            - string
+            - 'null'
+          format: date-time
+    PaginationMeta:
+      type: object
+      description: Metadata paginasi offset (query `page` & `size`; `perPage` = `size` efektif, maks 100).
+      required:
+        - page
+        - perPage
+        - total
+        - totalPages
+      additionalProperties: false
+      properties:
+        page:
+          type: integer
+          minimum: 1
+          example: 1
+        perPage:
+          type: integer
+          minimum: 1
+          maximum: 100
+          example: 20
+        total:
+          type: integer
+          minimum: 0
+          example: 57
+        totalPages:
+          type: integer
+          minimum: 0
+          example: 3
+    PaginatedEnvelope:
+      type: object
+      description: 'Envelope daftar berpaginasi. `data` = array item (kosong → `[]` dengan status 200, bukan 404/null). Endpoint menspesialisasi `data` dengan `allOf: [PaginatedEnvelope, { properties: { data: { type: array, items: <Schema> } } }]`.'
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          type: array
+          items: {}
+        meta:
+          $ref: '#/components/schemas/PaginationMeta'
+    ApplicationListItem:
+      type: object
+      required:
+        - id
+        - status
+      properties:
+        id:
+          type: string
+          format: uuid
+        applicationNumber:
+          type:
+            - string
+            - 'null'
+        status:
+          $ref: '#/components/schemas/ApplicationStatus'
+        ownerName:
+          type: string
+        businessName:
+          type: string
+        submittedAt:
+          type:
+            - string
+            - 'null'
+          format: date-time
+        lockedBy:
+          type:
+            - string
+            - 'null'
+          description: Verifier yang mengunci (IN_REVIEW).
+        revisionDeadline:
+          type:
+            - string
+            - 'null'
+          format: date-time
+    DocumentReviewRequest:
+      type: object
+      required:
+        - reviewStatus
+      additionalProperties: false
+      properties:
+        reviewStatus:
+          type: string
+          enum:
+            - VALID
+            - INVALID
+        note:
+          type: string
+          description: Wajib bila INVALID.
+    VerifierDecisionRequest:
+      type: object
+      required:
+        - decision
+      additionalProperties: false
+      properties:
+        decision:
+          type: string
+          enum:
+            - APPROVE
+            - REJECT
+            - REQUEST_REVISION
+        note:
+          type: string
+          description: Catatan untuk pemohon (ONB-05).
+        rejectionReason:
+          type: string
+          description: Wajib bila REJECT (ONB-10).
+        revisionFields:
+          type: array
+          items:
+            type: string
+          description: Wajib bila REQUEST_REVISION (ONB-06).
+        revisionDeadlineDays:
+          type: integer
+          default: 14
+          description: Batas revisi (ONB-06).
+    MerchantListItem:
+      type: object
+      required:
+        - id
+        - status
+      properties:
+        id:
+          type: string
+          format: uuid
+        merchantCode:
+          type: string
+        businessName:
+          type: string
+        status:
+          $ref: '#/components/schemas/MerchantStatus'
+        posActive:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+    MerchantStatusRequest:
+      type: object
+      required:
+        - status
+      additionalProperties: false
+      properties:
+        status:
+          $ref: '#/components/schemas/MerchantStatus'
+        reason:
+          type: string
+          description: Alasan (dicatat di audit; BC-33).
+    QrisStatic:
+      type: object
+      required:
+        - qrString
+        - nmid
+      properties:
+        qrString:
+          type: string
+          description: EMVCo/QRIS TLV (tag 26–51 merchant, 52 MCC, 53=360, 58–60, 63 CRC16) (QR-01).
+        merchantName:
+          type: string
+        nmid:
+          type: string
+        mid:
+          type: string
+        city:
+          type: string
+    CreateDynamicQrisRequest:
+      type: object
+      required:
+        - amount
+      additionalProperties: false
+      properties:
+        amount:
+          type: integer
+          minimum: 1
+          maximum: 10000000
+          description: Nominal rupiah bulat (BC-15/37).
+        note:
+          type: string
+    PaymentStatus:
+      type: string
+      description: 'REKONSILIASI: boilerplate `{PENDING,SUCCESS,FAILED,EXPIRED}` → PRD (BC-40). `FAILED` dibuang (callback gagal QR-15 = log-only, bukan status). Hanya SUCCESS dihitung di dashboard/analitik/mutasi default.'
+      enum:
+        - PENDING
+        - SUCCESS
+        - EXPIRED
+        - CANCELLED
+        - NEEDS_REVIEW
+    DynamicQris:
+      type: object
+      required:
+        - paymentId
+        - qrString
+        - amount
+        - validityPeriod
+        - status
+      properties:
+        paymentId:
+          type: string
+          format: uuid
+        qrString:
+          type: string
+          description: TLV dengan tag 54 nominal, tag 62 partnerReferenceNo (QR-03).
+        amount:
+          type: integer
+        validityPeriod:
+          type: string
+          format: date-time
+          description: Kedaluwarsa absolut ISO 8601, 15 menit (QR-03).
+        status:
+          $ref: '#/components/schemas/PaymentStatus'
+        partnerReferenceNo:
+          type: string
+    PaymentSource:
+      type: string
+      description: 'REKONSILIASI (baru): sumber pembayaran (BC-12/13). STATIC_QRIS & TERIMA_PEMBAYARAN tidak pernah jadi order; POS menautkan pembayaran ke order.'
+      enum:
+        - STATIC_QRIS
+        - TERIMA_PEMBAYARAN
+        - POS
+    PaymentMethod:
+      type: string
+      description: Metode bayar. CASH hanya pada order POS; QRIS pada semua sumber.
+      enum:
+        - CASH
+        - QRIS
+    PaymentListItem:
+      type: object
+      required:
+        - id
+        - source
+        - amount
+        - status
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        source:
+          $ref: '#/components/schemas/PaymentSource'
+        method:
+          $ref: '#/components/schemas/PaymentMethod'
+        amount:
+          type: integer
+        status:
+          $ref: '#/components/schemas/PaymentStatus'
+        createdAt:
+          type: string
+          format: date-time
+    MdrEstimate:
+      type: object
+      properties:
+        tariffPercent:
+          type: number
+          description: Tarif MDR berlaku pada tanggal transaksi (QR-08).
+        mdrAmount:
+          type: integer
+        netAmount:
+          type: integer
+          description: Nominal dikurangi MDR.
+    Payment:
+      type: object
+      required:
+        - id
+        - source
+        - method
+        - amount
+        - status
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        source:
+          $ref: '#/components/schemas/PaymentSource'
+        method:
+          $ref: '#/components/schemas/PaymentMethod'
+        amount:
+          type: integer
+          description: Rupiah bulat (BC-15).
+        status:
+          $ref: '#/components/schemas/PaymentStatus'
+        orderId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+          description: Terisi bila source=POS.
+        referenceNo:
+          type:
+            - string
+            - 'null'
+          description: Dari penyedia (BC-36).
+        partnerReferenceNo:
+          type:
+            - string
+            - 'null'
+          description: QRIS dinamis, tag 62 (BC-36).
+        validityPeriod:
+          type:
+            - string
+            - 'null'
+          format: date-time
+        mdr:
+          $ref: '#/components/schemas/MdrEstimate'
+        createdAt:
+          type: string
+          format: date-time
+        completedAt:
+          type:
+            - string
+            - 'null'
+          format: date-time
+    InquiryResult:
+      type: object
+      required:
+        - paymentId
+        - status
+        - updated
+      properties:
+        paymentId:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/PaymentStatus'
+        updated:
+          type: boolean
+          description: true bila status berubah akibat inquiry (POS-14).
+    SnapTokenResponse:
+      type: object
+      required:
+        - responseCode
+        - responseMessage
+      properties:
+        responseCode:
+          type: string
+          example: '2007300'
+        responseMessage:
+          type: string
+          example: Successful
+        accessToken:
+          type: string
+        tokenType:
+          type: string
+          example: Bearer
+        expiresIn:
+          type: string
+          example: '900'
+    SnapNotificationResponse:
+      type: object
+      required:
+        - responseCode
+        - responseMessage
+      properties:
+        responseCode:
+          type: string
+          description: 2005200 ok/late, 4005201/02 bad, 5005200 internal (QR-05).
+          example: '2005200'
+        responseMessage:
+          type: string
+    SnapAmount:
+      type: object
+      properties:
+        value:
+          type: string
+          description: Desimal 2 angka; disimpan rupiah bulat (BC-15).
+          example: '10000.00'
+        currency:
+          type: string
+          const: IDR
+    SnapPaymentNotification:
+      type: object
+      required:
+        - originalReferenceNo
+        - latestTransactionStatus
+        - amount
+      properties:
+        originalReferenceNo:
+          type: string
+        originalPartnerReferenceNo:
+          type: string
+          description: Kosong untuk QRIS statis (QR-05).
+        latestTransactionStatus:
+          type: string
+          description: 00=SUCCESS, 06=no change, lain=log (BC-40).
+        transactionStatusDesc:
+          type: string
+        amount:
+          $ref: '#/components/schemas/SnapAmount'
+        additionalInfo:
+          type: object
+          properties:
+            issuerName:
+              type: string
+            issuerRrn:
+              type: string
+            nmid:
+              type: string
+              description: Wajib untuk QRIS statis (routing merchant).
+    Category:
+      type: object
+      required:
+        - id
+        - name
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        productCount:
+          type: integer
+        createdAt:
+          type: string
+          format: date-time
+    CategoryRequest:
+      type: object
+      required:
+        - name
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 50
+          description: Unik per merchant (PRD-01).
+    ProductImage:
+      type: object
+      required:
+        - id
+        - url
+      properties:
+        id:
+          type: string
+          format: uuid
+        url:
+          type: string
+          format: uri
+        position:
+          type: integer
+          minimum: 1
+          maximum: 3
+    Product:
+      type: object
+      required:
+        - id
+        - categoryId
+        - name
+        - sellPrice
+        - active
+        - unlimitedStock
+      properties:
+        id:
+          type: string
+          format: uuid
+        categoryId:
+          type: string
+          format: uuid
+        name:
+          type: string
+          description: Unik per merchant (PRD-01).
+        sku:
+          type:
+            - string
+            - 'null'
+          description: Opsional, unik per merchant bila diisi (PRD-02).
+        sellPrice:
+          type: integer
+          minimum: 1
+          description: Harga jual, min Rp1 (PRD-02).
+        costPrice:
+          type:
+            - integer
+            - 'null'
+          description: Harga modal, opsional (POS-11).
+        unit:
+          type: string
+          example: pcs
+        description:
+          type:
+            - string
+            - 'null'
+        images:
+          type: array
+          maxItems: 3
+          items:
+            $ref: '#/components/schemas/ProductImage'
+        active:
+          type: boolean
+          description: Nonaktif = tak muncul di grid POS, tetap di riwayat (PRD-03).
+        stockCurrent:
+          type: integer
+        unlimitedStock:
+          type: boolean
+          description: true untuk jasa/stok tak terbatas (PRD-04).
+        minStockThreshold:
+          type:
+            - integer
+            - 'null'
+          description: Ambang stok menipis (PRD-06).
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    ProductRequest:
+      type: object
+      required:
+        - categoryId
+        - name
+        - sellPrice
+        - unit
+      additionalProperties: false
+      properties:
+        categoryId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        sku:
+          type: string
+        sellPrice:
+          type: integer
+          minimum: 1
+        costPrice:
+          type: integer
+          minimum: 0
+        unit:
+          type: string
+        description:
+          type: string
+        unlimitedStock:
+          type: boolean
+          default: false
+        initialStock:
+          type: integer
+          minimum: 0
+          description: Stok awal saat create (PRD-04).
+        minStockThreshold:
+          type: integer
+          minimum: 0
+    CsvImportError:
+      type: object
+      properties:
+        row:
+          type: integer
+        message:
+          type: string
+    CsvImportResult:
+      type: object
+      required:
+        - imported
+        - failed
+      properties:
+        imported:
+          type: integer
+        failed:
+          type: integer
+        errors:
+          type: array
+          items:
+            $ref: '#/components/schemas/CsvImportError'
+          description: Baris gagal dilaporkan tanpa membatalkan yang valid (PRD-09).
+    ProductStatusRequest:
+      type: object
+      required:
+        - active
+      additionalProperties: false
+      properties:
+        active:
+          type: boolean
+    StockAdjustRequest:
+      type: object
+      required:
+        - type
+        - quantity
+      additionalProperties: false
+      properties:
+        type:
+          type: string
+          enum:
+            - IN
+            - ADJUSTMENT
+          description: IN=tambah stok; ADJUSTMENT=koreksi manual (PRD-04).
+        quantity:
+          type: integer
+          description: Bilangan bulat; hasil stok tak boleh negatif (PRD-04, BC-23).
+        note:
+          type: string
+    StockMovementType:
+      type: string
+      description: 'REKONSILIASI: boilerplate `{IN,SALE,RESERVE,RELEASE,ADJUSTMENT}` → PRD (PRD-05). `RESERVE` dibuang (reservasi QRIS dihitung via order PENDING, bukan baris history); `REFUND` ditambah.'
+      enum:
+        - IN
+        - SALE
+        - ADJUSTMENT
+        - RELEASE
+        - REFUND
+    StockHistoryItem:
+      type: object
+      required:
+        - id
+        - type
+        - quantity
+        - stockBefore
+        - stockAfter
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        type:
+          $ref: '#/components/schemas/StockMovementType'
+        quantity:
+          type: integer
+        stockBefore:
+          type: integer
+        stockAfter:
+          type: integer
+        actor:
+          type: string
+          description: user_id atau "sistem".
+        note:
+          type:
+            - string
+            - 'null'
+        orderId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        createdAt:
+          type: string
+          format: date-time
+    LowStockItem:
+      type: object
+      required:
+        - productId
+        - name
+        - stockCurrent
+      properties:
+        productId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        stockCurrent:
+          type: integer
+        minStockThreshold:
+          type: integer
+    Cashier:
+      type: object
+      required:
+        - id
+        - name
+        - username
+        - active
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        username:
+          type: string
+          description: kodemerchant.nama, unik global, immutable (AUTH-05, CSH-02).
+        active:
+          type: boolean
+        lastLoginAt:
+          type:
+            - string
+            - 'null'
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+    CashierCreateRequest:
+      type: object
+      required:
+        - name
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 50
+    CashierCreateResult:
+      type: object
+      required:
+        - cashier
+        - initialPassword
+      properties:
+        cashier:
+          $ref: '#/components/schemas/Cashier'
+        initialPassword:
+          type: string
+          description: Password awal, wajib diganti saat kasir pertama login (AUTH-05). Ditampilkan sekali.
+    CashierUpdateRequest:
+      type: object
+      required:
+        - name
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 50
+          description: Rename; username tidak berubah (CSH-02).
+    CashierStatusRequest:
+      type: object
+      required:
+        - active
+      additionalProperties: false
+      properties:
+        active:
+          type: boolean
+          description: Nonaktif = tak bisa login, sesi dicabut; username tetap tak bisa dipakai ulang (CSH-03).
+    CashierLoginHistoryItem:
+      type: object
+      properties:
+        at:
+          type: string
+          format: date-time
+        device:
+          type: string
+        ip:
+          type: string
+    CartItemInput:
+      type: object
+      required:
+        - productId
+        - quantity
+      additionalProperties: false
+      properties:
+        productId:
+          type: string
+          format: uuid
+        quantity:
+          type: integer
+          minimum: 1
+        note:
+          type: string
+    CartValidateRequest:
+      type: object
+      required:
+        - items
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/CartItemInput'
+    CartLineCheck:
+      type: object
+      properties:
+        productId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        sellPrice:
+          type: integer
+        requested:
+          type: integer
+        available:
+          type: integer
+          description: Stok dikurangi reservasi order QRIS PENDING (POS-03/04).
+        ok:
+          type: boolean
+        reason:
+          type:
+            - string
+            - 'null'
+          description: Mis. INSUFFICIENT_STOCK / PRODUCT_INACTIVE / PRICE_CHANGED.
+    CartValidateResult:
+      type: object
+      required:
+        - valid
+        - lines
+      properties:
+        valid:
+          type: boolean
+        lines:
+          type: array
+          items:
+            $ref: '#/components/schemas/CartLineCheck'
+    DiscountInput:
+      type: object
+      required:
+        - type
+        - value
+      additionalProperties: false
+      description: Diskon per transaksi (POS-09). Tak boleh membuat total negatif.
+      properties:
+        type:
+          type: string
+          enum:
+            - NOMINAL
+            - PERCENT
+        value:
+          type: integer
+          minimum: 0
+    CheckoutCashRequest:
+      type: object
+      required:
+        - items
+        - cashReceived
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/CartItemInput'
+        cashReceived:
+          type: integer
+          minimum: 0
+          description: ≥ total (CASH_INSUFFICIENT bila kurang) (POS-03).
+        discount:
+          $ref: '#/components/schemas/DiscountInput'
+        orderNote:
+          type: string
+    OrderStatus:
+      type: string
+      description: Status order POS (BC-22). Tunai→PAID; QRIS PENDING→{PAID,EXPIRED,CANCELLED}; PAID→REFUNDED.
+      enum:
+        - PENDING
+        - PAID
+        - EXPIRED
+        - CANCELLED
+        - REFUNDED
+    OrderItem:
+      type: object
+      required:
+        - productId
+        - name
+        - sellPrice
+        - quantity
+        - total
+      properties:
+        productId:
+          type: string
+          format: uuid
+        name:
+          type: string
+          description: Snapshot nama saat transaksi (BC-24).
+        sellPrice:
+          type: integer
+          description: Snapshot harga jual (BC-24).
+        costPrice:
+          type:
+            - integer
+            - 'null'
+          description: Snapshot harga modal (BC-24).
+        quantity:
+          type: integer
+        unit:
+          type: string
+        total:
+          type: integer
+    OrderPayment:
+      type: object
+      properties:
+        paymentId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        status:
+          $ref: '#/components/schemas/PaymentStatus'
+        qrString:
+          type:
+            - string
+            - 'null'
+          description: QRIS dinamis bila metode QRIS.
+        validityPeriod:
+          type:
+            - string
+            - 'null'
+          format: date-time
+    Order:
+      type: object
+      required:
+        - id
+        - orderNumber
+        - status
+        - method
+        - grossTotal
+        - netTotal
+        - items
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        orderNumber:
+          type: string
+          description: TRX-YYYYMMDD-NNNN, reset harian per merchant (POS-06).
+        cashierId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        cashierName:
+          type: string
+        status:
+          $ref: '#/components/schemas/OrderStatus'
+        method:
+          $ref: '#/components/schemas/PaymentMethod'
+        grossTotal:
+          type: integer
+          description: Sebelum diskon.
+        discount:
+          type: integer
+        netTotal:
+          type: integer
+        cashReceived:
+          type:
+            - integer
+            - 'null'
+        change:
+          type:
+            - integer
+            - 'null'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrderItem'
+        note:
+          type:
+            - string
+            - 'null'
+        payment:
+          $ref: '#/components/schemas/OrderPayment'
+        createdAt:
+          type: string
+          format: date-time
+        completedAt:
+          type:
+            - string
+            - 'null'
+          format: date-time
+        refundedAt:
+          type:
+            - string
+            - 'null'
+          format: date-time
+        refundReason:
+          type:
+            - string
+            - 'null'
+    CheckoutQrisRequest:
+      type: object
+      required:
+        - items
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/CartItemInput'
+        discount:
+          $ref: '#/components/schemas/DiscountInput'
+        orderNote:
+          type: string
+    OrderListItem:
+      type: object
+      required:
+        - id
+        - orderNumber
+        - status
+        - method
+        - netTotal
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        orderNumber:
+          type: string
+        status:
+          $ref: '#/components/schemas/OrderStatus'
+        method:
+          $ref: '#/components/schemas/PaymentMethod'
+        netTotal:
+          type: integer
+        cashierName:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+    RefundRequest:
+      type: object
+      required:
+        - reason
+      additionalProperties: false
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          description: Wajib; order penuh; ≤7 hari WIB (POS-10).
+    TopProduct:
+      type: object
+      properties:
+        productId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        quantity:
+          type: integer
+        total:
+          type: integer
+    SalesReport:
+      type: object
+      properties:
+        dateFrom:
+          type: string
+          format: date
+        dateTo:
+          type: string
+          format: date
+        grossSales:
+          type: integer
+          description: Sebelum diskon.
+        discount:
+          type: integer
+        netSales:
+          type: integer
+        refundTotal:
+          type: integer
+        transactionCount:
+          type: integer
+        cashTotal:
+          type: integer
+        qrisTotal:
+          type: integer
+        externalQrisTotal:
+          type: integer
+          description: QRIS luar kasir (statis, Terima Pembayaran); tidak dijumlah ke total (POS-08).
+        topProducts:
+          type: array
+          items:
+            $ref: '#/components/schemas/TopProduct'
+        grossProfit:
+          type:
+            - integer
+            - 'null'
+          description: Net − modal bila costPrice terisi (POS-11).
+    CashierSalesReportItem:
+      type: object
+      properties:
+        cashierId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        cashierName:
+          type: string
+        netSales:
+          type: integer
+        transactionCount:
+          type: integer
+        cashTotal:
+          type: integer
+    DailyPoint:
+      type: object
+      properties:
+        date:
+          type: string
+          format: date
+        total:
+          type: integer
+        count:
+          type: integer
+    RevenueSummary:
+      type: object
+      properties:
+        todayTotal:
+          type: integer
+        last7DaysTotal:
+          type: integer
+        last30DaysTotal:
+          type: integer
+        transactionCount:
+          type: integer
+        avgAmount:
+          type: integer
+        daily:
+          type: array
+          items:
+            $ref: '#/components/schemas/DailyPoint'
+          description: Grafik harian (ANL-01/05).
+    HourBucket:
+      type: object
+      properties:
+        hour:
+          type: integer
+          minimum: 0
+          maximum: 23
+        count:
+          type: integer
+    BusyHours:
+      type: object
+      properties:
+        hours:
+          type: array
+          items:
+            $ref: '#/components/schemas/HourBucket'
+          description: Distribusi 7 hari (ANL-02).
+    SourceAmount:
+      type: object
+      properties:
+        total:
+          type: integer
+        count:
+          type: integer
+    SourceBreakdown:
+      type: object
+      description: Rincian per sumber (ANL-04).
+      properties:
+        staticQris:
+          $ref: '#/components/schemas/SourceAmount'
+        receivePayment:
+          $ref: '#/components/schemas/SourceAmount'
+        pos:
+          $ref: '#/components/schemas/SourceAmount'
+    NotificationType:
+      type: string
+      description: Jenis notifikasi (NOTIF-01/03, PRD-06).
+      enum:
+        - APPLICATION_SUBMITTED
+        - APPLICATION_IN_REVIEW
+        - APPLICATION_NEED_REVISION
+        - APPLICATION_APPROVED
+        - APPLICATION_REJECTED
+        - PAYMENT_RECEIVED
+        - LOW_STOCK
+    NotificationItem:
+      type: object
+      required:
+        - id
+        - type
+        - title
+        - read
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        type:
+          $ref: '#/components/schemas/NotificationType'
+        title:
+          type: string
+        body:
+          type: string
+        read:
+          type: boolean
+        link:
+          type:
+            - string
+            - 'null'
+          description: Deep-link ke halaman terkait (NOTIF-02).
+        createdAt:
+          type: string
+          format: date-time
+    BusinessType:
+      type: object
+      required:
+        - code
+        - name
+        - mcc
+      properties:
+        code:
+          type: string
+        name:
+          type: string
+        mcc:
+          type: string
+          description: Merchant Category Code (ISO 18245).
+    BusinessTypeRequest:
+      type: object
+      required:
+        - code
+        - name
+        - mcc
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+        name:
+          type: string
+        mcc:
+          type: string
+    City:
+      type: object
+      required:
+        - code
+        - name
+        - qrisLabel
+      properties:
+        code:
+          type: string
+        name:
+          type: string
+        qrisLabel:
+          type: string
+          maxLength: 15
+          description: Label kota QRIS ≤15 char (tag 60).
+    CityRequest:
+      type: object
+      required:
+        - code
+        - name
+        - qrisLabel
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+        name:
+          type: string
+        qrisLabel:
+          type: string
+          maxLength: 15
+    MdrTariff:
+      type: object
+      required:
+        - scale
+        - effectiveFrom
+      properties:
+        scale:
+          type: string
+          enum:
+            - MIKRO
+            - KECIL
+            - MENENGAH
+          description: Skala usaha (QR-08).
+        thresholdAmount:
+          type: integer
+          description: Batas nominal antara dua tarif.
+        belowRate:
+          type: number
+          description: Tarif ≤ threshold (mis. 0).
+        aboveRate:
+          type: number
+          description: Tarif > threshold (mis. 0.3 atau 0.7).
+        effectiveFrom:
+          type: string
+          format: date
+          description: Tanggal mulai berlaku (BC-41).
+    MdrTariffRequest:
+      type: object
+      required:
+        - scale
+        - thresholdAmount
+        - belowRate
+        - aboveRate
+        - effectiveFrom
+      additionalProperties: false
+      properties:
+        scale:
+          type: string
+          enum:
+            - MIKRO
+            - KECIL
+            - MENENGAH
+        thresholdAmount:
+          type: integer
+        belowRate:
+          type: number
+        aboveRate:
+          type: number
+        effectiveFrom:
+          type: string
+          format: date
+    NominalLimit:
+      type: object
+      properties:
+        min:
+          type: integer
+          example: 1
+        max:
+          type: integer
+          example: 10000000
+  responses:
+    ServiceUnavailable:
+      description: 503 — Maintenance atau dependensi (DB/Redis) tidak sehat; dipakai oleh `/health`.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            error:
+              code: SERVICE_UNAVAILABLE
+              message: Layanan sedang tidak tersedia.
+              requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
+    MalformedRequest:
+      description: 400 — Body tidak bisa dibaca (mis. JSON rusak).
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            error:
+              code: MALFORMED_REQUEST
+              message: Body request tidak dapat dibaca.
+              requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
+    Conflict:
+      description: 409 — Bentrok dengan kondisi data saat ini (mis. email dipakai, transisi status tak sah, stok tidak cukup).
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            error:
+              code: INVALID_STATUS_TRANSITION
+              message: Transisi status tidak diizinkan.
+              requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
+    ValidationError:
+      description: 422 — Isi body/query gagal validasi. SEMUA field yang gagal dikembalikan sekaligus di `details`.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            error:
+              code: VALIDATION_ERROR
+              message: Data yang dikirim tidak valid.
+              details:
+                - field: email
+                  code: INVALID_FORMAT
+                  message: Format email tidak valid.
+                - field: items.0.quantity
+                  code: TOO_SMALL
+                  message: Jumlah minimal 1.
+              requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
+    TooManyRequests:
+      description: 429 — Rate limit, batas kirim ulang OTP, atau akun terkunci sementara (AUTH-02/06).
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            error:
+              code: RATE_LIMITED
+              message: Terlalu banyak permintaan. Coba lagi nanti.
+              requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
+    InternalError:
+      description: 500 — Galat tak terduga. Pesan selalu generik; detail hanya di log server bersama requestId.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            error:
+              code: INTERNAL_ERROR
+              message: Terjadi kesalahan pada server. Silakan coba lagi.
+              requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
+    Unauthorized:
+      description: 401 — Belum login, token salah/kedaluwarsa, atau kredensial salah (pesan login gagal selalu sama).
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+        WWW-Authenticate:
+          $ref: '#/components/headers/WWWAuthenticate'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            error:
+              code: UNAUTHENTICATED
+              message: Autentikasi diperlukan.
+              requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
+    Forbidden:
+      description: 403 — Sudah login tapi tidak berhak (peran, akun belum terverifikasi/nonaktif, merchant SUSPENDED).
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            error:
+              code: FORBIDDEN
+              message: Anda tidak berhak mengakses sumber daya ini.
+              requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
+    NotFound:
+      description: 404 — Data atau route tidak ditemukan (termasuk data milik merchant lain, BC-31).
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            error:
+              code: NOT_FOUND
+              message: Data tidak ditemukan.
+              requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
+    PayloadTooLarge:
+      description: 413 — Berkas melebihi batas ukuran (ONB-03 ≤5MB; foto produk ≤2MB).
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            error:
+              code: FILE_TOO_LARGE
+              message: Ukuran berkas maksimum 5MB.
+              requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
+    UnsupportedMediaType:
+      description: 415 — Content-Type request atau tipe berkas tidak didukung (hanya JPG/PNG/PDF).
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            error:
+              code: UNSUPPORTED_FILE_TYPE
+              message: Hanya berkas JPG, PNG, atau PDF.
+              requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
+    UpstreamError:
+      description: 502 — Layanan pihak ketiga (penyedia QRIS/SNAP) membalas galat.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            error:
+              code: UPSTREAM_ERROR
+              message: Layanan mitra sedang bermasalah. Silakan coba lagi.
+              requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
+    UpstreamTimeout:
+      description: 504 — Layanan pihak ketiga (penyedia QRIS/SNAP) timeout.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            error:
+              code: UPSTREAM_TIMEOUT
+              message: Layanan mitra tidak merespons. Silakan coba lagi.
+              requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
+  parameters:
+    DateFromParam:
+      name: dateFrom
+      in: query
+      required: false
+      description: Batas awal (inklusif), ISO 8601 tanggal/waktu. Batas hari dihitung WIB (BC-38).
+      schema:
+        type: string
+        format: date
+        example: '2026-12-01'
+    DateToParam:
+      name: dateTo
+      in: query
+      required: false
+      description: Batas akhir (inklusif), ISO 8601 tanggal/waktu. Rentang maksimum 6 bulan (BC-39).
+      schema:
+        type: string
+        format: date
+        example: '2026-12-07'
+    PageParam:
+      name: page
+      in: query
+      required: false
+      description: Nomor halaman (mulai 1).
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    SizeParam:
+      name: size
+      in: query
+      required: false
+      description: Jumlah item per halaman.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20

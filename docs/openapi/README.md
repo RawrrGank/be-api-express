@@ -24,11 +24,24 @@ docs/
 | Bentuk respons 401/404/409/… | `components/responses.yaml` |
 
 > Untuk **membaca** kontrak secara nyaman (bukan YAML mentah): `npx @redocly/cli@2 preview-docs docs/openapi.yaml`
-> (HTML interaktif), atau `npx @redocly/cli@2 bundle docs/openapi.yaml -o openapi.bundled.yaml` untuk satu file gabungan.
+> (HTML interaktif).
+
+## Publikasi ke Apidog
+Apidog tidak bisa membaca `$ref` ke file eksternal (`./openapi/components/...`) dan akan gagal dengan
+`TypeError: n.readFile is not a function`. Jangan impor `openapi.yaml` langsung; impor file gabungannya:
+
+```bash
+npm run bundle:api   # → docs/openapi.bundled.yaml (satu file, semua $ref internal)
+```
+
+`openapi.bundled.yaml` adalah hasil generate: jangan diedit manual. Ubah `openapi.yaml`/`components/`, lalu bundle ulang.
+Linter Apidog (Spectral `spectral:oas`) juga mewajibkan: `description` di setiap operasi dan parameter,
+`contact.url`, `license.url`, dan daftar `tags` urut alfabetis.
 
 ## Aturan menulis endpoint (selaras `src/modules/README.md`)
-- Tulis operasi di `openapi.yaml` pada `paths:`, **di bawah komentar grup tag** yang sesuai (urut sama dengan `tags`).
-- Setiap operasi WAJIB: `operationId` unik, `summary`, `tags`, minimal satu respons sukses, dan respons galat relevan.
+- Tulis operasi di `openapi.yaml` pada `paths:`, **di bawah komentar grup tag** yang sesuai. Setiap parameter inline WAJIB punya `description`.
+- Tag baru disisipkan ke daftar `tags` sesuai urutan alfabetis.
+- Setiap operasi WAJIB: `operationId` unik, `summary`, `description`, `tags`, minimal satu respons sukses, dan respons galat relevan.
 - Rujuk kamus bersama via `$ref: './openapi/components/schemas.yaml#/Nama'` (dari root) — JANGAN duplikasi enum/kode galat.
 - Enum di `schemas.yaml` = acuan; `src/constants/enums.js` & `error-codes.js` mengikutinya.
 - Spesialisasi `data` envelope: `allOf: [ {$ref: '.../SuccessEnvelope'}, { properties: { data: <Schema> } } ]`;

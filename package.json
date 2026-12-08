@@ -13,6 +13,7 @@
     "migrate:down": "node --env-file-if-exists=.env scripts/migrate.js down",
     "migrate:status": "node --env-file-if-exists=.env scripts/migrate.js status",
     "lint:api": "npx @redocly/cli@2 lint docs/openapi.yaml",
+    "bundle:api": "npx @redocly/cli@2 bundle docs/openapi.yaml -o docs/openapi.bundled.yaml",
     "mock:api": "npx @stoplight/prism-cli@5 mock docs/openapi.yaml --host 0.0.0.0 --port 4010"
   },
   "keywords": [],

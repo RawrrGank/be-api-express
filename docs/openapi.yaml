@@ -48,10 +48,11 @@ info:
     - Uang: bilangan bulat rupiah; pembulatan setengah-ke-atas (BC-15).
   contact:
     name: Tim Backend wondr Merchant
+    url: https://github.com/RawrrGank/be-api-express
     email: kelompok5.odp@gmail.com
   license:
     name: Proprietary
-    identifier: LicenseRef-Proprietary
+    url: https://github.com/RawrrGank/be-api-express
 
 servers:
   - url: '{scheme}://{host}'
@@ -69,40 +70,41 @@ security:
   - bearerAuth: []
 
 tags:
-  - name: Health
-    description: Liveness/readiness check (publik, tanpa envelope).
-  - name: Auth
-    description: Registrasi, OTP, login OWNER/CASHIER, refresh, logout, reset & ganti password, profil.
-  - name: Onboarding
-    description: Pengajuan KYC/KYB multi-langkah, unggah berkas, submit, status, revisi (OWNER).
-  - name: Merchant
-    description: Profil bisnis, MID/NMID/kode merchant, rekening termasking, status merchant.
-  - name: Backoffice
-    description: Verifikator & super admin — review pengajuan/berkas, keputusan, suspend, master data.
-  - name: QRIS
-    description: QRIS statis (tampil/unduh/PDF) & dinamis (Terima Pembayaran).
-  - name: Payments
-    description: Mutasi pembayaran, detail, inquiry manual.
-  - name: Webhook
-    description: Callback SNAP BI (inbound dari penyedia/simulator) — skema keamanan khusus.
-  - name: POS - Feature
-    description: Aktivasi/deaktivasi modul POS (OWNER).
-  - name: POS - Catalog
-    description: Kategori, produk, foto produk, impor CSV.
-  - name: POS - Stock
-    description: Penyesuaian stok, riwayat stok, peringatan stok menipis.
-  - name: POS - Cashier
-    description: Pengelolaan akun kasir & riwayat login (OWNER).
-  - name: POS - Orders
-    description: Keranjang, checkout tunai/QRIS, batal/buka kembali, struk, refund, riwayat, laporan.
   - name: Analytics
     description: Dashboard pendapatan, jam sibuk, rincian per-sumber, grafik, rekap bulanan (OWNER).
+  - name: Auth
+    description: Registrasi, OTP, login OWNER/CASHIER, refresh, logout, reset & ganti password, profil.
+  - name: Backoffice
+    description: Verifikator & super admin — review pengajuan/berkas, keputusan, suspend, master data.
+  - name: Health
+    description: Liveness/readiness check (publik, tanpa envelope).
+  - name: Merchant
+    description: Profil bisnis, MID/NMID/kode merchant, rekening termasking, status merchant.
   - name: Notifications
     description: Pusat notifikasi (daftar, tandai dibaca).
+  - name: Onboarding
+    description: Pengajuan KYC/KYB multi-langkah, unggah berkas, submit, status, revisi (OWNER).
+  - name: Payments
+    description: Mutasi pembayaran, detail, inquiry manual.
+  - name: POS - Cashier
+    description: Pengelolaan akun kasir & riwayat login (OWNER).
+  - name: POS - Catalog
+    description: Kategori, produk, foto produk, impor CSV.
+  - name: POS - Feature
+    description: Aktivasi/deaktivasi modul POS (OWNER).
+  - name: POS - Orders
+    description: Keranjang, checkout tunai/QRIS, batal/buka kembali, struk, refund, riwayat, laporan.
+  - name: POS - Stock
+    description: Penyesuaian stok, riwayat stok, peringatan stok menipis.
+  - name: QRIS
+    description: QRIS statis (tampil/unduh/PDF) & dinamis (Terima Pembayaran).
   - name: Reference
     description: Master data (baca untuk merchant; kelola untuk super admin).
+  - name: Webhook
+    description: Callback SNAP BI (inbound dari penyedia/simulator) — skema keamanan khusus.
 
-# Semua endpoint ditulis inline di sini, dikelompokkan per tag (urut sesuai `tags`).
+# Semua endpoint ditulis inline di sini, dikelompokkan per domain (urutan alur bisnis;
+# daftar `tags` di atas diurutkan alfabetis sesuai aturan lint Apidog).
 # Kamus bersama (schema/parameter/response) ada di docs/openapi/components/ dan dirujuk via $ref.
 paths:
   # ---------------- Health ----------------
@@ -592,6 +594,7 @@ paths:
       parameters:
         - name: documentId
           in: path
+          description: "ID berkas pengajuan (UUID)."
           required: true
           schema: { type: string, format: uuid }
       responses:
@@ -613,6 +616,7 @@ paths:
       parameters:
         - name: documentId
           in: path
+          description: "ID berkas pengajuan (UUID)."
           required: true
           schema: { type: string, format: uuid }
       responses:
@@ -666,6 +670,7 @@ paths:
       parameters:
         - name: status
           in: query
+          description: "Filter status pengajuan."
           required: false
           schema: { $ref: './openapi/components/schemas.yaml#/ApplicationStatus' }
         - $ref: './openapi/components/parameters.yaml#/DateFromParam'
@@ -701,6 +706,7 @@ paths:
       parameters:
         - name: applicationId
           in: path
+          description: "ID pengajuan (UUID)."
           required: true
           schema: { type: string, format: uuid }
       responses:
@@ -730,6 +736,7 @@ paths:
       parameters:
         - name: applicationId
           in: path
+          description: "ID pengajuan (UUID)."
           required: true
           schema: { type: string, format: uuid }
       responses:
@@ -760,10 +767,12 @@ paths:
       parameters:
         - name: applicationId
           in: path
+          description: "ID pengajuan (UUID)."
           required: true
           schema: { type: string, format: uuid }
         - name: documentId
           in: path
+          description: "ID berkas pengajuan (UUID)."
           required: true
           schema: { type: string, format: uuid }
       responses:
@@ -793,10 +802,12 @@ paths:
       parameters:
         - name: applicationId
           in: path
+          description: "ID pengajuan (UUID)."
           required: true
           schema: { type: string, format: uuid }
         - name: documentId
           in: path
+          description: "ID berkas pengajuan (UUID)."
           required: true
           schema: { type: string, format: uuid }
       requestBody:
@@ -836,6 +847,7 @@ paths:
       parameters:
         - name: applicationId
           in: path
+          description: "ID pengajuan (UUID)."
           required: true
           schema: { type: string, format: uuid }
       requestBody:
@@ -873,6 +885,7 @@ paths:
       parameters:
         - name: status
           in: query
+          description: "Filter status merchant (ACTIVE/SUSPENDED)."
           required: false
           schema: { $ref: './openapi/components/schemas.yaml#/MerchantStatus' }
         - $ref: './openapi/components/parameters.yaml#/PageParam'
@@ -906,6 +919,7 @@ paths:
       parameters:
         - name: merchantId
           in: path
+          description: "ID merchant (UUID)."
           required: true
           schema: { type: string, format: uuid }
       requestBody:
@@ -1017,10 +1031,12 @@ paths:
       parameters:
         - name: source
           in: query
+          description: "Filter sumber pembayaran (QRIS statis, Terima Pembayaran, POS)."
           required: false
           schema: { $ref: './openapi/components/schemas.yaml#/PaymentSource' }
         - name: status
           in: query
+          description: "Filter status pembayaran. Tanpa filter hanya SUCCESS yang ditampilkan (QR-10)."
           required: false
           schema: { $ref: './openapi/components/schemas.yaml#/PaymentStatus' }
         - $ref: './openapi/components/parameters.yaml#/DateFromParam'
@@ -1056,6 +1072,7 @@ paths:
       parameters:
         - name: paymentId
           in: path
+          description: "ID pembayaran (UUID)."
           required: true
           schema: { type: string, format: uuid }
       responses:
@@ -1084,6 +1101,7 @@ paths:
       parameters:
         - name: paymentId
           in: path
+          description: "ID pembayaran (UUID)."
           required: true
           schema: { type: string, format: uuid }
       responses:
@@ -1114,6 +1132,7 @@ paths:
       parameters:
         - name: paymentId
           in: path
+          description: "ID pembayaran (UUID)."
           required: true
           schema: { type: string, format: uuid }
       responses:
@@ -1218,6 +1237,7 @@ paths:
     get:
       operationId: getPosStatus
       summary: Status modul POS
+      description: "Status modul POS merchant (aktif/nonaktif). Dipakai klien untuk menampilkan menu POS atau kartu ajakan aktivasi (FEAT-01, HOME-02)."
       tags: [POS - Feature]
       responses:
         '200':
@@ -1296,6 +1316,7 @@ paths:
     get:
       operationId: listCategories
       summary: Daftar kategori
+      description: "Daftar semua kategori produk milik merchant (PRD-01)."
       tags: [POS - Catalog]
       responses:
         '200':
@@ -1348,10 +1369,12 @@ paths:
     patch:
       operationId: updateCategory
       summary: Ubah kategori
+      description: "Ubah nama kategori. Nama kategori harus unik per merchant (PRD-01)."
       tags: [POS - Catalog]
       parameters:
         - name: categoryId
           in: path
+          description: "ID kategori (UUID)."
           required: true
           schema: { type: string, format: uuid }
       requestBody:
@@ -1386,6 +1409,7 @@ paths:
       parameters:
         - name: categoryId
           in: path
+          description: "ID kategori (UUID)."
           required: true
           schema: { type: string, format: uuid }
       responses:
@@ -1407,14 +1431,17 @@ paths:
       parameters:
         - name: search
           in: query
+          description: "Kata kunci pencarian nama atau SKU produk."
           required: false
           schema: { type: string }
         - name: categoryId
           in: query
+          description: "Filter produk berdasarkan ID kategori."
           required: false
           schema: { type: string, format: uuid }
         - name: active
           in: query
+          description: "Filter status produk: true = aktif, false = nonaktif."
           required: false
           schema: { type: boolean }
         - $ref: './openapi/components/parameters.yaml#/PageParam'
@@ -1505,10 +1532,12 @@ paths:
     get:
       operationId: getProduct
       summary: Detail produk
+      description: "Detail produk termasuk stok, batas stok minimum, dan foto (PRD-02)."
       tags: [POS - Catalog]
       parameters:
         - name: productId
           in: path
+          description: "ID produk (UUID)."
           required: true
           schema: { type: string, format: uuid }
       responses:
@@ -1530,10 +1559,12 @@ paths:
     patch:
       operationId: updateProduct
       summary: Ubah produk
+      description: "Ubah data produk. Perubahan tidak memengaruhi order, struk, atau riwayat yang sudah ada (BC-24)."
       tags: [POS - Catalog]
       parameters:
         - name: productId
           in: path
+          description: "ID produk (UUID)."
           required: true
           schema: { type: string, format: uuid }
       requestBody:
@@ -1568,6 +1599,7 @@ paths:
       parameters:
         - name: productId
           in: path
+          description: "ID produk (UUID)."
           required: true
           schema: { type: string, format: uuid }
       responses:
@@ -1589,6 +1621,7 @@ paths:
       parameters:
         - name: productId
           in: path
+          description: "ID produk (UUID)."
           required: true
           schema: { type: string, format: uuid }
       requestBody:
@@ -1623,6 +1656,7 @@ paths:
       parameters:
         - name: productId
           in: path
+          description: "ID produk (UUID)."
           required: true
           schema: { type: string, format: uuid }
       requestBody:
@@ -1660,14 +1694,17 @@ paths:
     delete:
       operationId: deleteProductImage
       summary: Hapus foto produk
+      description: "Hapus satu foto produk (PRD-02)."
       tags: [POS - Catalog]
       parameters:
         - name: productId
           in: path
+          description: "ID produk (UUID)."
           required: true
           schema: { type: string, format: uuid }
         - name: imageId
           in: path
+          description: "ID foto produk (UUID)."
           required: true
           schema: { type: string, format: uuid }
       responses:
@@ -1689,6 +1726,7 @@ paths:
       parameters:
         - name: productId
           in: path
+          description: "ID produk (UUID)."
           required: true
           schema: { type: string, format: uuid }
       requestBody:
@@ -1724,6 +1762,7 @@ paths:
       parameters:
         - name: productId
           in: path
+          description: "ID produk (UUID)."
           required: true
           schema: { type: string, format: uuid }
         - $ref: './openapi/components/parameters.yaml#/PageParam'
@@ -1830,10 +1869,12 @@ paths:
     get:
       operationId: getCashier
       summary: Detail kasir
+      description: "Detail akun kasir: nama, username, status, dan waktu login terakhir (CSH-01)."
       tags: [POS - Cashier]
       parameters:
         - name: cashierId
           in: path
+          description: "ID akun kasir (UUID)."
           required: true
           schema: { type: string, format: uuid }
       responses:
@@ -1860,6 +1901,7 @@ paths:
       parameters:
         - name: cashierId
           in: path
+          description: "ID akun kasir (UUID)."
           required: true
           schema: { type: string, format: uuid }
       requestBody:
@@ -1895,6 +1937,7 @@ paths:
       parameters:
         - name: cashierId
           in: path
+          description: "ID akun kasir (UUID)."
           required: true
           schema: { type: string, format: uuid }
       responses:
@@ -1926,6 +1969,7 @@ paths:
       parameters:
         - name: cashierId
           in: path
+          description: "ID akun kasir (UUID)."
           required: true
           schema: { type: string, format: uuid }
       requestBody:
@@ -1960,6 +2004,7 @@ paths:
       parameters:
         - name: cashierId
           in: path
+          description: "ID akun kasir (UUID)."
           required: true
           schema: { type: string, format: uuid }
         - $ref: './openapi/components/parameters.yaml#/PageParam'
@@ -2085,14 +2130,17 @@ paths:
       parameters:
         - name: status
           in: query
+          description: "Filter status order."
           required: false
           schema: { $ref: './openapi/components/schemas.yaml#/OrderStatus' }
         - name: method
           in: query
+          description: "Filter metode bayar (tunai atau QRIS)."
           required: false
           schema: { $ref: './openapi/components/schemas.yaml#/PaymentMethod' }
         - name: cashierId
           in: query
+          description: "Filter transaksi berdasarkan ID kasir (khusus OWNER)."
           required: false
           schema: { type: string, format: uuid }
         - $ref: './openapi/components/parameters.yaml#/DateFromParam'
@@ -2122,10 +2170,12 @@ paths:
     get:
       operationId: getOrder
       summary: Detail order
+      description: "Detail order: item dengan harga saat transaksi, kasir, metode bayar, status, dan nomor referensi pembayaran (POS-07). CASHIER hanya bisa membuka order miliknya (POS-13)."
       tags: [POS - Orders]
       parameters:
         - name: orderId
           in: path
+          description: "ID order (UUID)."
           required: true
           schema: { type: string, format: uuid }
       responses:
@@ -2154,6 +2204,7 @@ paths:
       parameters:
         - name: orderId
           in: path
+          description: "ID order (UUID)."
           required: true
           schema: { type: string, format: uuid }
       responses:
@@ -2183,6 +2234,7 @@ paths:
       parameters:
         - name: orderId
           in: path
+          description: "ID order (UUID)."
           required: true
           schema: { type: string, format: uuid }
       responses:
@@ -2212,6 +2264,7 @@ paths:
       parameters:
         - name: orderId
           in: path
+          description: "ID order (UUID)."
           required: true
           schema: { type: string, format: uuid }
       responses:
@@ -2242,6 +2295,7 @@ paths:
       parameters:
         - name: orderId
           in: path
+          description: "ID order (UUID)."
           required: true
           schema: { type: string, format: uuid }
       requestBody:
@@ -2410,10 +2464,12 @@ paths:
       parameters:
         - name: month
           in: query
+          description: "Bulan rekap, format YYYY-MM."
           required: true
           schema: { type: string, pattern: '^[0-9]{4}-[0-9]{2}$', example: '2026-12' }
         - name: format
           in: query
+          description: "Format berkas unduhan: pdf atau csv."
           required: false
           schema: { type: string, enum: [pdf, csv], default: pdf }
       responses:
@@ -2441,6 +2497,7 @@ paths:
       parameters:
         - name: unreadOnly
           in: query
+          description: "Jika true, hanya tampilkan notifikasi yang belum dibaca."
           required: false
           schema: { type: boolean, default: false }
         - $ref: './openapi/components/parameters.yaml#/PageParam'
@@ -2468,6 +2525,7 @@ paths:
     post:
       operationId: markAllNotificationsRead
       summary: Tandai semua dibaca
+      description: "Tandai semua notifikasi milik pengguna sebagai sudah dibaca (NOTIF-04)."
       tags: [Notifications]
       responses:
         '200':
@@ -2492,10 +2550,12 @@ paths:
     patch:
       operationId: markNotificationRead
       summary: Tandai satu notifikasi dibaca
+      description: "Tandai satu notifikasi sebagai sudah dibaca (NOTIF-04)."
       tags: [Notifications]
       parameters:
         - name: notificationId
           in: path
+          description: "ID notifikasi (UUID)."
           required: true
           schema: { type: string, format: uuid }
       responses:
@@ -2574,6 +2634,7 @@ paths:
     get:
       operationId: listCities
       summary: Kota/kabupaten (→ label QRIS)
+      description: "Master data kota/kabupaten beserta label QRIS (maksimal 15 karakter) untuk tag 60 (QR-01, BC-41)."
       tags: [Reference]
       responses:
         '200':
@@ -2595,6 +2656,7 @@ paths:
     post:
       operationId: createCity
       summary: Tambah kota (SUPER_ADMIN)
+      description: "Tambah kota/kabupaten ke master data. Hanya SUPER_ADMIN (BC-41)."
       tags: [Reference]
       requestBody:
         required: true
@@ -2648,6 +2710,7 @@ paths:
     post:
       operationId: createMdrTariff
       summary: Tambah tarif MDR (SUPER_ADMIN)
+      description: "Tambah tarif MDR per skala usaha dengan tanggal mulai berlaku (QR-08, BC-41). Hanya SUPER_ADMIN."
       tags: [Reference]
       requestBody:
         required: true

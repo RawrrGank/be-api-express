@@ -53,8 +53,8 @@ info:
     name: Proprietary
     url: https://github.com/RawrrGank/be-api-express
 servers:
-  - url: '{scheme}://{host}'
-    description: Health di `/health` dan webhook SNAP di `/snap/v1.0/...` (root, tanpa prefix), API lain di `/api/v1`. Lokal default `http://localhost:3000`.
+  - url: '{scheme}://{host}/api/v1'
+    description: API di `/api/v1`. Health di `/health` dan webhook SNAP di `/snap/v1.0/...` di-override ke root (tanpa prefix) per-path. Lokal default `http://localhost:3000`.
     variables:
       scheme:
         default: http
@@ -102,6 +102,17 @@ tags:
     description: Callback SNAP BI (inbound dari penyedia/simulator) — skema keamanan khusus.
 paths:
   /health:
+    servers:
+      - url: '{scheme}://{host}'
+        description: Health di root, di luar prefix /api/v1.
+        variables:
+          scheme:
+            default: http
+            enum:
+              - http
+              - https
+          host:
+            default: localhost:3000
     get:
       operationId: getHealth
       summary: Health check

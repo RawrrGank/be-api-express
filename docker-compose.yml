@@ -1,0 +1,27 @@
+# Infra lokal untuk dev & uji integrasi (M1-M3). Kredensial sengaja sama dengan .env.example.
+# Pakai: docker compose up -d  → tunggu oracle "healthy" → npm run migrate → npm run seed:merchant → npm run dev
+services:
+  oracle:
+    image: gvenzl/oracle-free:slim        # Oracle 23ai Free, service name default: FREEPDB1
+    ports:
+      - "1521:1521"
+    environment:
+      ORACLE_PASSWORD: "WondrSys2026#"      # password SYS/SYSTEM (admin)
+      APP_USER: "app"                       # cocok dengan DB_USER di .env
+      APP_USER_PASSWORD: "WondrApp2026#"    # cocok dengan DB_PASSWORD di .env
+    volumes:
+      - oracle-data:/opt/oracle/oradata
+    healthcheck:                            # image menyediakan healthcheck.sh bawaan
+      test: ["CMD", "healthcheck.sh"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 90s
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+
+volumes:
+  oracle-data:

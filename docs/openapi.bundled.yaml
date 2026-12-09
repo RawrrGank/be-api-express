@@ -378,6 +378,8 @@ paths:
       description: Cabut refresh token/sesi saat ini (AUTH-03).
       tags:
         - Auth
+      security:
+        - bearerAuth: []
       requestBody:
         required: true
         content:
@@ -403,6 +405,8 @@ paths:
       description: Cabut semua sesi aktif pengguna (AUTH-10).
       tags:
         - Auth
+      security:
+        - bearerAuth: []
       responses:
         '204':
           description: Semua sesi dicabut. Tanpa body.
@@ -472,6 +476,8 @@ paths:
       description: Profil OWNER/CASHIER/backoffice dari token (AUTH-10/11).
       tags:
         - Auth
+      security:
+        - bearerAuth: []
       responses:
         '200':
           description: Profil.
@@ -498,6 +504,8 @@ paths:
       description: Ganti password (butuh password lama). CASHIER wajib ganti saat pertama login (AUTH-10/11, CSH-02).
       tags:
         - Auth
+      security:
+        - bearerAuth: []
       requestBody:
         required: true
         content:
@@ -525,6 +533,8 @@ paths:
       description: Ambil pengajuan berjalan milik OWNER beserta timeline status (ONB-05). 404 bila belum ada draft.
       tags:
         - Onboarding
+      security:
+        - bearerAuth: []
       responses:
         '200':
           description: Pengajuan.
@@ -552,6 +562,8 @@ paths:
       description: Buat/perbarui draft per langkah (ONB-01). Terkunci setelah SUBMITTED kecuali field revisi (BC-07).
       tags:
         - Onboarding
+      security:
+        - bearerAuth: []
       requestBody:
         required: true
         content:
@@ -590,6 +602,8 @@ paths:
       description: Data/berkas yang belum lengkap sebelum submit (ONB-09).
       tags:
         - Onboarding
+      security:
+        - bearerAuth: []
       responses:
         '200':
           description: Ringkasan.
@@ -618,6 +632,8 @@ paths:
       description: Kirim pengajuan dengan 2 persetujuan (BC-11); juga dipakai resubmit setelah NEED_REVISION (ONB-04/06). Data lengkap wajib.
       tags:
         - Onboarding
+      security:
+        - bearerAuth: []
       requestBody:
         required: true
         content:
@@ -656,6 +672,8 @@ paths:
       description: 'Unggah satu berkas (JPG/PNG/PDF ≤5MB, dicek dari isi berkas) (ONB-03). Disimpan privat di R2. Satu berkas per jenis: unggah ulang jenis yang sama menggantikan berkas lama. Ditolak 409 DOCUMENT_NOT_REVISABLE bila pengajuan terkunci atau jenis berkas tidak ditandai revisi (BC-07, ONB-06).'
       tags:
         - Onboarding
+      security:
+        - bearerAuth: []
       requestBody:
         required: true
         content:
@@ -709,6 +727,8 @@ paths:
       description: Hapus berkas saat DRAFT atau NEED_REVISION. Terkunci bila sudah SUBMITTED (DOCUMENT_NOT_REVISABLE).
       tags:
         - Onboarding
+      security:
+        - bearerAuth: []
       parameters:
         - name: documentId
           in: path
@@ -738,6 +758,8 @@ paths:
       description: Signed URL privat 5 menit untuk melihat berkas sendiri (ONB-11, BC-32).
       tags:
         - Onboarding
+      security:
+        - bearerAuth: []
       parameters:
         - name: documentId
           in: path
@@ -774,6 +796,8 @@ paths:
       description: Data bisnis, MID/NMID/kode merchant, nomor rekening termasking, status (WEB-05, read-only). 404 sebelum merchant ACTIVE.
       tags:
         - Merchant
+      security:
+        - bearerAuth: []
       responses:
         '200':
           description: Profil merchant.
@@ -802,6 +826,8 @@ paths:
       description: Daftar pengajuan untuk ditinjau; filter status & tanggal (BC-09).
       tags:
         - Backoffice
+      security:
+        - bearerAuth: []
       parameters:
         - name: status
           in: query
@@ -845,6 +871,8 @@ paths:
       description: Detail lengkap pengajuan + berkas untuk ditinjau.
       tags:
         - Backoffice
+      security:
+        - bearerAuth: []
       parameters:
         - name: applicationId
           in: path
@@ -883,6 +911,8 @@ paths:
       description: Kunci pengajuan (→ IN_REVIEW) agar verifier lain tak menggarap bersamaan.
       tags:
         - Backoffice
+      security:
+        - bearerAuth: []
       parameters:
         - name: applicationId
           in: path
@@ -923,6 +953,8 @@ paths:
       description: Signed URL privat 5 menit untuk meninjau berkas pemohon (BC-32).
       tags:
         - Backoffice
+      security:
+        - bearerAuth: []
       parameters:
         - name: applicationId
           in: path
@@ -968,6 +1000,8 @@ paths:
       description: Tandai berkas VALID/INVALID + catatan (note wajib bila INVALID).
       tags:
         - Backoffice
+      security:
+        - bearerAuth: []
       parameters:
         - name: applicationId
           in: path
@@ -1023,6 +1057,8 @@ paths:
       description: Approve / reject / minta revisi (BC-09). APPROVE menjalankan QR-01 dalam satu transaksi (merchant ACTIVE + MID/NMID/kode + QRIS statis). Gagal bila berkas belum ditinjau (DOCUMENTS_NOT_REVIEWED) atau transisi tak sah (INVALID_STATUS_TRANSITION).
       tags:
         - Backoffice
+      security:
+        - bearerAuth: []
       parameters:
         - name: applicationId
           in: path
@@ -1073,6 +1109,8 @@ paths:
       description: Daftar merchant untuk pemantauan/admin.
       tags:
         - Backoffice
+      security:
+        - bearerAuth: []
       parameters:
         - name: status
           in: query
@@ -1114,6 +1152,8 @@ paths:
       description: Ubah status merchant ACTIVE/SUSPENDED (BC-04). Hanya dari backoffice; dicatat di audit (BC-33).
       tags:
         - Backoffice
+      security:
+        - bearerAuth: []
       parameters:
         - name: merchantId
           in: path
@@ -1164,6 +1204,8 @@ paths:
       description: QR statis + nama merchant + NMID (QR-02). 404 bila merchant belum ACTIVE.
       tags:
         - QRIS
+      security:
+        - bearerAuth: []
       responses:
         '200':
           description: QRIS statis.
@@ -1192,6 +1234,8 @@ paths:
       description: PDF berisi QR + logo QRIS + nama merchant + NMID (QR-12).
       tags:
         - QRIS
+      security:
+        - bearerAuth: []
       responses:
         '200':
           description: Berkas PDF.
@@ -1216,6 +1260,8 @@ paths:
       description: OWNER input nominal → QR dinamis 15 menit (QR-09/03). Membuat Payment PENDING (source=TERIMA_PEMBAYARAN, tanpa order).
       tags:
         - QRIS
+      security:
+        - bearerAuth: []
       requestBody:
         required: true
         content:
@@ -1256,6 +1302,8 @@ paths:
       description: Daftar pembayaran; filter sumber/status/tanggal; default hanya SUCCESS (QR-10). Rentang maks 6 bulan (BC-39).
       tags:
         - Payments
+      security:
+        - bearerAuth: []
       parameters:
         - name: source
           in: query
@@ -1305,6 +1353,8 @@ paths:
       description: Nominal, waktu, referenceNo, partnerReferenceNo (dinamis), sumber, status, order# (bila POS), estimasi MDR (QR-11).
       tags:
         - Payments
+      security:
+        - bearerAuth: []
       parameters:
         - name: paymentId
           in: path
@@ -1341,6 +1391,8 @@ paths:
       description: Panggil inquiry qr-mpm-query; bila 00 diperbarui seperti callback valid (POS-14, QR-14).
       tags:
         - Payments
+      security:
+        - bearerAuth: []
       parameters:
         - name: paymentId
           in: path
@@ -1381,6 +1433,8 @@ paths:
       description: Batalkan QRIS dinamis Terima Pembayaran yang masih PENDING (QR-09). Tak berlaku untuk order POS (pakai pembatalan order).
       tags:
         - Payments
+      security:
+        - bearerAuth: []
       parameters:
         - name: paymentId
           in: path
@@ -1517,6 +1571,8 @@ paths:
       description: Status modul POS merchant (aktif/nonaktif). Dipakai klien untuk menampilkan menu POS atau kartu ajakan aktivasi (FEAT-01, HOME-02).
       tags:
         - POS - Feature
+      security:
+        - bearerAuth: []
       responses:
         '200':
           description: Status POS.
@@ -1546,6 +1602,8 @@ paths:
       description: OWNER mengaktifkan POS; menu POS langsung muncul tanpa re-login (FEAT-01).
       tags:
         - POS - Feature
+      security:
+        - bearerAuth: []
       responses:
         '200':
           description: POS aktif.
@@ -1578,6 +1636,8 @@ paths:
       description: Ditolak bila masih ada order QRIS PENDING (FEAT-03). Sukses → kasir dinonaktifkan, sesi dicabut, data produk/penjualan tetap.
       tags:
         - POS - Feature
+      security:
+        - bearerAuth: []
       responses:
         '200':
           description: POS nonaktif.
@@ -1612,6 +1672,8 @@ paths:
       description: Daftar semua kategori produk milik merchant (PRD-01).
       tags:
         - POS - Catalog
+      security:
+        - bearerAuth: []
       responses:
         '200':
           description: Daftar kategori.
@@ -1639,6 +1701,8 @@ paths:
       description: Nama unik per merchant (PRD-01).
       tags:
         - POS - Catalog
+      security:
+        - bearerAuth: []
       requestBody:
         required: true
         content:
@@ -1679,6 +1743,8 @@ paths:
       description: Ubah nama kategori. Nama kategori harus unik per merchant (PRD-01).
       tags:
         - POS - Catalog
+      security:
+        - bearerAuth: []
       parameters:
         - name: categoryId
           in: path
@@ -1726,6 +1792,8 @@ paths:
       description: Ditolak bila masih berisi produk (CATEGORY_NOT_EMPTY, BC-25).
       tags:
         - POS - Catalog
+      security:
+        - bearerAuth: []
       parameters:
         - name: categoryId
           in: path
@@ -1755,6 +1823,8 @@ paths:
       description: Cari nama/SKU; filter kategori & status; paginasi 20 (PRD-07).
       tags:
         - POS - Catalog
+      security:
+        - bearerAuth: []
       parameters:
         - name: search
           in: query
@@ -1806,6 +1876,8 @@ paths:
       description: Nama unik per merchant; SKU unik bila diisi; harga jual ≥ Rp1 (PRD-02).
       tags:
         - POS - Catalog
+      security:
+        - bearerAuth: []
       requestBody:
         required: true
         content:
@@ -1846,6 +1918,8 @@ paths:
       description: Template disediakan; baris gagal dilaporkan tanpa membatalkan yang valid (PRD-09).
       tags:
         - POS - Catalog
+      security:
+        - bearerAuth: []
       requestBody:
         required: true
         content:
@@ -1890,6 +1964,8 @@ paths:
       description: Detail produk termasuk stok, batas stok minimum, dan foto (PRD-02).
       tags:
         - POS - Catalog
+      security:
+        - bearerAuth: []
       parameters:
         - name: productId
           in: path
@@ -1925,6 +2001,8 @@ paths:
       description: Ubah data produk. Perubahan tidak memengaruhi order, struk, atau riwayat yang sudah ada (BC-24).
       tags:
         - POS - Catalog
+      security:
+        - bearerAuth: []
       parameters:
         - name: productId
           in: path
@@ -1972,6 +2050,8 @@ paths:
       description: Produk yang pernah terjual tak bisa dihapus (nonaktifkan saja) (BC-25).
       tags:
         - POS - Catalog
+      security:
+        - bearerAuth: []
       parameters:
         - name: productId
           in: path
@@ -2001,6 +2081,8 @@ paths:
       description: Nonaktif tak muncul di grid POS, tetap di riwayat (PRD-03).
       tags:
         - POS - Catalog
+      security:
+        - bearerAuth: []
       parameters:
         - name: productId
           in: path
@@ -2045,6 +2127,8 @@ paths:
       description: Maks 3 foto, masing-masing ≤2MB (PRD-02). PRODUCT_IMAGE_LIMIT bila melebihi.
       tags:
         - POS - Catalog
+      security:
+        - bearerAuth: []
       parameters:
         - name: productId
           in: path
@@ -2103,6 +2187,8 @@ paths:
       description: Hapus satu foto produk (PRD-02).
       tags:
         - POS - Catalog
+      security:
+        - bearerAuth: []
       parameters:
         - name: productId
           in: path
@@ -2137,6 +2223,8 @@ paths:
       description: IN atau ADJUSTMENT dengan catatan; hasil tak boleh negatif (PRD-04). Tercatat di riwayat stok.
       tags:
         - POS - Stock
+      security:
+        - bearerAuth: []
       parameters:
         - name: productId
           in: path
@@ -2183,6 +2271,8 @@ paths:
       description: Setiap perubahan mencatat tipe, jumlah, sebelum/sesudah, pelaku, waktu, ref order (PRD-05). Immutable (BC-33).
       tags:
         - POS - Stock
+      security:
+        - bearerAuth: []
       parameters:
         - name: productId
           in: path
@@ -2225,6 +2315,8 @@ paths:
       description: Produk dengan stok ≤ ambang minimum (PRD-06).
       tags:
         - POS - Stock
+      security:
+        - bearerAuth: []
       responses:
         '200':
           description: Daftar stok menipis.
@@ -2253,6 +2345,8 @@ paths:
       description: Nama, username, status, login terakhir (CSH-01).
       tags:
         - POS - Cashier
+      security:
+        - bearerAuth: []
       responses:
         '200':
           description: Daftar kasir.
@@ -2280,6 +2374,8 @@ paths:
       description: Sistem generate username (kodemerchant.nama, unik global); password awal wajib diganti saat login pertama (AUTH-05).
       tags:
         - POS - Cashier
+      security:
+        - bearerAuth: []
       requestBody:
         required: true
         content:
@@ -2320,6 +2416,8 @@ paths:
       description: 'Detail akun kasir: nama, username, status, dan waktu login terakhir (CSH-01).'
       tags:
         - POS - Cashier
+      security:
+        - bearerAuth: []
       parameters:
         - name: cashierId
           in: path
@@ -2355,6 +2453,8 @@ paths:
       description: Rename; username immutable (CSH-02).
       tags:
         - POS - Cashier
+      security:
+        - bearerAuth: []
       parameters:
         - name: cashierId
           in: path
@@ -2401,6 +2501,8 @@ paths:
       description: OWNER reset; password baru wajib diganti kasir saat login berikutnya (CSH-02).
       tags:
         - POS - Cashier
+      security:
+        - bearerAuth: []
       parameters:
         - name: cashierId
           in: path
@@ -2440,6 +2542,8 @@ paths:
       description: Nonaktif = tak bisa login, sesi dicabut; username tak bisa dipakai ulang (CSH-03).
       tags:
         - POS - Cashier
+      security:
+        - bearerAuth: []
       parameters:
         - name: cashierId
           in: path
@@ -2484,6 +2588,8 @@ paths:
       description: Waktu & perangkat tiap login (CSH-01).
       tags:
         - POS - Cashier
+      security:
+        - bearerAuth: []
       parameters:
         - name: cashierId
           in: path
@@ -2526,6 +2632,8 @@ paths:
       description: Ambil harga/stok terkini; tolak bila berubah; stok = stok − reservasi QRIS PENDING (POS-02/03).
       tags:
         - POS - Orders
+      security:
+        - bearerAuth: []
       requestBody:
         required: true
         content:
@@ -2562,6 +2670,8 @@ paths:
       description: Bayar tunai ≥ total; hitung kembalian; order langsung PAID (POS-03). Konkurensi stok di-handle server.
       tags:
         - POS - Orders
+      security:
+        - bearerAuth: []
       requestBody:
         required: true
         content:
@@ -2602,6 +2712,8 @@ paths:
       description: Buat order PENDING + QR dinamis 15 menit; stok direservasi (POS-04).
       tags:
         - POS - Orders
+      security:
+        - bearerAuth: []
       requestBody:
         required: true
         content:
@@ -2642,6 +2754,8 @@ paths:
       description: OWNER lihat semua kasir (POS-07); CASHIER hanya miliknya (POS-13). Filter tanggal/status/metode/kasir; rentang maks 6 bulan (BC-39).
       tags:
         - POS - Orders
+      security:
+        - bearerAuth: []
       parameters:
         - name: status
           in: query
@@ -2696,6 +2810,8 @@ paths:
       description: 'Detail order: item dengan harga saat transaksi, kasir, metode bayar, status, dan nomor referensi pembayaran (POS-07). CASHIER hanya bisa membuka order miliknya (POS-13).'
       tags:
         - POS - Orders
+      security:
+        - bearerAuth: []
       parameters:
         - name: orderId
           in: path
@@ -2732,6 +2848,8 @@ paths:
       description: PENDING → CANCELLED; stok reservasi dilepas (POS-05). Kasir hanya order sendiri; OWNER semua.
       tags:
         - POS - Orders
+      security:
+        - bearerAuth: []
       parameters:
         - name: orderId
           in: path
@@ -2770,6 +2888,8 @@ paths:
       description: Tampilkan QR + sisa validitas; sesi berakhir tak otomatis membatalkan (POS-17).
       tags:
         - POS - Orders
+      security:
+        - bearerAuth: []
       parameters:
         - name: orderId
           in: path
@@ -2808,6 +2928,8 @@ paths:
       description: Data struk (nama merchant, nomor transaksi, kasir, item, total, metode, tunai+kembalian) (POS-06). Unduh gambar/PDF via Accept.
       tags:
         - POS - Orders
+      security:
+        - bearerAuth: []
       parameters:
         - name: orderId
           in: path
@@ -2848,6 +2970,8 @@ paths:
       description: Order penuh; alasan wajib; ≤7 hari WIB; stok dikembalikan; dicatat di riwayat. QRIS = log saja (tanpa reversal dana) (POS-10).
       tags:
         - POS - Orders
+      security:
+        - bearerAuth: []
       parameters:
         - name: orderId
           in: path
@@ -2898,6 +3022,8 @@ paths:
       description: Per hari/rentang — kotor, diskon, bersih, jumlah transaksi, tunai vs QRIS, 5 produk teratas, estimasi laba kotor (POS-08/11).
       tags:
         - POS - Orders
+      security:
+        - bearerAuth: []
       parameters:
         - $ref: '#/components/parameters/DateFromParam'
         - $ref: '#/components/parameters/DateToParam'
@@ -2931,6 +3057,8 @@ paths:
       description: Penjualan bersih, jumlah transaksi, total tunai per kasir untuk rekonsiliasi (POS-12).
       tags:
         - POS - Orders
+      security:
+        - bearerAuth: []
       parameters:
         - $ref: '#/components/parameters/DateFromParam'
         - $ref: '#/components/parameters/DateToParam'
@@ -2966,6 +3094,8 @@ paths:
       description: Total hari ini/7/30 hari (SUCCESS), jumlah transaksi, rata-rata, grafik harian (ANL-01). Hanya pembayaran SUCCESS (BC-40).
       tags:
         - Analytics
+      security:
+        - bearerAuth: []
       responses:
         '200':
           description: Ringkasan pendapatan.
@@ -2994,6 +3124,8 @@ paths:
       description: Distribusi transaksi per jam selama 7 hari (ANL-02).
       tags:
         - Analytics
+      security:
+        - bearerAuth: []
       responses:
         '200':
           description: Distribusi jam.
@@ -3022,6 +3154,8 @@ paths:
       description: Total & jumlah per sumber (QRIS statis, Terima Pembayaran, POS bila aktif) (ANL-04).
       tags:
         - Analytics
+      security:
+        - bearerAuth: []
       parameters:
         - $ref: '#/components/parameters/DateFromParam'
         - $ref: '#/components/parameters/DateToParam'
@@ -3055,6 +3189,8 @@ paths:
       description: Rekap pemasukan + penjualan (bila POS aktif) sebagai PDF/CSV (ANL-03).
       tags:
         - Analytics
+      security:
+        - bearerAuth: []
       parameters:
         - name: month
           in: query
@@ -3103,6 +3239,8 @@ paths:
       description: Daftar notifikasi read/unread (NOTIF-04).
       tags:
         - Notifications
+      security:
+        - bearerAuth: []
       parameters:
         - name: unreadOnly
           in: query
@@ -3143,6 +3281,8 @@ paths:
       description: Tandai semua notifikasi milik pengguna sebagai sudah dibaca (NOTIF-04).
       tags:
         - Notifications
+      security:
+        - bearerAuth: []
       responses:
         '200':
           description: Semua ditandai dibaca.
@@ -3172,6 +3312,8 @@ paths:
       description: Tandai satu notifikasi sebagai sudah dibaca (NOTIF-04).
       tags:
         - Notifications
+      security:
+        - bearerAuth: []
       parameters:
         - name: notificationId
           in: path
@@ -3208,6 +3350,8 @@ paths:
       description: Lookup jenis usaha untuk onboarding (semua pengguna terautentikasi).
       tags:
         - Reference
+      security:
+        - bearerAuth: []
       responses:
         '200':
           description: Daftar jenis usaha.
@@ -3235,6 +3379,8 @@ paths:
       description: Kelola master data; pada praktiknya di-seed via migrasi (BC-41).
       tags:
         - Reference
+      security:
+        - bearerAuth: []
       requestBody:
         required: true
         content:
@@ -3277,6 +3423,8 @@ paths:
       description: Master data kota/kabupaten beserta label QRIS (maksimal 15 karakter) untuk tag 60 (QR-01, BC-41).
       tags:
         - Reference
+      security:
+        - bearerAuth: []
       responses:
         '200':
           description: Daftar kota.
@@ -3304,6 +3452,8 @@ paths:
       description: Tambah kota/kabupaten ke master data. Hanya SUPER_ADMIN (BC-41).
       tags:
         - Reference
+      security:
+        - bearerAuth: []
       requestBody:
         required: true
         content:
@@ -3346,6 +3496,8 @@ paths:
       description: Tarif MDR per skala & tanggal berlaku; estimasi pakai tarif aktif pada tanggal transaksi (QR-08, BC-41).
       tags:
         - Reference
+      security:
+        - bearerAuth: []
       responses:
         '200':
           description: Daftar tarif.
@@ -3373,6 +3525,8 @@ paths:
       description: Tambah tarif MDR per skala usaha dengan tanggal mulai berlaku (QR-08, BC-41). Hanya SUPER_ADMIN.
       tags:
         - Reference
+      security:
+        - bearerAuth: []
       requestBody:
         required: true
         content:
@@ -3415,6 +3569,8 @@ paths:
       description: Min/maks nominal (BC-37).
       tags:
         - Reference
+      security:
+        - bearerAuth: []
       responses:
         '200':
           description: Batas nominal.

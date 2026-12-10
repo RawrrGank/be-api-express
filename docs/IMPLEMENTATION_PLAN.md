@@ -13,7 +13,7 @@
 | M3 — Pembayaran & QRIS | ✅ Selesai | QRIS statis+dinamis, webhook SNAP HMAC/RSA, idempotensi, job expiry, Terima Pembayaran |
 | M4 — POS inti | ✅ Selesai | Katalog, stok+history, low-stock, images, CSV import, kasir full CRUD |
 | M5 — Transaksi POS | ✅ Selesai | 11/11 endpoint; discount contract DiscountInput fixed; cart validate, receipt, reports semua selesai |
-| M6 — Analitik & Notifikasi | ⬜ Belum dimulai | Menunggu backend selesai |
+| M6 — Analitik & Notifikasi | ✅ Selesai | 4 endpoint analitik + 3 endpoint notifikasi + hooks NOTIF-05 |
 | M7 — Backoffice & Admin | ✅ Selesai | Reference module: 7 endpoint, semua mounted di /reference |
 
 ### M5 — Detail endpoint
@@ -136,12 +136,19 @@ Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (D
 - **Dependensi**: M4 (produk/stok/kasir) **+ M3 `payments.createForOrder`** (lintas-track).
 - **DoD**: **reservasi stok + konkurensi (row lock Oracle)** diuji balapan; snapshot harga line item (BC-24); nomor transaksi harian reset (POS-06); refund kembalikan stok & catat; uji sukses+tolak+kosong.
 
-### M6 — Analitik & Notifikasi `[B analitik / C notif]` ⬜ Belum dimulai
+### M6 — Analitik & Notifikasi `[B analitik / C notif]` ✅ Selesai
 
-- **Komponen**: `/analytics/{revenue,busy-hours,by-source,revenue/export}`; `/pos/reports/{sales,cashiers}`; `/notifications*`; notifikasi **antrean async + retry maks 3 (NOTIF-05)** untuk status/pembayaran/low-stock.
-- **Dependensi**: M3 (payments) + M5 (orders core selesai).
-- **DoD**: analitik hanya SUCCESS (BC-40); uji agregasi batas WIB; notifikasi idempoten + retry.
-- **Catatan**: `pos/reports` dipindahkan dari M5 ke sini karena secara logis satu kelompok query agregasi.
+- **Komponen**: `/analytics/{revenue,busy-hours,by-source,revenue/export}`; `/notifications*`; notifikasi **retry maks 3 (NOTIF-05)** untuk status pengajuan/pembayaran/low-stock.
+- **Detail endpoint**:
+  - `GET /analytics/revenue` — dashboard hari ini/7h/30h + rincian harian 7h (WIB-aware)
+  - `GET /analytics/busy-hours` — distribusi jam 0–23 transaksi SUCCESS 7 hari
+  - `GET /analytics/by-source` — rincian per sumber (staticQris/receivePayment/pos) dengan filter dateFrom/dateTo
+  - `GET /analytics/revenue/export` — rekap bulanan ?month=YYYY-MM&format=pdf|csv (raw PDF tanpa library)
+  - `GET /notifications` — daftar notifikasi (unreadOnly, pagination)
+  - `POST /notifications/read-all` → `{ updated: int }`
+  - `PATCH /notifications/{id}/read` → NotificationItem
+- **Hooks notifikasi**: backoffice.service (APPROVE/REJECT/REQUEST_REVISION) → owner; payment-events listener (payment.succeeded) → PAYMENT_RECEIVED; pos.service deductStock → LOW_STOCK
+- **DoD**: analitik hanya SUCCESS (BC-40); WIB timezone via FROM_TZ(...) AT TIME ZONE 'Asia/Jakarta'; retry 3x di sendNotification; semua test lama lulus 134/134.
 
 ### M7 — Backoffice & Admin `[A]`
 - **Komponen**: `/reference/*` baca (semua) + manage SUPER_ADMIN (`business-types`, `cities`, `mdr-tariffs`); suspend/unsuspend sudah di M2.

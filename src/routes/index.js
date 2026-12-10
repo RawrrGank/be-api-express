@@ -1,7 +1,9 @@
 import { Router } from 'express';
+import analyticsRoutes from '../modules/analytics/analytics.routes.js';
 import authRoutes from '../modules/auth/auth.routes.js';
 import backofficeRoutes from '../modules/backoffice/backoffice.routes.js';
 import merchantRoutes from '../modules/merchant/merchant.routes.js';
+import notificationsRoutes from '../modules/notifications/notifications.routes.js';
 import onboardingRoutes from '../modules/onboarding/onboarding.routes.js';
 import paymentsRoutes from '../modules/payments/payments.routes.js';
 import posRoutes from '../modules/pos/pos.routes.js';
@@ -22,5 +24,7 @@ router.use('/qris', qrisRoutes);
 router.use('/payments', paymentsRoutes);
 router.use('/pos', posRoutes);
 router.use('/reference', referenceRoutes);
+router.use('/analytics', analyticsRoutes);
+router.use('/notifications', notificationsRoutes);
 
 export default router;

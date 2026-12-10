@@ -1,0 +1,57 @@
+import { NotificationType } from '../../constants/enums.js';
+import { paymentEvents } from '../../lib/payment-events.js';
+import { AppError } from '../../utils/app-error.js';
+import { toOffset } from '../../utils/pagination.js';
+import * as merchantRepo from '../merchant/merchant.repository.js';
+import * as repo from './notifications.repository.js';
+
+/**
+ * Kirim notifikasi ke user (insert ke DB) dengan retry maks 3 (NOTIF-05).
+ * Fire-and-forget: pemanggil wajib .catch(() => {}) agar tidak menggagalkan alur utama.
+ */
+export const sendNotification = async (userId, type, title, body, link = null) => {
+  for (let i = 0; i < 3; i++) {
+    try {
+      await repo.insert({ userId, type, title, body, link });
+      return;
+    } catch (err) {
+      if (i === 2) console.error('[notif] gagal kirim:', err.message);
+    }
+  }
+};
+
+// PAYMENT_RECEIVED: listener dipasang saat modul diimpor (saat routes/index.js dijalankan).
+paymentEvents.on('payment.succeeded', async ({ merchantId, amount }) => {
+  try {
+    const merchant = await merchantRepo.findMerchantById(merchantId);
+    if (!merchant) return;
+    await sendNotification(
+      merchant.ownerUserId,
+      NotificationType.PAYMENT_RECEIVED,
+      'Pembayaran Diterima',
+      `Pembayaran sebesar Rp ${Number(amount).toLocaleString('id-ID')} telah diterima`,
+    );
+  } catch (err) {
+    console.error('[notif] payment.succeeded handler:', err.message);
+  }
+});
+
+/** GET /notifications */
+export const listNotifications = async (userId, { unreadOnly = false, page, size }) => {
+  const { items, total } = await repo.list({ userId, unreadOnly, ...toOffset({ page, size }) });
+  return { items, pageInfo: { page, size, total } };
+};
+
+/** POST /notifications/read-all */
+export const markAllRead = async (userId) => {
+  const updated = await repo.markAllRead(userId);
+  return { updated };
+};
+
+/** PATCH /notifications/:id/read */
+export const markOneRead = async (userId, notificationId) => {
+  await repo.markOneRead(notificationId, userId);
+  const notif = await repo.findById(notificationId, userId);
+  if (!notif) throw AppError.notFound('Notifikasi tidak ditemukan');
+  return notif;
+};

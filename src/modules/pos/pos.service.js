@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { env } from '../../config/env.js';
 import { ErrorCode, FieldErrorCode } from '../../constants/error-codes.js';
-import { Role } from '../../constants/enums.js';
+import { NotificationType, Role } from '../../constants/enums.js';
 import { withTransaction } from '../../lib/oracle.js';
 import { deleteFile, putFile, signedFileUrl } from '../../lib/storage.js';
 import * as authService from '../auth/auth.service.js';
@@ -26,6 +26,7 @@ import {
 } from './pos.mapper.js';
 import * as repo from './pos.repository.js';
 import { CsvRowError, parseProductCsv, parseProductCsvRow } from './pos.csv.js';
+import { sendNotification } from '../notifications/notifications.service.js';
 
 // Tanggal WIB format YYYYMMDD (untuk order number)
 const todayWib = (d = new Date()) => toJakartaIso(d).slice(0, 10).replace(/-/g, '');
@@ -594,11 +595,13 @@ const validateCheckoutItems = (items, products, productIds) => {
   return productMap;
 };
 
-/** Deduct stok untuk setiap item (SALE movement); skip unlimited. Lempar INSUFFICIENT_STOCK jika kurang. */
+/** Deduct stok untuk setiap item (SALE movement); skip unlimited. Lempar INSUFFICIENT_STOCK jika kurang.
+ *  Mengembalikan daftar produk yang stoknya di bawah ambang minimum setelah deduct. */
 const deductStock = async (items, productMap, merchantId, actor, orderId, conn) => {
   const qtyMap = new Map();
   for (const item of items) qtyMap.set(item.productId, (qtyMap.get(item.productId) ?? 0) + item.quantity);
 
+  const lowStock = [];
   for (const [productId, totalQty] of qtyMap) {
     const product = productMap.get(productId);
     if (product.unlimitedStock) continue;
@@ -613,7 +616,11 @@ const deductStock = async (items, productMap, merchantId, actor, orderId, conn) 
       conn,
     );
     product.stockCurrent = stockAfter;
+    if (product.minStockThreshold > 0 && stockAfter < product.minStockThreshold) {
+      lowStock.push({ name: product.name, stockAfter, minStockThreshold: product.minStockThreshold });
+    }
   }
+  return lowStock;
 };
 
 /**
@@ -675,32 +682,56 @@ const buildOrder = async (conn, { merchantId, userId, items, discount, orderNote
   return { orderId, netTotal, productMap };
 };
 
+/** Fire-and-forget LOW_STOCK notifikasi ke OWNER setelah checkout berhasil. */
+const notifyLowStockIfNeeded = (lowStockItems, merchantId) => {
+  if (!lowStockItems.length) return;
+  merchantRepo.findMerchantById(merchantId).then((merchant) => {
+    if (!merchant) return;
+    for (const p of lowStockItems) {
+      sendNotification(
+        merchant.ownerUserId,
+        NotificationType.LOW_STOCK,
+        'Stok Hampir Habis',
+        `Produk "${p.name}" tersisa ${p.stockAfter} (minimum: ${p.minStockThreshold})`,
+      ).catch(() => {});
+    }
+  }).catch(() => {});
+};
+
 /** POST /pos/orders/checkout/cash (POS-03). */
 export const checkoutCash = async (user, { items, cashReceived, discount, orderNote }) => {
   const merchantId = merchantIdFrom(user);
-  return withTransaction(async (conn) => {
+  const lowStockItems = [];
+  const order = await withTransaction(async (conn) => {
     const { orderId, netTotal, productMap } = await buildOrder(conn, {
       merchantId, userId: user.userId, items, discount, orderNote, status: 'PAID', method: 'CASH', cashReceived,
     });
     const payment = await createCashForOrder(conn, { merchantId, orderId, amount: netTotal, createdBy: user.userId });
     await repo.setOrderPaymentId(orderId, payment.paymentId, conn);
-    await deductStock(items, productMap, merchantId, user.userId, orderId, conn);
+    const low = await deductStock(items, productMap, merchantId, user.userId, orderId, conn);
+    low.forEach((p) => lowStockItems.push(p));
     return toOrder(await repo.findOrderById(orderId, merchantId, conn));
   });
+  notifyLowStockIfNeeded(lowStockItems, merchantId);
+  return order;
 };
 
 /** POST /pos/orders/checkout/qris (POS-04). */
 export const checkoutQris = async (user, { items, discount, orderNote }) => {
   const merchantId = merchantIdFrom(user);
-  return withTransaction(async (conn) => {
+  const lowStockItems = [];
+  const order = await withTransaction(async (conn) => {
     const { orderId, netTotal, productMap } = await buildOrder(conn, {
       merchantId, userId: user.userId, items, discount, orderNote, status: 'PENDING', method: 'QRIS',
     });
     const payment = await createForOrder(conn, { merchantId, orderId, amount: netTotal, createdBy: user.userId });
     await repo.setOrderPaymentId(orderId, payment.paymentId, conn);
-    await deductStock(items, productMap, merchantId, user.userId, orderId, conn);
+    const low = await deductStock(items, productMap, merchantId, user.userId, orderId, conn);
+    low.forEach((p) => lowStockItems.push(p));
     return toOrder(await repo.findOrderById(orderId, merchantId, conn));
   });
+  notifyLowStockIfNeeded(lowStockItems, merchantId);
+  return order;
 };
 
 /** GET /pos/orders (POS-07/13). */

@@ -2,7 +2,59 @@
 
 > Rencana implementasi backend yang menurunkan kontrak [`docs/openapi.yaml`](./openapi.yaml) (SSOT).
 > Dua dimensi: **milestone** (urutan/dependensi) + **track kepemilikan** (tim 2–3 orang).
-> Belum ada kode fitur ditulis; dokumen ini acuan eksekusi.
+
+## Status Implementasi (per 2026-12-10)
+
+| Milestone | Status | Catatan |
+|---|---|---|
+| M0 — Fondasi | ✅ Selesai | Oracle/Redis/R2, middleware auth, util uang/WIB/crypto/QRIS, semua migrasi |
+| M1 — Auth & Identitas | ✅ Selesai | Register→OTP→login owner+kasir, refresh, logout, password reset, lockout, single-session kasir |
+| M2 — Onboarding & Verifikasi | ✅ Selesai | State machine ONB-06, KYC/KYB docs R2, backoffice review+keputusan, APPROVE atomic |
+| M3 — Pembayaran & QRIS | ✅ Selesai | QRIS statis+dinamis, webhook SNAP HMAC/RSA, idempotensi, job expiry, Terima Pembayaran |
+| M4 — POS inti | ✅ Selesai | Katalog, stok+history, low-stock, images, CSV import, kasir full CRUD |
+| M5 — Transaksi POS | ✅ Selesai | 11/11 endpoint; discount contract DiscountInput fixed; cart validate, receipt, reports semua selesai |
+| M6 — Analitik & Notifikasi | ⬜ Belum dimulai | Menunggu backend selesai |
+| M7 — Backoffice & Admin | ✅ Selesai | Reference module: 7 endpoint, semua mounted di /reference |
+
+### M5 — Detail endpoint
+
+| Endpoint | Status |
+|---|---|
+| `POST /pos/orders/checkout/cash` | ✅ |
+| `POST /pos/orders/checkout/qris` | ✅ |
+| `GET /pos/orders` | ✅ |
+| `GET /pos/orders/{orderId}` | ✅ |
+| `GET /pos/orders/{orderId}/receipt` (POS-06) | ✅ |
+| `POST /pos/orders/{orderId}/cancel` | ✅ |
+| `POST /pos/orders/{orderId}/reopen` | ✅ |
+| `POST /pos/orders/{orderId}/refund` | ✅ |
+| `POST /pos/cart/validate` (POS-02) | ✅ |
+| `GET /pos/reports/sales` (POS-08/11) | ✅ |
+| `GET /pos/reports/cashiers` (POS-12) | ✅ |
+
+Catatan teknis M5:
+- **Stock model**: deduct immediately saat order dibuat (SALE), release saat cancel/expire (RELEASE), kembalikan saat refund (REFUND) — `stock_current` selalu akurat.
+- **Webhook cross-module**: `payments.service.closePayment` memanggil `posRepo.releaseOrderStock` untuk expired/cancel via webhook/job.
+- **Konkurensi order number**: retry 3× bila `UX_ORDERS_MERCHANT_NUMBER` collision; row lock `FOR UPDATE OF p.stock_current` saat checkout.
+- **CASHIER isolation**: list/get order hanya milik sendiri; refund OWNER only.
+- **Refund window**: `withinDaysWib(completedAt, now, 7)` — WIB-aware, boundary tengah malam benar.
+- **DiscountInput**: schema `{type: NOMINAL|PERCENT, value: integer}` sesuai kontrak OpenAPI; `PERCENT` di-round ke rupiah bulat.
+- **Cart validate**: read-only (tanpa lock), stok_current sudah mencerminkan deduct PENDING, `available` = stock_current untuk non-unlimited.
+- **Reports**: `grossProfit` = null jika tidak ada item dengan costPrice; `externalQrisTotal` dari `payments.source IN ('STATIC_QRIS','TERIMA_PEMBAYARAN')`.
+
+### M7 — Detail endpoint
+
+| Endpoint | Status |
+|---|---|
+| Tabel DB + Seed data | ✅ Migrasi sudah ada sejak awal |
+| `GET /reference/business-types` | ✅ |
+| `POST /reference/business-types` (SUPER_ADMIN) | ✅ |
+| `GET /reference/cities` | ✅ |
+| `POST /reference/cities` (SUPER_ADMIN) | ✅ |
+| `GET /reference/mdr-tariffs` | ✅ |
+| `POST /reference/mdr-tariffs` (SUPER_ADMIN) | ✅ |
+| `GET /reference/nominal-limits` | ✅ |
+| Backoffice applications & merchants | ✅ Selesai di M2 |
 
 ## 1. Konteks & prinsip
 - Backend `be-wondr-merchant`: Express 5, JS ESM, Node ≥22. Kontrak OpenAPI = sumber kebenaran; `src/constants/enums.js` & `error-codes.js` mengikutinya.
@@ -77,16 +129,19 @@ Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (D
 - **Dependensi**: M0; flag `posActive` di MERCHANTS (koordinasi dengan A).
 - **DoD**: unik nama/SKU per merchant; soft-delete bila pernah terjual (BC-25); stok tak negatif (PRD-04); username kasir unik global + immutable; uji low-stock threshold.
 
-### M5 — Transaksi POS `[C]`
+### M5 — Transaksi POS `[C]` ✅ Selesai
+
 - **Tujuan**: checkout → order.
 - **Komponen**: `/pos/cart/validate`, `/pos/orders/checkout/{cash,qris}`, `/pos/orders` (riwayat), cancel/reopen, receipt, **refund (OWNER ≤7 hari WIB)**, `/pos/reports/{sales,cashiers}`.
 - **Dependensi**: M4 (produk/stok/kasir) **+ M3 `payments.createForOrder`** (lintas-track).
 - **DoD**: **reservasi stok + konkurensi (row lock Oracle)** diuji balapan; snapshot harga line item (BC-24); nomor transaksi harian reset (POS-06); refund kembalikan stok & catat; uji sukses+tolak+kosong.
 
-### M6 — Analitik & Notifikasi `[B analitik / C notif]`
-- **Komponen**: `/analytics/{revenue,busy-hours,by-source,revenue/export}`; `/notifications*`; notifikasi **antrean async + retry maks 3 (NOTIF-05)** untuk status/pembayaran/low-stock.
-- **Dependensi**: M3 (payments) + M5 (orders).
+### M6 — Analitik & Notifikasi `[B analitik / C notif]` ⬜ Belum dimulai
+
+- **Komponen**: `/analytics/{revenue,busy-hours,by-source,revenue/export}`; `/pos/reports/{sales,cashiers}`; `/notifications*`; notifikasi **antrean async + retry maks 3 (NOTIF-05)** untuk status/pembayaran/low-stock.
+- **Dependensi**: M3 (payments) + M5 (orders core selesai).
 - **DoD**: analitik hanya SUCCESS (BC-40); uji agregasi batas WIB; notifikasi idempoten + retry.
+- **Catatan**: `pos/reports` dipindahkan dari M5 ke sini karena secara logis satu kelompok query agregasi.
 
 ### M7 — Backoffice & Admin `[A]`
 - **Komponen**: `/reference/*` baca (semua) + manage SUPER_ADMIN (`business-types`, `cities`, `mdr-tariffs`); suspend/unsuspend sudah di M2.

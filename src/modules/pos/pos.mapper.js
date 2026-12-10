@@ -66,3 +66,55 @@ export const toCashierLoginHistoryItem = (item) => ({
   device: item.device ?? null,
   ip: item.ip ?? null,
 });
+
+// ---------------- Orders (M5) ----------------
+
+const toOrderItem = (item) => ({
+  productId: item.productId ?? null,
+  name: item.name,
+  sellPrice: Number(item.sellPrice),
+  costPrice: item.costPrice == null ? null : Number(item.costPrice),
+  quantity: Number(item.quantity),
+  unit: item.unit ?? null,
+  total: Number(item.lineTotal),
+});
+
+/** Mapper lengkap untuk Order schema (detail). `result` dari repo.findOrderById. */
+export const toOrder = ({ order, items }) => ({
+  id: order.id,
+  orderNumber: order.orderNumber,
+  cashierId: order.cashierUserId ?? null,
+  cashierName: order.cashierName ?? null,
+  status: order.status,
+  method: order.method,
+  grossTotal: Number(order.grossTotal),
+  discount: Number(order.discount ?? 0),
+  netTotal: Number(order.netTotal),
+  cashReceived: order.cashReceived == null ? null : Number(order.cashReceived),
+  change: order.changeAmount == null ? null : Number(order.changeAmount),
+  items: items.map(toOrderItem),
+  note: order.note ?? null,
+  payment: order.paymentId
+    ? {
+        paymentId: order.paymentId,
+        status: order.paymentStatus,
+        qrString: order.method === 'QRIS' ? (order.paymentQrString ?? null) : null,
+        validityPeriod: iso(order.paymentValidityPeriod),
+      }
+    : null,
+  createdAt: iso(order.createdAt),
+  completedAt: iso(order.completedAt),
+  refundedAt: iso(order.refundedAt),
+  refundReason: order.refundReason ?? null,
+});
+
+/** Mapper ringkas untuk OrderListItem schema. */
+export const toOrderListItem = (item) => ({
+  id: item.id,
+  orderNumber: item.orderNumber,
+  status: item.status,
+  method: item.method,
+  netTotal: Number(item.netTotal),
+  cashierName: item.cashierName ?? null,
+  createdAt: iso(item.createdAt),
+});

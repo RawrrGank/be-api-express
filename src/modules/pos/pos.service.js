@@ -2,11 +2,14 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { env } from '../../config/env.js';
 import { ErrorCode, FieldErrorCode } from '../../constants/error-codes.js';
+import { Role } from '../../constants/enums.js';
 import { withTransaction } from '../../lib/oracle.js';
 import { deleteFile, putFile, signedFileUrl } from '../../lib/storage.js';
 import * as authService from '../auth/auth.service.js';
 import * as merchantRepo from '../merchant/merchant.repository.js';
+import { createCashForOrder, createForOrder, cancelForOrder } from '../payments/payments.service.js';
 import { AppError } from '../../utils/app-error.js';
+import { earliestFilterDate, toJakartaIso, withinDaysWib } from '../../utils/datetime.js';
 import { toOffset } from '../../utils/pagination.js';
 import { hashPassword } from '../../utils/password.js';
 import { isUniqueViolation } from '../../utils/sql.js';
@@ -15,12 +18,17 @@ import {
   toCashierLoginHistoryItem,
   toCategory,
   toLowStockItem,
+  toOrder,
+  toOrderListItem,
   toProduct,
   toProductImage,
   toStockHistoryItem,
 } from './pos.mapper.js';
 import * as repo from './pos.repository.js';
 import { CsvRowError, parseProductCsv, parseProductCsvRow } from './pos.csv.js';
+
+// Tanggal WIB format YYYYMMDD (untuk order number)
+const todayWib = (d = new Date()) => toJakartaIso(d).slice(0, 10).replace(/-/g, '');
 
 const notFound = (what) => AppError.notFound(`${what} tidak ditemukan`);
 const productNotFound = () => notFound('Produk');
@@ -567,4 +575,254 @@ export const getCashierLoginHistory = async (user, cashierId, query) => {
     items: items.map(toCashierLoginHistoryItem),
     pageInfo: { page: query.page, size: query.size, total },
   };
+};
+
+// ---------------- Orders (M5) ----------------
+
+const orderNotFound = () => AppError.notFound('Order tidak ditemukan');
+const invalidTransition = (msg) => AppError.conflict(ErrorCode.INVALID_STATUS_TRANSITION, msg);
+
+/** Validasi produk dari checkout items; kembalikan Map<productId, product>. */
+const validateCheckoutItems = (items, products, productIds) => {
+  const productMap = new Map(products.map((p) => [p.id, p]));
+  for (const item of items) {
+    if (!productMap.has(item.productId)) throw AppError.notFound(`Produk ${item.productId} tidak ditemukan`);
+    if (!productMap.get(item.productId).active) {
+      throw AppError.conflict(ErrorCode.PRODUCT_INACTIVE, `Produk "${productMap.get(item.productId).name}" tidak aktif`);
+    }
+  }
+  return productMap;
+};
+
+/** Deduct stok untuk setiap item (SALE movement); skip unlimited. Lempar INSUFFICIENT_STOCK jika kurang. */
+const deductStock = async (items, productMap, merchantId, actor, orderId, conn) => {
+  const qtyMap = new Map();
+  for (const item of items) qtyMap.set(item.productId, (qtyMap.get(item.productId) ?? 0) + item.quantity);
+
+  for (const [productId, totalQty] of qtyMap) {
+    const product = productMap.get(productId);
+    if (product.unlimitedStock) continue;
+    if (product.stockCurrent < totalQty) {
+      throw new AppError(422, ErrorCode.INSUFFICIENT_STOCK, `Stok produk "${product.name}" tidak mencukupi`);
+    }
+    const stockAfter = product.stockCurrent - totalQty;
+    await repo.setStockCurrent(merchantId, productId, stockAfter, conn);
+    await repo.insertStockHistory(
+      { id: randomUUID(), productId, merchantId, type: 'SALE', quantity: -totalQty,
+        stockBefore: product.stockCurrent, stockAfter, actor, note: null, orderId },
+      conn,
+    );
+    product.stockCurrent = stockAfter;
+  }
+};
+
+/**
+ * Core pembuat order bersama. Hitung total, validasi stok (untuk CASH), insert order + items.
+ * cashReceived diteruskan untuk disimpan langsung (CASH only).
+ */
+const buildOrder = async (conn, { merchantId, userId, items, discount, orderNote, status, method, cashReceived }) => {
+  const productIds = [...new Set(items.map((i) => i.productId))];
+  const products = await repo.findProductsForCheckout(productIds, merchantId, conn);
+  const productMap = validateCheckoutItems(items, products, productIds);
+
+  const grossTotal = items.reduce((sum, item) => sum + Number(productMap.get(item.productId).sellPrice) * item.quantity, 0);
+  let discountAmt = 0;
+  if (discount) {
+    discountAmt = discount.type === 'NOMINAL'
+      ? discount.value
+      : Math.round(grossTotal * discount.value / 100);
+  }
+  const netTotal = grossTotal - discountAmt;
+  if (netTotal < 0) {
+    throw AppError.validation([{ field: 'discount', code: FieldErrorCode.TOO_LARGE, message: 'Diskon melebihi total belanja' }]);
+  }
+
+  if (method === 'CASH') {
+    if (cashReceived < netTotal) throw new AppError(422, ErrorCode.CASH_INSUFFICIENT, 'Uang tunai tidak mencukupi');
+  }
+
+  const prefix = `TRX-${todayWib()}-`;
+  const now = new Date().toISOString();
+  const orderItems = items.map((item) => {
+    const p = productMap.get(item.productId);
+    return { id: randomUUID(), productId: item.productId, name: p.name,
+      sellPrice: p.sellPrice, costPrice: p.costPrice ?? null, quantity: item.quantity,
+      unit: p.unit, lineTotal: Number(p.sellPrice) * item.quantity };
+  });
+
+  // Retry hingga 3x bila terjadi collision order number pada INSERT concurrent
+  let orderId;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const seq = await repo.nextOrderSeq(merchantId, prefix, conn);
+    const orderNumber = `${prefix}${String(seq).padStart(4, '0')}`;
+    orderId = randomUUID();
+    try {
+      await repo.insertOrder({
+        id: orderId, merchantId, cashierUserId: userId, orderNumber, status, method,
+        grossTotal, discount: discountAmt, netTotal, note: orderNote ?? null,
+        cashReceived: method === 'CASH' ? cashReceived : null,
+        changeAmount: method === 'CASH' ? cashReceived - netTotal : null,
+        ...(status === 'PAID' ? { completedAt: now } : {}),
+      }, conn);
+      break;
+    } catch (err) {
+      if (attempt < 2 && isUniqueViolation(err, 'UX_ORDERS_MERCHANT_NUMBER')) continue;
+      throw err;
+    }
+  }
+  await repo.insertOrderItems(orderId, orderItems.map((i) => ({ ...i, orderId })), conn);
+
+  return { orderId, netTotal, productMap };
+};
+
+/** POST /pos/orders/checkout/cash (POS-03). */
+export const checkoutCash = async (user, { items, cashReceived, discount, orderNote }) => {
+  const merchantId = merchantIdFrom(user);
+  return withTransaction(async (conn) => {
+    const { orderId, netTotal, productMap } = await buildOrder(conn, {
+      merchantId, userId: user.userId, items, discount, orderNote, status: 'PAID', method: 'CASH', cashReceived,
+    });
+    const payment = await createCashForOrder(conn, { merchantId, orderId, amount: netTotal, createdBy: user.userId });
+    await repo.setOrderPaymentId(orderId, payment.paymentId, conn);
+    await deductStock(items, productMap, merchantId, user.userId, orderId, conn);
+    return toOrder(await repo.findOrderById(orderId, merchantId, conn));
+  });
+};
+
+/** POST /pos/orders/checkout/qris (POS-04). */
+export const checkoutQris = async (user, { items, discount, orderNote }) => {
+  const merchantId = merchantIdFrom(user);
+  return withTransaction(async (conn) => {
+    const { orderId, netTotal, productMap } = await buildOrder(conn, {
+      merchantId, userId: user.userId, items, discount, orderNote, status: 'PENDING', method: 'QRIS',
+    });
+    const payment = await createForOrder(conn, { merchantId, orderId, amount: netTotal, createdBy: user.userId });
+    await repo.setOrderPaymentId(orderId, payment.paymentId, conn);
+    await deductStock(items, productMap, merchantId, user.userId, orderId, conn);
+    return toOrder(await repo.findOrderById(orderId, merchantId, conn));
+  });
+};
+
+/** GET /pos/orders (POS-07/13). */
+export const listOrders = async (user, { status, method, cashierId: paramCashierId, dateFrom, dateTo, page, size }) => {
+  const merchantId = merchantIdFrom(user);
+  const isCashier = user.role === Role.CASHIER;
+  const effectiveCashierId = isCashier ? user.userId : (paramCashierId ?? null);
+
+  const earliest = earliestFilterDate(new Date());
+  const fromIso = dateFrom ? new Date(`${dateFrom}T00:00:00+07:00`).toISOString() : earliest.toISOString();
+  if (dateFrom && new Date(fromIso) < earliest) {
+    throw AppError.validation([{ field: 'dateFrom', code: FieldErrorCode.TOO_SMALL, message: 'Filter paling jauh 6 bulan ke belakang (BC-39)' }]);
+  }
+  const toIso = dateTo ? new Date(new Date(`${dateTo}T00:00:00+07:00`).getTime() + 86_400_000).toISOString() : null;
+
+  const { items, total } = await repo.listOrders({
+    merchantId, cashierId: effectiveCashierId, status, method, fromIso, toIso, ...toOffset({ page, size }),
+  });
+  return { items: items.map(toOrderListItem), pageInfo: { page, size, total } };
+};
+
+/** GET /pos/orders/:orderId (POS-07/13). */
+export const getOrder = async (user, orderId) => {
+  const merchantId = merchantIdFrom(user);
+  const result = await repo.findOrderById(orderId, merchantId);
+  if (!result) throw orderNotFound();
+  if (user.role === Role.CASHIER && result.order.cashierUserId !== user.userId) throw orderNotFound();
+  return toOrder(result);
+};
+
+/** POST /pos/orders/:orderId/cancel (POS-05). */
+export const cancelOrder = async (user, orderId) => {
+  const merchantId = merchantIdFrom(user);
+  return withTransaction(async (conn) => {
+    const result = await repo.findOrderById(orderId, merchantId, conn);
+    if (!result) throw orderNotFound();
+    if (user.role === Role.CASHIER && result.order.cashierUserId !== user.userId) throw orderNotFound();
+    if (result.order.status !== 'PENDING') throw invalidTransition(`Order berstatus ${result.order.status} tidak dapat dibatalkan`);
+    if (result.order.paymentId) await cancelForOrder(conn, result.order.paymentId);
+    await repo.updateOrderStatus(orderId, { status: 'CANCELLED' }, conn);
+    await repo.releaseOrderStock(orderId, conn);
+    return toOrder(await repo.findOrderById(orderId, merchantId, conn));
+  });
+};
+
+/** POST /pos/orders/:orderId/reopen (POS-17). */
+export const reopenOrder = async (user, orderId) => {
+  const merchantId = merchantIdFrom(user);
+  const result = await repo.findOrderById(orderId, merchantId);
+  if (!result) throw orderNotFound();
+  if (user.role === Role.CASHIER && result.order.cashierUserId !== user.userId) throw orderNotFound();
+  if (result.order.status !== 'PENDING') throw new AppError(422, ErrorCode.INVALID_STATUS_TRANSITION, `Order berstatus ${result.order.status} tidak dapat dibuka kembali`);
+  return toOrder(result);
+};
+
+/** POST /pos/cart/validate (POS-02). Validasi stok & harga terkini tanpa lock. */
+export const validateCart = async (user, { items }) => {
+  const merchantId = merchantIdFrom(user);
+  const productIds = [...new Set(items.map((i) => i.productId))];
+  const products = await repo.findProductsByIds(productIds, merchantId);
+  const productMap = new Map(products.map((p) => [p.id, p]));
+
+  let valid = true;
+  const lines = items.map((item) => {
+    const p = productMap.get(item.productId);
+    if (!p) {
+      valid = false;
+      return { productId: item.productId, name: null, sellPrice: null, requested: item.quantity, available: 0, ok: false, reason: 'NOT_FOUND' };
+    }
+    if (!p.active) {
+      valid = false;
+      return { productId: item.productId, name: p.name, sellPrice: Number(p.sellPrice), requested: item.quantity, available: Number(p.stockCurrent), ok: false, reason: 'PRODUCT_INACTIVE' };
+    }
+    const available = p.unlimitedStock ? 999_999_999 : Number(p.stockCurrent);
+    const ok = p.unlimitedStock || available >= item.quantity;
+    if (!ok) valid = false;
+    return { productId: item.productId, name: p.name, sellPrice: Number(p.sellPrice), requested: item.quantity, available, ok, reason: ok ? null : 'INSUFFICIENT_STOCK' };
+  });
+  return { valid, lines };
+};
+
+/** POST /pos/orders/:orderId/refund (POS-10). OWNER only. */
+export const refundOrder = async (user, orderId, { reason }) => {
+  const merchantId = merchantIdFrom(user);
+  return withTransaction(async (conn) => {
+    const result = await repo.findOrderById(orderId, merchantId, conn);
+    if (!result) throw orderNotFound();
+    if (result.order.status !== 'PAID') throw new AppError(422, ErrorCode.INVALID_STATUS_TRANSITION, `Order berstatus ${result.order.status} tidak dapat direfund`);
+    if (!withinDaysWib(result.order.completedAt, new Date(), 7)) {
+      throw invalidTransition('Refund hanya dapat dilakukan dalam 7 hari sejak order selesai (POS-10)');
+    }
+    const now = new Date().toISOString();
+    await repo.updateOrderStatus(orderId, { status: 'REFUNDED', refundReason: reason, refundBy: user.userId, refundedAt: now }, conn);
+    await repo.refundOrderStock(orderId, user.userId, reason, conn);
+    return toOrder(await repo.findOrderById(orderId, merchantId, conn));
+  });
+};
+
+const reportRange = (dateFrom, dateTo) => {
+  const todayWib = toJakartaIso(new Date()).slice(0, 10);
+  const from = dateFrom ?? todayWib;
+  const to = dateTo ?? from;
+  const fromIso = new Date(`${from}T00:00:00+07:00`).toISOString();
+  const toIso = new Date(`${to}T00:00:00+07:00`).getTime() + 86_400_000;
+  return { fromIso, toIso: new Date(toIso).toISOString() };
+};
+
+/** GET /pos/reports/sales (POS-08/11). OWNER only. */
+export const getSalesReport = async (user, { dateFrom, dateTo }) => {
+  const merchantId = merchantIdFrom(user);
+  const { fromIso, toIso } = reportRange(dateFrom, dateTo);
+  const report = await repo.getSalesReport(merchantId, fromIso, toIso);
+  return {
+    dateFrom: dateFrom ?? toJakartaIso(fromIso).slice(0, 10),
+    dateTo: dateTo ?? toJakartaIso(fromIso).slice(0, 10),
+    ...report,
+  };
+};
+
+/** GET /pos/reports/cashiers (POS-12). OWNER only. */
+export const getCashierReport = async (user, { dateFrom, dateTo }) => {
+  const merchantId = merchantIdFrom(user);
+  const { fromIso, toIso } = reportRange(dateFrom, dateTo);
+  return repo.getCashierReport(merchantId, fromIso, toIso);
 };

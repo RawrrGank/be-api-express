@@ -5,19 +5,26 @@ import { singleFileUpload } from '../../middlewares/upload.js';
 import { validate } from '../../middlewares/validate.js';
 import * as controller from './pos.controller.js';
 import {
+  cartValidateBody,
   cashierCreateBody,
   cashierStatusBody,
   cashierUpdateBody,
   categoryBody,
+  checkoutCashBody,
+  checkoutQrisBody,
   historyQuery,
+  listOrdersQuery,
   MAX_CSV_BYTES,
   MAX_PRODUCT_IMAGE_BYTES,
+  orderIdParams,
   productBody,
   productIdParams,
   productImageParams,
   productListQuery,
   productStatusBody,
   productUpdateBody,
+  refundBody,
+  reportRangeQuery,
   stockAdjustBody,
   categoryIdParams,
   cashierIdParams,
@@ -25,11 +32,28 @@ import {
 
 const router = Router();
 
-router.use(authenticate, requireRole(Role.OWNER), requireMerchantActive);
+// authenticate + requireMerchantActive berlaku untuk semua route
+router.use(authenticate, requireMerchantActive);
+
+// === Orders — OWNER + CASHIER ===
+router.post('/cart/validate', requireRole(Role.OWNER, Role.CASHIER), requirePosActive, validate({ body: cartValidateBody }), controller.validateCart);
+router.get('/orders', requireRole(Role.OWNER, Role.CASHIER), requirePosActive, validate({ query: listOrdersQuery }), controller.listOrders);
+router.post('/orders/checkout/cash', requireRole(Role.OWNER, Role.CASHIER), requirePosActive, validate({ body: checkoutCashBody }), controller.checkoutCash);
+router.post('/orders/checkout/qris', requireRole(Role.OWNER, Role.CASHIER), requirePosActive, validate({ body: checkoutQrisBody }), controller.checkoutQris);
+router.get('/orders/:orderId', requireRole(Role.OWNER, Role.CASHIER), requirePosActive, validate({ params: orderIdParams }), controller.getOrder);
+router.get('/orders/:orderId/receipt', requireRole(Role.OWNER, Role.CASHIER), requirePosActive, validate({ params: orderIdParams }), controller.getReceipt);
+router.post('/orders/:orderId/cancel', requireRole(Role.OWNER, Role.CASHIER), requirePosActive, validate({ params: orderIdParams }), controller.cancelOrder);
+router.post('/orders/:orderId/reopen', requireRole(Role.OWNER, Role.CASHIER), requirePosActive, validate({ params: orderIdParams }), controller.reopenOrder);
+router.post('/orders/:orderId/refund', requireRole(Role.OWNER), requirePosActive, validate({ params: orderIdParams, body: refundBody }), controller.refundOrder);
+
+// === OWNER only ===
+router.use(requireRole(Role.OWNER));
 
 router.get('/status', controller.getPosStatus);
 router.post('/activate', controller.activatePos);
 router.post('/deactivate', controller.deactivatePos);
+router.get('/reports/sales', requirePosActive, validate({ query: reportRangeQuery }), controller.getSalesReport);
+router.get('/reports/cashiers', requirePosActive, validate({ query: reportRangeQuery }), controller.getCashierReport);
 
 router.use(requirePosActive);
 

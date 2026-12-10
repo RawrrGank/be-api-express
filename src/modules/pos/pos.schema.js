@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { OrderStatus, PaymentMethod } from '../../constants/enums.js';
 import { paginationQuery } from '../../utils/pagination.js';
 
 const name = z.string().trim().min(1).max(50);
@@ -71,3 +72,61 @@ export const historyQuery = paginationQuery;
 
 export const MAX_PRODUCT_IMAGE_BYTES = 2 * 1024 * 1024;
 export const MAX_CSV_BYTES = 5 * 1024 * 1024;
+
+// ---------------- Orders (M5) ----------------
+
+const cartItemInput = z.strictObject({
+  productId: uuid,
+  quantity: z.number().int().min(1),
+});
+
+const discountInput = z.strictObject({
+  type: z.enum(['NOMINAL', 'PERCENT']),
+  value: z.number().int().min(0),
+});
+
+export const cartValidateBody = z.strictObject({
+  items: z.array(cartItemInput).min(1),
+});
+
+export const checkoutCashBody = z.strictObject({
+  items: z.array(cartItemInput).min(1),
+  cashReceived: z.number().int().min(0),
+  discount: discountInput.optional(),
+  orderNote: z.string().trim().max(500).optional(),
+});
+
+export const checkoutQrisBody = z.strictObject({
+  items: z.array(cartItemInput).min(1),
+  discount: discountInput.optional(),
+  orderNote: z.string().trim().max(500).optional(),
+});
+
+export const orderIdParams = z.strictObject({ orderId: uuid });
+
+export const listOrdersQuery = paginationQuery
+  .extend({
+    status: z.enum(Object.values(OrderStatus)).optional(),
+    method: z.enum(Object.values(PaymentMethod)).optional(),
+    cashierId: uuid.optional(),
+    dateFrom: z.iso.date('Format tanggal harus YYYY-MM-DD').optional(),
+    dateTo: z.iso.date('Format tanggal harus YYYY-MM-DD').optional(),
+  })
+  .refine((q) => !q.dateFrom || !q.dateTo || q.dateFrom <= q.dateTo, {
+    path: ['dateTo'],
+    message: 'dateTo tidak boleh sebelum dateFrom',
+  });
+
+export const refundBody = z.strictObject({
+  reason: z.string().trim().min(1).max(500),
+});
+
+export const reportRangeQuery = z
+  .object({
+    dateFrom: z.iso.date('Format tanggal harus YYYY-MM-DD').optional(),
+    dateTo: z.iso.date('Format tanggal harus YYYY-MM-DD').optional(),
+  })
+  .refine((q) => !q.dateFrom || !q.dateTo || q.dateFrom <= q.dateTo, {
+    path: ['dateTo'],
+    message: 'dateTo tidak boleh sebelum dateFrom',
+  });

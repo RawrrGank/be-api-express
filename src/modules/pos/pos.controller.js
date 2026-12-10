@@ -73,3 +73,37 @@ export const getCashierLoginHistory = async (req, res) => {
   );
   return paged(res, items, pageInfo);
 };
+
+// ---------------- Orders (M5) ----------------
+
+export const checkoutCash = async (req, res) => {
+  const order = await posService.checkoutCash(req.user, req.validated.body);
+  return created(res, order, `${req.baseUrl}/orders/${order.id}`);
+};
+
+export const checkoutQris = async (req, res) => {
+  const order = await posService.checkoutQris(req.user, req.validated.body);
+  return created(res, order, `${req.baseUrl}/orders/${order.id}`);
+};
+
+export const listOrders = async (req, res) => {
+  const { items, pageInfo } = await posService.listOrders(req.user, req.validated.query);
+  return paged(res, items, pageInfo);
+};
+
+export const getOrder = async (req, res) => ok(res, await posService.getOrder(req.user, req.params.orderId));
+
+export const cancelOrder = async (req, res) => ok(res, await posService.cancelOrder(req.user, req.params.orderId));
+
+export const reopenOrder = async (req, res) => ok(res, await posService.reopenOrder(req.user, req.params.orderId));
+
+export const refundOrder = async (req, res) =>
+  ok(res, await posService.refundOrder(req.user, req.params.orderId, req.validated.body));
+
+export const validateCart = async (req, res) => ok(res, await posService.validateCart(req.user, req.validated.body));
+
+export const getReceipt = async (req, res) => ok(res, await posService.getOrder(req.user, req.params.orderId));
+
+export const getSalesReport = async (req, res) => ok(res, await posService.getSalesReport(req.user, req.validated.query));
+
+export const getCashierReport = async (req, res) => ok(res, await posService.getCashierReport(req.user, req.validated.query));

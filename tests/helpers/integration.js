@@ -161,6 +161,9 @@ export const cleanupUsers = async (createdUserIds) => {
     await query('DELETE FROM applications WHERE owner_user_id = :id', binds);
     await query('DELETE FROM login_history WHERE user_id = :id', binds);
     await query('DELETE FROM sessions WHERE user_id = :id', binds);
+    // Notifikasi di-insert oleh listener payment.succeeded & hook lain → hapus sebelum users (FK).
+    await query(`DELETE FROM notifications WHERE user_id IN (SELECT id FROM users WHERE merchant_id IN (${ofMerchant}))`, binds);
+    await query('DELETE FROM notifications WHERE user_id = :id', binds);
   }
   for (const id of createdUserIds) await query('DELETE FROM merchants WHERE owner_user_id = :id', { id });
   for (const id of createdUserIds) await query('DELETE FROM users WHERE id = :id', { id });

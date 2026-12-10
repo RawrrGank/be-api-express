@@ -21,3 +21,6 @@ eslint.config.js
 .redocly.lint-ignore.yaml
 docs/*.md
 docs/openapi.bundled.yaml
+
+docker
+docker-compose*.yml

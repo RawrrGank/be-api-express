@@ -13,7 +13,7 @@
 | M3 — Pembayaran & QRIS | ✅ Selesai | QRIS statis+dinamis, webhook SNAP HMAC/RSA, idempotensi, job expiry, Terima Pembayaran |
 | M4 — POS inti | ✅ Selesai | Katalog, stok+history, low-stock, images, CSV import, kasir full CRUD |
 | M5 — Transaksi POS | ✅ Selesai | 11/11 endpoint; discount contract DiscountInput fixed; cart validate, receipt, reports semua selesai |
-| M6 — Analitik & Notifikasi | ✅ Selesai | 4 endpoint analitik + 3 endpoint notifikasi + hooks NOTIF-05 |
+| M6 — Analitik & Notifikasi | 🟡 Fitur + test ditulis, verifikasi CI tertunda | 4 endpoint analitik + 3 endpoint notifikasi + hooks NOTIF-05. Test unit (recap) hijau; test integrasi analytics/notifications butuh Oracle+Redis → bukti hijau hanya di CI. 2 keputusan + 1 assertion retry tertunda (lihat "M6 — Status pengujian") |
 | M7 — Backoffice & Admin | ✅ Selesai | Reference module: 7 endpoint, semua mounted di /reference |
 
 ### M5 — Detail endpoint
@@ -148,7 +148,27 @@ Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (D
   - `POST /notifications/read-all` → `{ updated: int }`
   - `PATCH /notifications/{id}/read` → NotificationItem
 - **Hooks notifikasi**: backoffice.service (APPROVE/REJECT/REQUEST_REVISION) → owner; payment-events listener (payment.succeeded) → PAYMENT_RECEIVED; pos.service deductStock → LOW_STOCK
-- **DoD**: analitik hanya SUCCESS (BC-40); WIB timezone via FROM_TZ(...) AT TIME ZONE 'Asia/Jakarta'; retry 3x di sendNotification; semua test lama lulus 134/134.
+- **DoD**: analitik hanya SUCCESS/order PAID (BC-40); WIB timezone via FROM_TZ(...) AT TIME ZONE 'Asia/Jakarta'; retry 3x di sendNotification.
+
+#### M6 — Status pengujian & keputusan tertunda
+
+**Test M6 sudah ditulis** (per 2026-12-11). Status verifikasi:
+
+| Test | File | Lapisan | Butuh infra | Terverifikasi hijau |
+|---|---|---|---|---|
+| Rekap PDF/CSV (struktur, kosong, non-ASCII) | `tests/unit/recap-pdf.test.js` | unit | ❌ | ✅ lokal (4/4) |
+| Agregasi analitik: batas WIB + BC-40 (SUCCESS only) + busy-hours + by-source + export + 401/403/422 | `tests/integration/analytics.test.js` | integrasi | ✅ Oracle+Redis | ⏳ hanya di CI |
+| Notifikasi: list/unreadOnly/pagination, mark-read + isolasi 404, read-all, 401, fire-and-forget NOTIF-05, hook payment.succeeded | `tests/integration/notifications.test.js` | integrasi | ✅ Oracle+Redis | ⏳ hanya di CI |
+
+> ⚠️ **Ketergantungan Oracle/Redis (jawaban: ya, tak bisa 100% dituntaskan tanpa infra).** Dua test integrasi di atas memakai Oracle+Redis nyata (sama seperti `payments`/`pos`). Di lingkungan tanpa infra, `initInfra()` **melewati suite secara anggun** (tidak gagal), jadi belum pernah dibuktikan hijau di luar CI. **Bukti hijau = jalankan CI `quality-test` atau `npm test` lokal dengan container Oracle+Redis hidup.** Bagian ini belum boleh dianggap "done" sampai CI hijau.
+>
+> Perbaikan pendukung: `tests/helpers/integration.js#cleanupUsers` kini menghapus baris `notifications` sebelum `users` — wajib karena listener `payment.succeeded` menyisipkan notifikasi; tanpa ini seluruh suite integrasi (termasuk `payments`) akan gagal FK saat teardown.
+
+**Masih outstanding / perlu keputusan tim:**
+- **Assertion jumlah retry NOTIF-05 (3×)** — test saat ini hanya membuktikan error ditelan (tak menggagalkan pemanggil), bukan tepat 3× percobaan. Butuh module-mock `node:test` pada `notifications.repository` (lapisan unit). Belum ditulis.
+- **Keputusan: `APPLICATION_SUBMITTED` & `APPLICATION_IN_REVIEW` tidak di-emit** — enum/kontrak mendefinisikannya (NOTIF-01) tapi belum ada hook di onboarding submit / backoffice claim. Implementasikan hook atau hapus dari scope kontrak.
+- **Keputusan: penjualan tunai POS tidak memicu `PAYMENT_RECEIVED`** — `createCashForOrder` tidak meng-emit `payment.succeeded` (hanya alur QRIS/webhook). Dianggap wajar (kasir sendiri yang input), **dikonfirmasi sebagai keputusan desain**, bukan bug.
+- **Catatan konsistensi (belum diubah)**: `last7DaysTotal` memakai jendela `>= daysAgo(7)` (8 batas hari WIB) sedangkan grafik `daily` menampilkan 7 bar (hari-6..hari ini) → total headline bisa > jumlah bar. Perlu keputusan definisi "7 hari" sebelum diselaraskan.
 
 ### M7 — Backoffice & Admin `[A]`
 - **Komponen**: `/reference/*` baca (semua) + manage SUPER_ADMIN (`business-types`, `cities`, `mdr-tariffs`); suspend/unsuspend sudah di M2.

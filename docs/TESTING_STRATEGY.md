@@ -26,6 +26,8 @@
 | **Transisi status tak sah (BC-06/22)** | State machine bocor | Unit: tabel transisi. Integrasi: transisi ilegal → **409 INVALID_STATUS_TRANSITION** |
 | **APPROVE tidak atomik (QR-01)** | Merchant ACTIVE tanpa QRIS / sebaliknya | Integrasi: gagal di tengah → **rollback** penuh (tak ada sisa parsial) |
 | **Refund di luar 7 hari WIB (POS-10)** | Refund tak sah | Unit: window WIB. Integrasi: hari ke-8 → ditolak |
+| **Analitik salah agregasi (BC-40 / batas WIB)** | Angka dashboard/rekap keliru | Integrasi `analytics.test.js`: hanya SUCCESS dihitung; transaksi seberang tengah malam WIB dikelompokkan ke hari/jam WIB yang benar (repo level, deterministik) |
+| **Notifikasi bocor lintas-user / gagal diam-diam** | Notif user lain terbaca; error notif menggagalkan transaksi | Integrasi `notifications.test.js`: PATCH notif milik user lain → **404**; `sendNotification` userId invalid → ditelan (fire-and-forget NOTIF-05); hook `payment.succeeded` → PAYMENT_RECEIVED |
 | **Drift kontrak** | Klien web/mobile rusak | Statis: `redocly lint`. Integrasi: validasi bentuk respons terhadap schema kontrak |
 | **Rahasia bocor** | Kredensial di repo | Statis: **gitleaks** gate |
 

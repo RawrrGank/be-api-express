@@ -1,0 +1,73 @@
+# Stack produksi: API + Oracle Free + Redis.
+# Pemakaian (di VPS): docker compose -f docker-compose.prod.yml up -d --build
+# Variabel dibaca dari .env di folder ini (DB_USER, DB_PASSWORD, ORACLE_PWD, REDIS_PASSWORD, dst).
+services:
+  api:
+    build: .
+    image: be-wondr-merchant:latest
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      DB_CONNECT_STRING: oracle:1521/FREEPDB1
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
+    ports:
+      # Hanya bisa diakses dari VPS sendiri; publik lewat Nginx (HTTPS).
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      oracle:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  oracle:
+    image: ${ORACLE_IMAGE:-container-registry.oracle.com/database/free:latest}
+    container_name: oracle-free
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:1521:1521" # hanya dari server itu sendiri (akses admin lewat SSH tunnel)
+    environment:
+      ORACLE_PWD: ${ORACLE_PWD}
+      ORACLE_CHARACTERSET: AL32UTF8
+      TZ: Asia/Jakarta
+      APP_DB_USER: ${DB_USER}
+      APP_DB_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - oradata:/opt/oracle/oradata
+      # Membuat user aplikasi (DB_USER) otomatis bila belum ada
+      - ./docker/oracle/startup:/opt/oracle/scripts/startup:ro
+    healthcheck:
+      # Sehat = user aplikasi sudah bisa login ke FREEPDB1 (bukan sekadar DB terbuka)
+      test: [ "CMD-SHELL", "echo \"select 'HEALTH'||'_OK' from dual;\" | sqlplus -s -L \"$$APP_DB_USER/$$APP_DB_PASSWORD@//localhost:1521/FREEPDB1\" | grep -q HEALTH_OK" ]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 180s
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: [ "redis-server", "--requirepass", "${REDIS_PASSWORD}", "--appendonly", "yes" ]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: [ "CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping | grep PONG" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+volumes:
+  oradata:
+  redis-data:

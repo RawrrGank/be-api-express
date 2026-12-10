@@ -10,6 +10,7 @@ import { toOffset } from '../../utils/pagination.js';
 import { buildDynamicEmv } from '../../utils/qris.js';
 import { isUniqueViolation } from '../../utils/sql.js';
 import * as merchantRepo from '../merchant/merchant.repository.js';
+import * as posRepo from '../pos/pos.repository.js';
 import * as qrisRepo from '../qris/qris.repository.js';
 import {
   computeMdr,
@@ -203,12 +204,13 @@ export const settleSuccess = async (conn, payment, { referenceNo, paidAtIso, iss
   ];
 };
 
-/** PENDING → EXPIRED / CANCELLED; order tertaut ikut (BC-34). */
+/** PENDING → EXPIRED / CANCELLED; order tertaut ikut (BC-34). Stok reservasi POS dilepas. */
 export const closePayment = async (conn, payment, status) => {
   const changed = await repo.markPaymentClosed(payment.id, status, conn);
   if (!changed) return null;
   if (payment.orderId) {
     await repo.updateLinkedOrderStatus(payment.orderId, status === P.EXPIRED ? 'EXPIRED' : 'CANCELLED', conn);
+    await posRepo.releaseOrderStock(payment.orderId, conn);
   }
   return [
     status === P.EXPIRED ? 'payment.expired' : 'payment.cancelled',

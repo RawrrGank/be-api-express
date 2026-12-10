@@ -7,7 +7,8 @@ import {
   parseProductCsvRow,
 } from '../../src/modules/pos/pos.csv.js';
 import { cashierUsername } from '../../src/modules/pos/pos.service.js';
-import { productBody, productUpdateBody, stockAdjustBody } from '../../src/modules/pos/pos.schema.js';
+import { cartValidateBody, checkoutCashBody, checkoutQrisBody, listOrdersQuery, productBody, productUpdateBody, refundBody, reportRangeQuery, stockAdjustBody } from '../../src/modules/pos/pos.schema.js';
+import { withinDaysWib } from '../../src/utils/datetime.js';
 
 describe('M4 POS schema', () => {
   it('menerima produk valid dan menolak nilai uang/stok di luar batas tabel', () => {
@@ -114,5 +115,100 @@ describe('M4 username kasir', () => {
     assert.equal(cashierUsername('a1b2', 'Dewi Sari', 2), 'a1b2.dewi.sari.2');
     assert.equal(cashierUsername('a1b2', 'Éka', 1), 'a1b2.eka');
     assert.ok(cashierUsername('a1b2', 'Nama '.repeat(20)).length <= 50);
+  });
+});
+
+// ---------------- M5 Order Tests ----------------
+
+describe('M5 checkout schema', () => {
+  it('menerima checkout tunai valid dan menolak tanpa items atau cashReceived negatif', () => {
+    const valid = checkoutCashBody.safeParse({
+      items: [{ productId: '00000000-0000-4000-8000-000000000001', quantity: 2 }],
+      cashReceived: 50_000,
+    });
+    assert.equal(valid.success, true);
+    assert.equal(valid.data.discount, undefined);
+
+    assert.equal(checkoutCashBody.safeParse({ items: [], cashReceived: 10_000 }).success, false, 'items kosong ditolak');
+    assert.equal(checkoutCashBody.safeParse({ items: [{ productId: '00000000-0000-4000-8000-000000000001', quantity: 1 }] }).success, false, 'cashReceived wajib');
+  });
+
+  it('menerima checkout QRIS valid; discount dan orderNote opsional', () => {
+    const valid = checkoutQrisBody.safeParse({
+      items: [{ productId: '00000000-0000-4000-8000-000000000001', quantity: 1 }],
+      discount: { type: 'NOMINAL', value: 5_000 },
+      orderNote: 'Tanpa gula',
+    });
+    assert.equal(valid.success, true);
+    assert.deepEqual(valid.data.discount, { type: 'NOMINAL', value: 5_000 });
+    assert.equal(valid.data.orderNote, 'Tanpa gula');
+
+    // discount PERCENT juga valid
+    assert.equal(checkoutQrisBody.safeParse({
+      items: [{ productId: '00000000-0000-4000-8000-000000000001', quantity: 1 }],
+      discount: { type: 'PERCENT', value: 10 },
+    }).success, true);
+
+    // discount flat integer ditolak (kontrak baru: wajib object)
+    assert.equal(checkoutQrisBody.safeParse({
+      items: [{ productId: '00000000-0000-4000-8000-000000000001', quantity: 1 }],
+      discount: 5_000,
+    }).success, false, 'discount flat integer ditolak');
+
+    assert.equal(checkoutQrisBody.safeParse({ items: [{ productId: '00000000-0000-4000-8000-000000000001', quantity: 0 }] }).success, false, 'quantity 0 ditolak');
+  });
+
+  it('validasi refundBody: reason wajib min 1 char', () => {
+    assert.equal(refundBody.safeParse({ reason: 'Barang rusak' }).success, true);
+    assert.equal(refundBody.safeParse({ reason: '' }).success, false, 'alasan kosong ditolak');
+    assert.equal(refundBody.safeParse({}).success, false, 'reason wajib ada');
+  });
+
+  it('listOrdersQuery menolak dateTo sebelum dateFrom', () => {
+    const invalid = listOrdersQuery.safeParse({ dateFrom: '2026-12-10', dateTo: '2026-12-01' });
+    assert.equal(invalid.success, false);
+    const valid = listOrdersQuery.safeParse({ dateFrom: '2026-12-01', dateTo: '2026-12-10' });
+    assert.equal(valid.success, true);
+  });
+});
+
+describe('M5 validasi keranjang dan laporan', () => {
+  it('cartValidateBody menerima items dan menolak quantity 0', () => {
+    const valid = cartValidateBody.safeParse({
+      items: [{ productId: '00000000-0000-4000-8000-000000000001', quantity: 2 }],
+    });
+    assert.equal(valid.success, true);
+    assert.equal(cartValidateBody.safeParse({ items: [] }).success, false, 'items kosong ditolak');
+    assert.equal(cartValidateBody.safeParse({ items: [{ productId: '00000000-0000-4000-8000-000000000001', quantity: 0 }] }).success, false, 'quantity 0 ditolak');
+  });
+
+  it('checkoutCashBody menerima discount NOMINAL dan PERCENT', () => {
+    const base = { items: [{ productId: '00000000-0000-4000-8000-000000000001', quantity: 1 }], cashReceived: 50_000 };
+    assert.equal(checkoutCashBody.safeParse({ ...base, discount: { type: 'NOMINAL', value: 1_000 } }).success, true);
+    assert.equal(checkoutCashBody.safeParse({ ...base, discount: { type: 'PERCENT', value: 10 } }).success, true);
+    assert.equal(checkoutCashBody.safeParse({ ...base, discount: 1_000 }).success, false, 'flat integer ditolak');
+    assert.equal(checkoutCashBody.safeParse({ ...base, discount: { type: 'INVALID', value: 10 } }).success, false, 'tipe tidak valid ditolak');
+  });
+
+  it('reportRangeQuery menolak dateTo sebelum dateFrom', () => {
+    assert.equal(reportRangeQuery.safeParse({ dateFrom: '2026-12-01', dateTo: '2026-12-10' }).success, true);
+    assert.equal(reportRangeQuery.safeParse({}).success, true, 'tanpa parameter valid');
+    assert.equal(reportRangeQuery.safeParse({ dateFrom: '2026-12-10', dateTo: '2026-12-01' }).success, false, 'dateTo < dateFrom ditolak');
+  });
+});
+
+describe('M5 jendela refund WIB (POS-10)', () => {
+  it('memperbolehkan refund dalam 7 hari kalender WIB', () => {
+    // completedAt = hari ini WIB, refund sekarang → masih boleh
+    const now = new Date();
+    assert.equal(withinDaysWib(now, now, 7), true, 'hari yang sama boleh');
+
+    // completedAt = 7 hari yang lalu (awal hari WIB) → masih dalam batas
+    const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+    assert.equal(withinDaysWib(sevenDaysAgo, now, 7), true, '7 hari masih boleh');
+
+    // completedAt = 8 hari yang lalu → sudah melewati batas
+    const eightDaysAgo = new Date(now.getTime() - 8 * 24 * 60 * 60 * 1000);
+    assert.equal(withinDaysWib(eightDaysAgo, now, 7), false, '8 hari sudah terlambat');
   });
 });

@@ -346,4 +346,198 @@ describe('M4 POS (integrasi)', { skip: !infraReady && 'Oracle/Redis tidak tersed
       403,
     );
   });
+
+  // === M5: POS Orders ===
+
+  const createCashier = async (owner) => {
+    const res = await api(owner.token).post('/pos/cashiers').send({ name: `Kasir ${uniq()}` });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    const login = await api().post('/auth/cashier/login').send({
+      username: res.body.data.cashier.username,
+      password: res.body.data.initialPassword,
+    });
+    assert.equal(login.status, 200);
+    return { ...res.body.data.cashier, token: login.body.data.tokens.accessToken };
+  };
+
+  const ownerWithPos = async () => {
+    const owner = await ownerWithMerchant();
+    await activate(owner);
+    const category = await createCategory(owner);
+    return { owner, category };
+  };
+
+  const addProductWithStock = async (owner, categoryId, stock, overrides = {}) => {
+    return createProduct(owner, categoryId, { initialStock: stock, ...overrides });
+  };
+
+  it('checkout tunai: PAID langsung, stok berkurang, kembalian dihitung, error CASH_INSUFFICIENT dan stok habis', async () => {
+    const { owner, category } = await ownerWithPos();
+    const product = await addProductWithStock(owner, category.id, 10, { sellPrice: 15_000 });
+
+    const res = await api(owner.token).post('/pos/orders/checkout/cash').send({
+      items: [{ productId: product.id, quantity: 2 }],
+      cashReceived: 50_000,
+    });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    const order = res.body.data;
+    assert.equal(order.status, 'PAID');
+    assert.equal(order.method, 'CASH');
+    assert.equal(order.grossTotal, 30_000);
+    assert.equal(order.netTotal, 30_000);
+    assert.equal(order.cashReceived, 50_000);
+    assert.equal(order.change, 20_000);
+    assert.ok(/^TRX-\d{8}-\d{4}$/.test(order.orderNumber), `format nomor order salah: ${order.orderNumber}`);
+    assert.equal(order.items.length, 1);
+    assert.equal(order.items[0].quantity, 2);
+
+    const stock = await api(owner.token).get(`/pos/products/${product.id}`);
+    assert.equal(stock.body.data.stockCurrent, 8);
+
+    const insufficient = await api(owner.token).post('/pos/orders/checkout/cash').send({
+      items: [{ productId: product.id, quantity: 1 }],
+      cashReceived: 1_000,
+    });
+    assert.equal(insufficient.status, 422);
+    assert.equal(insufficient.body.error.code, 'CASH_INSUFFICIENT');
+
+    const outOfStock = await api(owner.token).post('/pos/orders/checkout/cash').send({
+      items: [{ productId: product.id, quantity: 100 }],
+      cashReceived: 9_999_999,
+    });
+    assert.equal(outOfStock.status, 422);
+    assert.equal(outOfStock.body.error.code, 'INSUFFICIENT_STOCK');
+  });
+
+  it('checkout QRIS: PENDING + QR, stok berkurang, cancel-then-reopen mengembalikan QR yang sama', async () => {
+    const { owner, category } = await ownerWithPos();
+    const product = await addProductWithStock(owner, category.id, 5, { sellPrice: 20_000 });
+
+    const res = await api(owner.token).post('/pos/orders/checkout/qris').send({
+      items: [{ productId: product.id, quantity: 1 }],
+    });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    const order = res.body.data;
+    assert.equal(order.status, 'PENDING');
+    assert.equal(order.method, 'QRIS');
+    assert.ok(order.payment?.qrString, 'qrString harus ada');
+
+    const stockAfter = (await api(owner.token).get(`/pos/products/${product.id}`)).body.data.stockCurrent;
+    assert.equal(stockAfter, 4, 'stok harus berkurang meski PENDING');
+
+    const reopen = await api(owner.token).post(`/pos/orders/${order.id}/reopen`);
+    assert.equal(reopen.status, 200);
+    assert.equal(reopen.body.data.payment?.qrString, order.payment.qrString, 'QR string harus sama');
+
+    const cancel = await api(owner.token).post(`/pos/orders/${order.id}/cancel`);
+    assert.equal(cancel.status, 200);
+    assert.equal(cancel.body.data.status, 'CANCELLED');
+
+    const stockRestored = (await api(owner.token).get(`/pos/products/${product.id}`)).body.data.stockCurrent;
+    assert.equal(stockRestored, 5, 'stok harus kembali setelah cancel');
+
+    const reopenCancelled = await api(owner.token).post(`/pos/orders/${order.id}/reopen`);
+    assert.equal(reopenCancelled.status, 422);
+  });
+
+  it('list orders: OWNER lihat semua, CASHIER hanya miliknya, filter status', async () => {
+    const { owner, category } = await ownerWithPos();
+    const cashier = await createCashier(owner);
+    const product = await addProductWithStock(owner, category.id, 20, { sellPrice: 5_000 });
+
+    await api(owner.token).post('/pos/orders/checkout/cash').send({
+      items: [{ productId: product.id, quantity: 1 }],
+      cashReceived: 5_000,
+    });
+    await api(cashier.token).post('/pos/orders/checkout/cash').send({
+      items: [{ productId: product.id, quantity: 1 }],
+      cashReceived: 5_000,
+    });
+
+    const ownerList = await api(owner.token).get('/pos/orders');
+    assert.equal(ownerList.status, 200);
+    assert.ok(ownerList.body.data.items.length >= 2, 'owner harus lihat semua order merchant');
+
+    const cashierList = await api(cashier.token).get('/pos/orders');
+    assert.equal(cashierList.status, 200);
+    const cashierOrders = cashierList.body.data.items;
+    assert.ok(cashierOrders.length >= 1, 'kasir harus lihat ordernya sendiri');
+    assert.ok(
+      cashierOrders.every((o) => o.cashierName != null),
+      'setiap order kasir harus punya cashierName',
+    );
+
+    const paidFilter = await api(owner.token).get('/pos/orders?status=PAID');
+    assert.equal(paidFilter.status, 200);
+    assert.ok(paidFilter.body.data.items.every((o) => o.status === 'PAID'));
+  });
+
+  it('get order: detail lengkap; CASHIER 404 jika bukan miliknya', async () => {
+    const { owner, category } = await ownerWithPos();
+    const cashierA = await createCashier(owner);
+    const cashierB = await createCashier(owner);
+    const product = await addProductWithStock(owner, category.id, 10, { sellPrice: 8_000 });
+
+    const orderRes = await api(cashierA.token).post('/pos/orders/checkout/cash').send({
+      items: [{ productId: product.id, quantity: 1 }],
+      cashReceived: 10_000,
+    });
+    assert.equal(orderRes.status, 201);
+    const orderId = orderRes.body.data.id;
+
+    const ownerGet = await api(owner.token).get(`/pos/orders/${orderId}`);
+    assert.equal(ownerGet.status, 200);
+    assert.equal(ownerGet.body.data.items.length, 1);
+
+    const cashierAGet = await api(cashierA.token).get(`/pos/orders/${orderId}`);
+    assert.equal(cashierAGet.status, 200);
+
+    const cashierBGet = await api(cashierB.token).get(`/pos/orders/${orderId}`);
+    assert.equal(cashierBGet.status, 404, 'kasir lain tidak boleh lihat order bukan miliknya');
+  });
+
+  it('refund order: PAID→REFUNDED, stok kembali, error >7 hari dan error jika bukan PAID', async () => {
+    const { owner, category } = await ownerWithPos();
+    const cashier = await createCashier(owner);
+    const product = await addProductWithStock(owner, category.id, 10, { sellPrice: 10_000 });
+
+    const orderRes = await api(cashier.token).post('/pos/orders/checkout/cash').send({
+      items: [{ productId: product.id, quantity: 2 }],
+      cashReceived: 20_000,
+    });
+    assert.equal(orderRes.status, 201);
+    const orderId = orderRes.body.data.id;
+
+    const cashierRefund = await api(cashier.token).post(`/pos/orders/${orderId}/refund`).send({ reason: 'Test' });
+    assert.equal(cashierRefund.status, 403, 'CASHIER tidak boleh refund');
+
+    const refund = await api(owner.token).post(`/pos/orders/${orderId}/refund`).send({ reason: 'Produk rusak' });
+    assert.equal(refund.status, 200, JSON.stringify(refund.body));
+    assert.equal(refund.body.data.status, 'REFUNDED');
+    assert.ok(refund.body.data.refundReason);
+    assert.ok(refund.body.data.refundedAt);
+
+    const stockAfterRefund = (await api(owner.token).get(`/pos/products/${product.id}`)).body.data.stockCurrent;
+    assert.equal(stockAfterRefund, 10, 'stok harus kembali setelah refund');
+
+    const doubleRefund = await api(owner.token).post(`/pos/orders/${orderId}/refund`).send({ reason: 'Lagi' });
+    assert.equal(doubleRefund.status, 422, 'refund order yang sudah REFUNDED harus gagal');
+
+    const expiredOrderId = randomUUID();
+    await query(
+      `INSERT INTO orders (id, merchant_id, cashier_user_id, order_number, status, method, gross_total, net_total, completed_at)
+       VALUES (:id, :merchantId, :cashierId, :orderNumber, 'PAID', 'CASH', 10000, 10000,
+         SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '8' DAY)`,
+      {
+        id: expiredOrderId,
+        merchantId: owner.merchantId,
+        cashierId: cashier.id,
+        orderNumber: `TRX-OLD-${uniq()}`,
+      },
+    );
+    const tooLate = await api(owner.token).post(`/pos/orders/${expiredOrderId}/refund`).send({ reason: 'Terlambat' });
+    assert.equal(tooLate.status, 409);
+    assert.equal(tooLate.body.error.code, 'INVALID_STATUS_TRANSITION');
+    await query('DELETE FROM orders WHERE id = :id', { id: expiredOrderId });
+  });
 });

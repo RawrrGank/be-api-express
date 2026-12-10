@@ -1,5 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import { query } from '../../lib/oracle.js';
-import { exec, isoUtc, NOW_UTC } from '../../utils/sql.js';
+import { exec, isoUtc, NOW_UTC, toUtcParam, utcParam } from '../../utils/sql.js';
 
 const CATEGORY_COLUMNS = `c.id, c.merchant_id, c.name, ${isoUtc('c.created_at')} AS created_at`;
 const PRODUCT_COLUMNS = `
@@ -319,15 +320,15 @@ export const setProductImagePosition = async (imageId, position, conn) => {
 };
 
 export const insertStockHistory = async (
-  { id, productId, merchantId, type, quantity, stockBefore, stockAfter, actor, note },
+  { id, productId, merchantId, type, quantity, stockBefore, stockAfter, actor, note, orderId = null },
   conn,
 ) => {
   await exec(
     conn,
     `INSERT INTO stock_history
-       (id, product_id, merchant_id, movement_type, quantity, stock_before, stock_after, actor, note)
-     VALUES (:id, :productId, :merchantId, :type, :quantity, :stockBefore, :stockAfter, :actor, :note)`,
-    { id, productId, merchantId, type, quantity, stockBefore, stockAfter, actor, note: note ?? null },
+       (id, product_id, merchant_id, movement_type, quantity, stock_before, stock_after, actor, note, order_id)
+     VALUES (:id, :productId, :merchantId, :type, :quantity, :stockBefore, :stockAfter, :actor, :note, :orderId)`,
+    { id, productId, merchantId, type, quantity, stockBefore, stockAfter, actor, note: note ?? null, orderId },
   );
 };
 
@@ -508,4 +509,370 @@ export const deactivateCashiers = async (merchantId, conn) => {
     );
   }
   return ids;
+};
+
+// ---------------- Orders (M5) ----------------
+
+/** Baca batch produk tanpa lock; untuk validasi keranjang read-only. */
+export const findProductsByIds = async (productIds, merchantId) => {
+  if (!productIds.length) return [];
+  const binds = { merchantId };
+  const placeholders = productIds.map((id, i) => {
+    binds[`id${i}`] = id;
+    return `:id${i}`;
+  });
+  const { rows } = await query(
+    `SELECT ${PRODUCT_COLUMNS} FROM products p
+     WHERE p.merchant_id = :merchantId AND p.id IN (${placeholders.join(', ')})`,
+    binds,
+  );
+  return rows.map(toProductRow);
+};
+
+/** Lock batch produk dalam transaksi; mencegah race condition stok saat checkout. */
+export const findProductsForCheckout = async (productIds, merchantId, conn) => {
+  if (!productIds.length) return [];
+  const binds = { merchantId };
+  const placeholders = productIds.map((id, i) => {
+    binds[`id${i}`] = id;
+    return `:id${i}`;
+  });
+  const { rows } = await exec(
+    conn,
+    `SELECT ${PRODUCT_COLUMNS} FROM products p
+     WHERE p.merchant_id = :merchantId AND p.id IN (${placeholders.join(', ')})
+     FOR UPDATE OF p.stock_current`,
+    binds,
+  );
+  return rows.map(toProductRow);
+};
+
+/** Nomor urut harian berikutnya untuk order_number TRX-YYYYMMDD-NNNN. */
+export const nextOrderSeq = async (merchantId, prefix, conn) => {
+  const { rows } = await exec(
+    conn,
+    `SELECT NVL(MAX(TO_NUMBER(SUBSTR(order_number, :prefixLen + 1))), 0) + 1 AS next_seq
+     FROM orders WHERE merchant_id = :merchantId AND order_number LIKE :prefixPat`,
+    { merchantId, prefixLen: prefix.length, prefixPat: `${prefix}%` },
+  );
+  return Number(rows[0].NEXT_SEQ);
+};
+
+export const insertOrder = async (
+  { id, merchantId, cashierUserId, orderNumber, status, method, grossTotal, discount, netTotal,
+    cashReceived, changeAmount, note, completedAt },
+  conn,
+) => {
+  await exec(
+    conn,
+    `INSERT INTO orders
+       (id, merchant_id, cashier_user_id, order_number, status, method, gross_total, discount, net_total,
+        cash_received, change_amount, note, completed_at)
+     VALUES
+       (:id, :merchantId, :cashierUserId, :orderNumber, :status, :method, :grossTotal, :discount, :netTotal,
+        :cashReceived, :changeAmount, :note, ${completedAt ? utcParam('completedAt') : 'NULL'})`,
+    {
+      id, merchantId, cashierUserId: cashierUserId ?? null, orderNumber, status, method,
+      grossTotal, discount, netTotal, cashReceived: cashReceived ?? null,
+      changeAmount: changeAmount ?? null, note: note ?? null,
+      ...(completedAt ? { completedAt: toUtcParam(completedAt) } : {}),
+    },
+  );
+};
+
+export const insertOrderItems = async (orderId, items, conn) => {
+  for (const item of items) {
+    await exec(
+      conn,
+      `INSERT INTO order_items (id, order_id, product_id, name, sell_price, cost_price, quantity, unit, line_total)
+       VALUES (:id, :orderId, :productId, :name, :sellPrice, :costPrice, :quantity, :unit, :lineTotal)`,
+      {
+        id: item.id,
+        orderId,
+        productId: item.productId ?? null,
+        name: item.name,
+        sellPrice: item.sellPrice,
+        costPrice: item.costPrice ?? null,
+        quantity: item.quantity,
+        unit: item.unit ?? null,
+        lineTotal: item.lineTotal,
+      },
+    );
+  }
+};
+
+export const setOrderPaymentId = async (orderId, paymentId, conn) => {
+  await exec(conn, `UPDATE orders SET payment_id = :paymentId WHERE id = :orderId`, { orderId, paymentId });
+};
+
+const ORDER_COLS = `
+  o.id, o.order_number, o.cashier_user_id, o.payment_id, o.status, o.method,
+  o.gross_total, o.discount, o.net_total, o.cash_received, o.change_amount,
+  o.note, o.refund_reason, o.refund_by,
+  ${isoUtc('o.created_at')} AS created_at,
+  ${isoUtc('o.completed_at')} AS completed_at,
+  ${isoUtc('o.refunded_at')} AS refunded_at,
+  u.name AS cashier_name,
+  p.status AS payment_status,
+  p.qr_string AS payment_qr_string,
+  ${isoUtc('p.validity_period')} AS payment_validity`;
+
+const toOrderRow = (r) =>
+  r && {
+    id: r.ID,
+    orderNumber: r.ORDER_NUMBER,
+    cashierUserId: r.CASHIER_USER_ID,
+    paymentId: r.PAYMENT_ID,
+    status: r.STATUS,
+    method: r.METHOD,
+    grossTotal: r.GROSS_TOTAL,
+    discount: r.DISCOUNT,
+    netTotal: r.NET_TOTAL,
+    cashReceived: r.CASH_RECEIVED,
+    changeAmount: r.CHANGE_AMOUNT,
+    note: r.NOTE,
+    refundReason: r.REFUND_REASON,
+    createdAt: r.CREATED_AT,
+    completedAt: r.COMPLETED_AT,
+    refundedAt: r.REFUNDED_AT,
+    cashierName: r.CASHIER_NAME,
+    paymentStatus: r.PAYMENT_STATUS,
+    paymentQrString: r.PAYMENT_QR_STRING,
+    paymentValidityPeriod: r.PAYMENT_VALIDITY,
+  };
+
+const toOrderItemRow = (r) => ({
+  id: r.ID,
+  productId: r.PRODUCT_ID,
+  name: r.NAME,
+  sellPrice: r.SELL_PRICE,
+  costPrice: r.COST_PRICE,
+  quantity: r.QUANTITY,
+  unit: r.UNIT,
+  lineTotal: r.LINE_TOTAL,
+});
+
+export const findOrderById = async (orderId, merchantId, conn = null) => {
+  const orderResult = await exec(
+    conn,
+    `SELECT ${ORDER_COLS}
+     FROM orders o
+     LEFT JOIN users u ON u.id = o.cashier_user_id
+     LEFT JOIN payments p ON p.id = o.payment_id
+     WHERE o.id = :orderId AND o.merchant_id = :merchantId`,
+    { orderId, merchantId },
+  );
+  const order = toOrderRow(orderResult.rows[0]);
+  if (!order) return null;
+  const itemsResult = await exec(
+    conn,
+    `SELECT id, product_id, name, sell_price, cost_price, quantity, unit, line_total
+     FROM order_items WHERE order_id = :orderId ORDER BY id`,
+    { orderId },
+  );
+  return { order, items: itemsResult.rows.map(toOrderItemRow) };
+};
+
+export const listOrders = async ({ merchantId, cashierId, status, method, fromIso, toIso, offset, limit }) => {
+  const clauses = ['o.merchant_id = :merchantId'];
+  const binds = { merchantId };
+  if (cashierId) { clauses.push('o.cashier_user_id = :cashierId'); binds.cashierId = cashierId; }
+  if (status) { clauses.push('o.status = :status'); binds.status = status; }
+  if (method) { clauses.push('o.method = :method'); binds.method = method; }
+  if (fromIso) { clauses.push(`o.created_at >= ${utcParam('fromIso')}`); binds.fromIso = toUtcParam(fromIso); }
+  if (toIso) { clauses.push(`o.created_at < ${utcParam('toIso')}`); binds.toIso = toUtcParam(toIso); }
+  const where = clauses.join(' AND ');
+  const [{ rows }, count] = await Promise.all([
+    query(
+      `SELECT o.id, o.order_number, o.status, o.method, o.net_total,
+              ${isoUtc('o.created_at')} AS created_at, u.name AS cashier_name
+       FROM orders o LEFT JOIN users u ON u.id = o.cashier_user_id
+       WHERE ${where}
+       ORDER BY o.created_at DESC, o.id DESC OFFSET :offset ROWS FETCH NEXT :limit ROWS ONLY`,
+      { ...binds, offset, limit },
+    ),
+    query(`SELECT COUNT(*) AS n FROM orders o WHERE ${where}`, binds),
+  ]);
+  return {
+    items: rows.map((r) => ({
+      id: r.ID,
+      orderNumber: r.ORDER_NUMBER,
+      status: r.STATUS,
+      method: r.METHOD,
+      netTotal: r.NET_TOTAL,
+      cashierName: r.CASHIER_NAME,
+      createdAt: r.CREATED_AT,
+    })),
+    total: Number(count.rows[0].N),
+  };
+};
+
+export const updateOrderStatus = async (orderId, { status, refundReason, refundBy, refundedAt }, conn) => {
+  const setClauses = ['status = :status'];
+  const binds = { orderId, status };
+  if (refundReason != null) { setClauses.push('refund_reason = :refundReason'); binds.refundReason = refundReason; }
+  if (refundBy != null) { setClauses.push('refund_by = :refundBy'); binds.refundBy = refundBy; }
+  if (refundedAt != null) {
+    setClauses.push(`refunded_at = ${utcParam('refundedAt')}`);
+    binds.refundedAt = toUtcParam(refundedAt);
+  }
+  await exec(conn, `UPDATE orders SET ${setClauses.join(', ')} WHERE id = :orderId`, binds);
+};
+
+/** Kembalikan stok order yang sudah PAID (REFUND movement). */
+export const refundOrderStock = async (orderId, actor, note, conn) => {
+  const { rows } = await exec(
+    conn,
+    `SELECT oi.product_id, oi.quantity, o.merchant_id, p.stock_current, p.unlimited_stock
+     FROM order_items oi
+     JOIN orders o ON o.id = oi.order_id
+     JOIN products p ON p.id = oi.product_id
+     WHERE oi.order_id = :orderId AND oi.product_id IS NOT NULL
+     FOR UPDATE OF p.stock_current`,
+    { orderId },
+  );
+  for (const r of rows) {
+    if (r.UNLIMITED_STOCK === 1) continue;
+    const productId = r.PRODUCT_ID;
+    const qty = Number(r.QUANTITY);
+    const merchantId = r.MERCHANT_ID;
+    const stockBefore = Number(r.STOCK_CURRENT);
+    const stockAfter = stockBefore + qty;
+    await exec(conn, `UPDATE products SET stock_current = :stockAfter, updated_at = ${NOW_UTC} WHERE id = :productId`, { stockAfter, productId });
+    await exec(
+      conn,
+      `INSERT INTO stock_history
+         (id, product_id, merchant_id, movement_type, quantity, stock_before, stock_after, actor, note, order_id)
+       VALUES (:id, :productId, :merchantId, 'REFUND', :qty, :stockBefore, :stockAfter, :actor, :note, :orderId)`,
+      { id: randomUUID(), productId, merchantId, qty, stockBefore, stockAfter, actor, note: note ?? null, orderId },
+    );
+  }
+};
+
+/** Laporan penjualan agregat untuk rentang tanggal. */
+export const getSalesReport = async (merchantId, fromIso, toIso) => {
+  const rangeFilter = `o.merchant_id = :merchantId AND o.completed_at >= ${utcParam('fromIso')} AND o.completed_at < ${utcParam('toIso')}`;
+  const binds = { merchantId, fromIso: toUtcParam(fromIso), toIso: toUtcParam(toIso) };
+
+  const [agg, topRows, profitRow, extRow] = await Promise.all([
+    query(
+      `SELECT
+         NVL(SUM(CASE WHEN o.status = 'PAID' THEN o.gross_total ELSE 0 END), 0) AS gross_sales,
+         NVL(SUM(CASE WHEN o.status = 'PAID' THEN o.discount ELSE 0 END), 0) AS total_discount,
+         NVL(SUM(CASE WHEN o.status = 'PAID' THEN o.net_total ELSE 0 END), 0) AS net_sales,
+         NVL(SUM(CASE WHEN o.status = 'REFUNDED' THEN o.net_total ELSE 0 END), 0) AS refund_total,
+         NVL(COUNT(CASE WHEN o.status = 'PAID' THEN 1 END), 0) AS tx_count,
+         NVL(SUM(CASE WHEN o.status = 'PAID' AND o.method = 'CASH' THEN o.net_total ELSE 0 END), 0) AS cash_total,
+         NVL(SUM(CASE WHEN o.status = 'PAID' AND o.method = 'QRIS' THEN o.net_total ELSE 0 END), 0) AS qris_total
+       FROM orders o WHERE ${rangeFilter}`,
+      binds,
+    ),
+    query(
+      `SELECT oi.product_id, oi.name, SUM(oi.quantity) AS qty, SUM(oi.line_total) AS total
+       FROM order_items oi
+       JOIN orders o ON o.id = oi.order_id
+       WHERE ${rangeFilter} AND o.status = 'PAID' AND oi.product_id IS NOT NULL
+       GROUP BY oi.product_id, oi.name
+       ORDER BY qty DESC, oi.name
+       FETCH FIRST 5 ROWS ONLY`,
+      binds,
+    ),
+    query(
+      `SELECT
+         NVL(SUM(oi.cost_price * oi.quantity), 0) AS total_cost,
+         COUNT(CASE WHEN oi.cost_price IS NOT NULL THEN 1 END) AS cost_count
+       FROM order_items oi
+       JOIN orders o ON o.id = oi.order_id
+       WHERE ${rangeFilter} AND o.status = 'PAID'`,
+      binds,
+    ),
+    query(
+      `SELECT NVL(SUM(p.amount), 0) AS ext_total
+       FROM payments p
+       WHERE p.merchant_id = :merchantId AND p.source IN ('STATIC_QRIS', 'TERIMA_PEMBAYARAN')
+         AND p.status = 'PAID'
+         AND p.created_at >= ${utcParam('fromIso')} AND p.created_at < ${utcParam('toIso')}`,
+      binds,
+    ),
+  ]);
+
+  const a = agg.rows[0];
+  const cost = profitRow.rows[0];
+  const netSales = Number(a.NET_SALES);
+  const hasProfit = Number(cost.COST_COUNT) > 0;
+  return {
+    grossSales: Number(a.GROSS_SALES),
+    discount: Number(a.TOTAL_DISCOUNT),
+    netSales,
+    refundTotal: Number(a.REFUND_TOTAL),
+    transactionCount: Number(a.TX_COUNT),
+    cashTotal: Number(a.CASH_TOTAL),
+    qrisTotal: Number(a.QRIS_TOTAL),
+    externalQrisTotal: Number(extRow.rows[0].EXT_TOTAL),
+    topProducts: topRows.rows.map((r) => ({
+      productId: r.PRODUCT_ID,
+      name: r.NAME,
+      quantity: Number(r.QTY),
+      total: Number(r.TOTAL),
+    })),
+    grossProfit: hasProfit ? netSales - Number(cost.TOTAL_COST) : null,
+  };
+};
+
+/** Laporan penjualan per kasir untuk rentang tanggal. */
+export const getCashierReport = async (merchantId, fromIso, toIso) => {
+  const { rows } = await query(
+    `SELECT
+       o.cashier_user_id, u.name AS cashier_name,
+       SUM(o.net_total) AS net_sales,
+       COUNT(*) AS tx_count,
+       NVL(SUM(CASE WHEN o.method = 'CASH' THEN o.net_total ELSE 0 END), 0) AS cash_total
+     FROM orders o
+     LEFT JOIN users u ON u.id = o.cashier_user_id
+     WHERE o.merchant_id = :merchantId AND o.status = 'PAID'
+       AND o.completed_at >= ${utcParam('fromIso')} AND o.completed_at < ${utcParam('toIso')}
+     GROUP BY o.cashier_user_id, u.name
+     ORDER BY net_sales DESC`,
+    { merchantId, fromIso: toUtcParam(fromIso), toIso: toUtcParam(toIso) },
+  );
+  return rows.map((r) => ({
+    cashierId: r.CASHIER_USER_ID ?? null,
+    cashierName: r.CASHIER_NAME ?? null,
+    netSales: Number(r.NET_SALES),
+    transactionCount: Number(r.TX_COUNT),
+    cashTotal: Number(r.CASH_TOTAL),
+  }));
+};
+
+/** Lepas reservasi stok order POS (SALE → RELEASE) saat order CANCELLED/EXPIRED via webhook/job. */
+export const releaseOrderStock = async (orderId, conn) => {
+  const { rows } = await exec(
+    conn,
+    `SELECT oi.product_id, oi.quantity, o.merchant_id
+     FROM order_items oi
+     JOIN orders o ON o.id = oi.order_id
+     WHERE oi.order_id = :orderId AND oi.product_id IS NOT NULL`,
+    { orderId },
+  );
+  for (const r of rows) {
+    const productId = r.PRODUCT_ID;
+    const qty = Number(r.QUANTITY);
+    const merchantId = r.MERCHANT_ID;
+    const { rows: pRows } = await exec(
+      conn,
+      `SELECT stock_current, unlimited_stock FROM products WHERE id = :productId FOR UPDATE`,
+      { productId },
+    );
+    if (!pRows[0] || pRows[0].UNLIMITED_STOCK === 1) continue;
+    const stockBefore = Number(pRows[0].STOCK_CURRENT);
+    const stockAfter = stockBefore + qty;
+    await exec(conn, `UPDATE products SET stock_current = :stockAfter, updated_at = ${NOW_UTC} WHERE id = :productId`, { stockAfter, productId });
+    await exec(
+      conn,
+      `INSERT INTO stock_history
+         (id, product_id, merchant_id, movement_type, quantity, stock_before, stock_after, actor, note, order_id)
+       VALUES (:id, :productId, :merchantId, 'RELEASE', :qty, :stockBefore, :stockAfter, 'SYSTEM', NULL, :orderId)`,
+      { id: randomUUID(), productId, merchantId, qty, stockBefore, stockAfter, orderId },
+    );
+  }
 };

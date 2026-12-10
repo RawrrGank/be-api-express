@@ -47,6 +47,7 @@ const paymentsService = await import('../../src/modules/payments/payments.servic
 const { paymentEvents } = await import('../../src/lib/payment-events.js');
 
 const infraReady = await initInfra('payments.integration');
+if (!infraReady) providerServer.close();
 const createdUserIds = new Set();
 const NOTIFY_PATH = '/snap/v1.0/qr-mpm-payment-notify';
 
@@ -142,7 +143,7 @@ describe('M3 Pembayaran & QRIS (integrasi)', { skip: !infraReady && 'Oracle/Redi
     await query(`DELETE FROM webhook_log WHERE reference_no LIKE :p`, { p: `${runId}R%` }).catch(() => {});
     await cleanupUsers(createdUserIds).catch((err) => console.error('cleanup gagal:', err.message));
     await closeInfra();
-    providerServer.close();
+    if (providerServer.listening) providerServer.close();
   });
 
   describe('QRIS statis (QR-02, QR-12)', () => {

@@ -818,6 +818,21 @@ ProductRequest:
     initialStock: { type: integer, minimum: 0, description: 'Stok awal saat create (PRD-04).' }
     minStockThreshold: { type: integer, minimum: 0 }
 
+ProductUpdateRequest:
+  type: object
+  minProperties: 1
+  additionalProperties: false
+  properties:
+    categoryId: { type: string, format: uuid }
+    name: { type: string }
+    sku: { type: [string, 'null'] }
+    sellPrice: { type: integer, minimum: 1 }
+    costPrice: { type: [integer, 'null'], minimum: 0 }
+    unit: { type: string }
+    description: { type: [string, 'null'] }
+    unlimitedStock: { type: boolean }
+    minStockThreshold: { type: [integer, 'null'], minimum: 0 }
+
 ProductStatusRequest:
   type: object
   required: [active]
@@ -847,7 +862,16 @@ StockAdjustRequest:
   properties:
     type: { type: string, enum: [IN, ADJUSTMENT], description: 'IN=tambah stok; ADJUSTMENT=koreksi manual (PRD-04).' }
     quantity: { type: integer, description: 'Bilangan bulat; hasil stok tak boleh negatif (PRD-04, BC-23).' }
-    note: { type: string }
+    note: { type: string, description: 'Wajib untuk ADJUSTMENT (PRD-04).' }
+  allOf:
+    - if:
+        properties:
+          type: { const: ADJUSTMENT }
+        required: [type]
+      then:
+        required: [note]
+        properties:
+          note: { type: string }
 
 StockHistoryItem:
   type: object

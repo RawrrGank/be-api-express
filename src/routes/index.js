@@ -4,6 +4,7 @@ import backofficeRoutes from '../modules/backoffice/backoffice.routes.js';
 import merchantRoutes from '../modules/merchant/merchant.routes.js';
 import onboardingRoutes from '../modules/onboarding/onboarding.routes.js';
 import paymentsRoutes from '../modules/payments/payments.routes.js';
+import posRoutes from '../modules/pos/pos.routes.js';
 import qrisRoutes from '../modules/qris/qris.routes.js';
 
 /**
@@ -18,5 +19,6 @@ router.use('/merchant', merchantRoutes);
 router.use('/backoffice', backofficeRoutes);
 router.use('/qris', qrisRoutes);
 router.use('/payments', paymentsRoutes);
+router.use('/pos', posRoutes);
 
 export default router;

@@ -1,5 +1,6 @@
 import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
+import { Role } from '../constants/enums.js';
 import { ErrorCode } from '../constants/error-codes.js';
 import { query } from '../lib/oracle.js';
 import { getSessionRevocation, RevokeReason } from '../lib/session-revocation.js';
@@ -65,10 +66,22 @@ export const requireRole =
     next();
   };
 
+const resolveMerchantId = async (req) => {
+  if (req.user?.merchantId) return req.user.merchantId;
+  if (req.user?.role !== Role.OWNER) {
+    throw AppError.forbidden('Merchant belum aktif', ErrorCode.MERCHANT_SUSPENDED);
+  }
+  const { rows } = await query('SELECT id FROM merchants WHERE owner_user_id = :userId', {
+    userId: req.user.userId,
+  });
+  if (!rows.length) throw AppError.forbidden('Merchant belum aktif', ErrorCode.MERCHANT_SUSPENDED);
+  req.user.merchantId = rows[0].ID;
+  return rows[0].ID;
+};
+
 /** Pastikan merchant milik pengguna berstatus ACTIVE (BC-04); mengisi req.merchant. */
 export const requireMerchantActive = async (req, res, next) => {
-  const merchantId = req.user?.merchantId;
-  if (!merchantId) throw AppError.forbidden('Merchant belum aktif', ErrorCode.MERCHANT_SUSPENDED);
+  const merchantId = await resolveMerchantId(req);
   const { rows } = await query('SELECT status, pos_active FROM merchants WHERE id = :id', { id: merchantId });
   if (!rows.length) throw AppError.notFound('Merchant tidak ditemukan');
   if (rows[0].STATUS !== 'ACTIVE') throw AppError.forbidden('Merchant disuspend', ErrorCode.MERCHANT_SUSPENDED);
@@ -78,8 +91,7 @@ export const requireMerchantActive = async (req, res, next) => {
 
 /** Pastikan modul POS aktif (FEAT-02). */
 export const requirePosActive = async (req, res, next) => {
-  const merchantId = req.user?.merchantId;
-  if (!merchantId) throw AppError.forbidden('Merchant belum aktif', ErrorCode.MERCHANT_SUSPENDED);
+  const merchantId = await resolveMerchantId(req);
   const { rows } = await query('SELECT status, pos_active FROM merchants WHERE id = :id', { id: merchantId });
   if (!rows.length || rows[0].STATUS !== 'ACTIVE') {
     throw AppError.forbidden('Merchant tidak aktif', ErrorCode.MERCHANT_SUSPENDED);

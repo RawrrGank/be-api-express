@@ -1604,6 +1604,8 @@ paths:
                             type: boolean
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
   /pos/activate:
@@ -1704,6 +1706,8 @@ paths:
                           $ref: '#/components/schemas/Category'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
     post:
@@ -1741,6 +1745,8 @@ paths:
           $ref: '#/components/responses/MalformedRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
         '422':
@@ -1789,6 +1795,8 @@ paths:
           $ref: '#/components/responses/MalformedRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -1821,6 +1829,8 @@ paths:
               $ref: '#/components/headers/XRequestId'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -1877,6 +1887,8 @@ paths:
                           $ref: '#/components/schemas/Product'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '422':
           $ref: '#/components/responses/ValidationError'
         '500':
@@ -1916,6 +1928,8 @@ paths:
           $ref: '#/components/responses/MalformedRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
         '422':
@@ -1926,7 +1940,7 @@ paths:
     post:
       operationId: importProductsCsv
       summary: Impor produk via CSV (web)
-      description: Template disediakan; baris gagal dilaporkan tanpa membatalkan yang valid (PRD-09).
+      description: 'Kolom wajib CSV: categoryId, name, sellPrice, unit. Kolom opsional: sku, costPrice, description, unlimitedStock, initialStock, minStockThreshold. Baris gagal dilaporkan tanpa membatalkan baris valid (PRD-09).'
       tags:
         - POS - Catalog
       security:
@@ -1962,6 +1976,10 @@ paths:
           $ref: '#/components/responses/MalformedRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
@@ -2009,7 +2027,7 @@ paths:
     patch:
       operationId: updateProduct
       summary: Ubah produk
-      description: Ubah data produk. Perubahan tidak memengaruhi order, struk, atau riwayat yang sudah ada (BC-24).
+      description: Ubah field yang dikirim saja; field lain tetap. initialStock hanya berlaku saat create. Perubahan tidak memengaruhi order, struk, atau riwayat yang sudah ada (BC-24).
       tags:
         - POS - Catalog
       security:
@@ -2027,7 +2045,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/ProductRequest'
+              $ref: '#/components/schemas/ProductUpdateRequest'
       responses:
         '200':
           description: Produk diubah.
@@ -2047,6 +2065,8 @@ paths:
           $ref: '#/components/responses/MalformedRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -2079,6 +2099,8 @@ paths:
               $ref: '#/components/headers/XRequestId'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -2127,6 +2149,8 @@ paths:
           $ref: '#/components/responses/MalformedRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
@@ -2181,6 +2205,8 @@ paths:
           $ref: '#/components/responses/MalformedRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -2223,6 +2249,8 @@ paths:
               $ref: '#/components/headers/XRequestId'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
@@ -2231,7 +2259,7 @@ paths:
     post:
       operationId: adjustStock
       summary: Tambah / koreksi stok
-      description: IN atau ADJUSTMENT dengan catatan; hasil tak boleh negatif (PRD-04). Tercatat di riwayat stok.
+      description: IN atau ADJUSTMENT dengan catatan wajib untuk ADJUSTMENT; hasil tak boleh negatif (PRD-04). Produk tanpa stok tidak dapat disesuaikan. Tercatat di riwayat stok.
       tags:
         - POS - Stock
       security:
@@ -2269,8 +2297,12 @@ paths:
           $ref: '#/components/responses/MalformedRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/ValidationError'
         '500':
@@ -2313,6 +2345,8 @@ paths:
                           $ref: '#/components/schemas/StockHistoryItem'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '422':
@@ -2347,6 +2381,8 @@ paths:
                           $ref: '#/components/schemas/LowStockItem'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
   /pos/cashiers:
@@ -2377,6 +2413,8 @@ paths:
                           $ref: '#/components/schemas/Cashier'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
     post:
@@ -2454,6 +2492,8 @@ paths:
                         $ref: '#/components/schemas/Cashier'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
@@ -2499,6 +2539,8 @@ paths:
           $ref: '#/components/responses/MalformedRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '422':
@@ -2542,6 +2584,8 @@ paths:
                             type: string
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
@@ -2588,6 +2632,8 @@ paths:
           $ref: '#/components/responses/MalformedRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
@@ -2630,6 +2676,8 @@ paths:
                           $ref: '#/components/schemas/CashierLoginHistoryItem'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '422':
@@ -4981,6 +5029,41 @@ components:
           items:
             $ref: '#/components/schemas/CsvImportError'
           description: Baris gagal dilaporkan tanpa membatalkan yang valid (PRD-09).
+    ProductUpdateRequest:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        categoryId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        sku:
+          type:
+            - string
+            - 'null'
+        sellPrice:
+          type: integer
+          minimum: 1
+        costPrice:
+          type:
+            - integer
+            - 'null'
+          minimum: 0
+        unit:
+          type: string
+        description:
+          type:
+            - string
+            - 'null'
+        unlimitedStock:
+          type: boolean
+        minStockThreshold:
+          type:
+            - integer
+            - 'null'
+          minimum: 0
     ProductStatusRequest:
       type: object
       required:
@@ -5007,6 +5090,20 @@ components:
           description: Bilangan bulat; hasil stok tak boleh negatif (PRD-04, BC-23).
         note:
           type: string
+          description: Wajib untuk ADJUSTMENT (PRD-04).
+      allOf:
+        - if:
+            properties:
+              type:
+                const: ADJUSTMENT
+            required:
+              - type
+          then:
+            required:
+              - note
+            properties:
+              note:
+                type: string
     StockMovementType:
       type: string
       description: 'REKONSILIASI: boilerplate `{IN,SALE,RESERVE,RELEASE,ADJUSTMENT}` → PRD (PRD-05). `RESERVE` dibuang (reservasi QRIS dihitung via order PENDING, bukan baris history); `REFUND` ditambah.'

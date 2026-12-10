@@ -1329,6 +1329,7 @@ paths:
                         properties:
                           posActive: { type: boolean }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /pos/activate:
@@ -1413,6 +1414,7 @@ paths:
                         type: array
                         items: { $ref: './openapi/components/schemas.yaml#/Category' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
     post:
       operationId: createCategory
@@ -1442,6 +1444,7 @@ paths:
                       data: { $ref: './openapi/components/schemas.yaml#/Category' }
         '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
         '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
@@ -1480,6 +1483,7 @@ paths:
                       data: { $ref: './openapi/components/schemas.yaml#/Category' }
         '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
         '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
@@ -1503,6 +1507,7 @@ paths:
           headers:
             X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
@@ -1549,6 +1554,7 @@ paths:
                         type: array
                         items: { $ref: './openapi/components/schemas.yaml#/Product' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
     post:
@@ -1579,6 +1585,7 @@ paths:
                       data: { $ref: './openapi/components/schemas.yaml#/Product' }
         '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
         '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
@@ -1587,7 +1594,7 @@ paths:
     post:
       operationId: importProductsCsv
       summary: Impor produk via CSV (web)
-      description: Template disediakan; baris gagal dilaporkan tanpa membatalkan yang valid (PRD-09).
+      description: "Kolom wajib CSV: categoryId, name, sellPrice, unit. Kolom opsional: sku, costPrice, description, unlimitedStock, initialStock, minStockThreshold. Baris gagal dilaporkan tanpa membatalkan baris valid (PRD-09)."
       tags: [POS - Catalog]
       security:
         - bearerAuth: []
@@ -1615,6 +1622,8 @@ paths:
                       data: { $ref: './openapi/components/schemas.yaml#/CsvImportResult' }
         '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '413': { $ref: './openapi/components/responses.yaml#/PayloadTooLarge' }
         '415': { $ref: './openapi/components/responses.yaml#/UnsupportedMediaType' }
         '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
@@ -1652,7 +1661,7 @@ paths:
     patch:
       operationId: updateProduct
       summary: Ubah produk
-      description: "Ubah data produk. Perubahan tidak memengaruhi order, struk, atau riwayat yang sudah ada (BC-24)."
+      description: "Ubah field yang dikirim saja; field lain tetap. initialStock hanya berlaku saat create. Perubahan tidak memengaruhi order, struk, atau riwayat yang sudah ada (BC-24)."
       tags: [POS - Catalog]
       security:
         - bearerAuth: []
@@ -1666,7 +1675,7 @@ paths:
         required: true
         content:
           application/json:
-            schema: { $ref: './openapi/components/schemas.yaml#/ProductRequest' }
+            schema: { $ref: './openapi/components/schemas.yaml#/ProductUpdateRequest' }
       responses:
         '200':
           description: Produk diubah.
@@ -1682,6 +1691,7 @@ paths:
                       data: { $ref: './openapi/components/schemas.yaml#/Product' }
         '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
         '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
@@ -1705,6 +1715,7 @@ paths:
           headers:
             X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
@@ -1743,6 +1754,7 @@ paths:
                       data: { $ref: './openapi/components/schemas.yaml#/Product' }
         '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
@@ -1785,6 +1797,7 @@ paths:
                       data: { $ref: './openapi/components/schemas.yaml#/ProductImage' }
         '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
         '413': { $ref: './openapi/components/responses.yaml#/PayloadTooLarge' }
@@ -1816,6 +1829,7 @@ paths:
           headers:
             X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
@@ -1824,7 +1838,7 @@ paths:
     post:
       operationId: adjustStock
       summary: Tambah / koreksi stok
-      description: IN atau ADJUSTMENT dengan catatan; hasil tak boleh negatif (PRD-04). Tercatat di riwayat stok.
+      description: IN atau ADJUSTMENT dengan catatan wajib untuk ADJUSTMENT; hasil tak boleh negatif (PRD-04). Produk tanpa stok tidak dapat disesuaikan. Tercatat di riwayat stok.
       tags: [POS - Stock]
       security:
         - bearerAuth: []
@@ -1854,7 +1868,9 @@ paths:
                       data: { $ref: './openapi/components/schemas.yaml#/Product' }
         '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
         '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
@@ -1890,6 +1906,7 @@ paths:
                         type: array
                         items: { $ref: './openapi/components/schemas.yaml#/StockHistoryItem' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
@@ -1918,6 +1935,7 @@ paths:
                         type: array
                         items: { $ref: './openapi/components/schemas.yaml#/LowStockItem' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   # ================= POS - Cashier (B3, OWNER) =================
@@ -1945,6 +1963,7 @@ paths:
                         type: array
                         items: { $ref: './openapi/components/schemas.yaml#/Cashier' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
     post:
       operationId: createCashier
@@ -2006,6 +2025,7 @@ paths:
                     properties:
                       data: { $ref: './openapi/components/schemas.yaml#/Cashier' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
     patch:
@@ -2041,6 +2061,7 @@ paths:
                       data: { $ref: './openapi/components/schemas.yaml#/Cashier' }
         '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
@@ -2076,6 +2097,7 @@ paths:
                         properties:
                           initialPassword: { type: string }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
@@ -2113,6 +2135,7 @@ paths:
                       data: { $ref: './openapi/components/schemas.yaml#/Cashier' }
         '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
@@ -2148,6 +2171,7 @@ paths:
                         type: array
                         items: { $ref: './openapi/components/schemas.yaml#/CashierLoginHistoryItem' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }

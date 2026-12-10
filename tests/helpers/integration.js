@@ -109,6 +109,40 @@ export const cleanupUsers = async (createdUserIds) => {
     await query(`DELETE FROM orders WHERE merchant_id IN (${ofMerchant})`, binds);
     await query(`DELETE FROM payments WHERE merchant_id IN (${ofMerchant})`, binds);
     await query(
+      `DELETE FROM product_images WHERE product_id IN (
+         SELECT p.id FROM products p WHERE p.merchant_id IN (SELECT id FROM merchants WHERE owner_user_id = :id)
+       )`,
+      binds,
+    );
+    await query(
+      `DELETE FROM stock_history WHERE merchant_id IN (SELECT id FROM merchants WHERE owner_user_id = :id)`,
+      binds,
+    );
+    await query(
+      `DELETE FROM products WHERE merchant_id IN (SELECT id FROM merchants WHERE owner_user_id = :id)`,
+      binds,
+    );
+    await query(
+      `DELETE FROM categories WHERE merchant_id IN (SELECT id FROM merchants WHERE owner_user_id = :id)`,
+      binds,
+    );
+    await query(
+      `DELETE FROM login_history WHERE user_id IN (
+         SELECT id FROM users WHERE merchant_id IN (SELECT id FROM merchants WHERE owner_user_id = :id)
+       )`,
+      binds,
+    );
+    await query(
+      `DELETE FROM sessions WHERE user_id IN (
+         SELECT id FROM users WHERE merchant_id IN (SELECT id FROM merchants WHERE owner_user_id = :id)
+       )`,
+      binds,
+    );
+    await query(
+      'DELETE FROM users WHERE merchant_id IN (SELECT id FROM merchants WHERE owner_user_id = :id) AND id <> :id',
+      binds,
+    );
+    await query(
       `DELETE FROM qris_static WHERE merchant_id IN (SELECT id FROM merchants WHERE owner_user_id = :id)`,
       binds,
     );

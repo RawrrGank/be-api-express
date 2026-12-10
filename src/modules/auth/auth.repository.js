@@ -140,9 +140,19 @@ export const unlockUser = async (id, conn) => {
 
 // ---------------- Merchants (baca) ----------------
 
-export const findMerchantFlags = async (merchantId) => {
-  const { rows } = await query('SELECT status, pos_active FROM merchants WHERE id = :id', { id: merchantId });
+export const findMerchantFlags = async (merchantId, conn) => {
+  const { rows } = await exec(conn, 'SELECT status, pos_active FROM merchants WHERE id = :id', { id: merchantId });
   return rows[0] ? { status: rows[0].STATUS, posActive: rows[0].POS_ACTIVE === 1 } : null;
+};
+
+export const findCashierLoginState = async (id, conn) => {
+  const { rows } = await conn.execute(
+    "SELECT merchant_id, is_active FROM users WHERE id = :id AND role = 'CASHIER'",
+    { id },
+  );
+  return rows[0]
+    ? { merchantId: rows[0].MERCHANT_ID, isActive: rows[0].IS_ACTIVE === 1 }
+    : null;
 };
 
 // ---------------- Sessions ----------------

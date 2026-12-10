@@ -157,6 +157,14 @@ const openSession = async (user, ctx, { singleSession = false } = {}) => {
     let revoked = [];
     if (singleSession) {
       await repo.lockUserRow(user.id, conn);
+      const cashier = await repo.findCashierLoginState(user.id, conn);
+      if (!cashier?.isActive) throw AppError.forbidden('Akun kasir nonaktif', ErrorCode.ACCOUNT_INACTIVE);
+      const merchant = cashier.merchantId ? await repo.findMerchantFlags(cashier.merchantId, conn) : null;
+      if (!merchant) throw AppError.forbidden('Akun kasir tidak terhubung ke merchant', ErrorCode.FORBIDDEN);
+      if (merchant.status !== MerchantStatus.ACTIVE) {
+        throw AppError.forbidden('Merchant sedang ditangguhkan', ErrorCode.MERCHANT_SUSPENDED);
+      }
+      if (!merchant.posActive) throw AppError.forbidden('Modul POS merchant tidak aktif', ErrorCode.FORBIDDEN);
       revoked = await repo.revokeUserSessions(user.id, {}, conn);
     }
     await repo.createSession(
@@ -372,11 +380,14 @@ export const changePassword = async (authUser, { oldPassword, newPassword }) => 
  * Cabut semua sesi pengguna (dipakai modul kasir saat menonaktifkan kasir — CSH-03, dan orkestrator
  * nonaktif POS — FEAT-03). Access token yang sedang dipakai langsung ditolak.
  */
-export const revokeAllSessions = async (userId, reason = RevokeReason.ACCOUNT_DISABLED) => {
-  const revoked = await repo.revokeUserSessions(userId);
-  await announceRevoked(revoked, reason);
+export const revokeAllSessions = async (userId, reason = RevokeReason.ACCOUNT_DISABLED, conn) => {
+  const revoked = await repo.revokeUserSessions(userId, {}, conn);
+  if (!conn && revoked.length) await announceRevoked(revoked, reason);
   return revoked;
 };
+
+export const announceRevokedSessions = (sessionIds, reason = RevokeReason.ACCOUNT_DISABLED) =>
+  sessionIds.length ? announceRevoked(sessionIds, reason) : Promise.resolve();
 
 /** Buka kunci login lebih awal (AUTH-06: OWNER membuka kunci akun kasir). */
 export const unlockLogin = (userId) => repo.unlockUser(userId);

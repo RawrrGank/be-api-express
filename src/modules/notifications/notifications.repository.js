@@ -11,7 +11,6 @@ const NOTIF_COLUMNS = `n.id, n.user_id, n.notif_type, n.title, n.body, n.link, n
 const toRow = (r) =>
   r && {
     id: r.ID,
-    userId: r.USER_ID,
     type: r.NOTIF_TYPE,
     title: r.TITLE,
     body: r.BODY,

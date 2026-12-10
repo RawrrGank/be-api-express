@@ -101,9 +101,10 @@ export const getMonthlyRecap = async (merchantId, { monthStart, monthEnd }) => {
       { merchantId },
     ),
     query(
+      // Hanya order PAID yang dihitung sebagai penjualan (konsisten dengan getSalesReport; BC-40)
       `SELECT method, COUNT(*) AS cnt, NVL(SUM(net_total), 0) AS total
        FROM orders
-       WHERE merchant_id = :merchantId AND status NOT IN ('CANCELLED')
+       WHERE merchant_id = :merchantId AND status = 'PAID'
          AND created_at >= ${toQuery(monthStart)} AND created_at < ${toQuery(monthEnd)}
        GROUP BY method`,
       { merchantId },

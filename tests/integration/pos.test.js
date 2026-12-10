@@ -315,12 +315,12 @@ describe('M4 POS (integrasi)', { skip: !infraReady && 'Oracle/Redis tidak tersed
     const orderId = randomUUID();
     await query(
       `INSERT INTO orders (id, merchant_id, cashier_user_id, order_number, status, method, gross_total, net_total)
-       VALUES (:id, :merchantId, :cashierId, :number, 'PENDING', 'QRIS', 1000, 1000)`,
+       VALUES (:id, :merchantId, :cashierId, :orderNumber, 'PENDING', 'QRIS', 1000, 1000)`,
       {
         id: orderId,
         merchantId: owner.merchantId,
         cashierId: cashier.body.data.cashier.id,
-        number: `M4-${runId}-${uniq()}`,
+        orderNumber: `M4-${runId}-${uniq()}`,
       },
     );
     const blocked = await api(owner.token).post('/pos/deactivate');

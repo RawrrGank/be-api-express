@@ -42,6 +42,11 @@ const ownerWithMerchant = async ({ loginBeforeMerchant = false } = {}) => {
     },
   );
   await query('UPDATE users SET merchant_id = :merchantId WHERE id = :ownerId', { merchantId, ownerId: owner.id });
+  await query(
+    `INSERT INTO qris_static (id, merchant_id, qr_string, nmid, mcc, city)
+     VALUES (:id, :merchantId, 'QR_TEST', :nmid, '5812', 'JAKARTA')`,
+    { id: randomUUID(), merchantId, nmid },
+  );
   if (loginBeforeMerchant) return { ...owner, merchantId };
   const login = await api().post('/auth/login').send({ identifier: owner.email, password: 'rahasia123' });
   assert.equal(login.status, 200, JSON.stringify(login.body));
@@ -456,11 +461,11 @@ describe('M4 POS (integrasi)', { skip: !infraReady && 'Oracle/Redis tidak tersed
 
     const ownerList = await api(owner.token).get('/pos/orders');
     assert.equal(ownerList.status, 200);
-    assert.ok(ownerList.body.data.items.length >= 2, 'owner harus lihat semua order merchant');
+    assert.ok(ownerList.body.data.length >= 2, 'owner harus lihat semua order merchant');
 
     const cashierList = await api(cashier.token).get('/pos/orders');
     assert.equal(cashierList.status, 200);
-    const cashierOrders = cashierList.body.data.items;
+    const cashierOrders = cashierList.body.data;
     assert.ok(cashierOrders.length >= 1, 'kasir harus lihat ordernya sendiri');
     assert.ok(
       cashierOrders.every((o) => o.cashierName != null),
@@ -469,7 +474,7 @@ describe('M4 POS (integrasi)', { skip: !infraReady && 'Oracle/Redis tidak tersed
 
     const paidFilter = await api(owner.token).get('/pos/orders?status=PAID');
     assert.equal(paidFilter.status, 200);
-    assert.ok(paidFilter.body.data.items.every((o) => o.status === 'PAID'));
+    assert.ok(paidFilter.body.data.every((o) => o.status === 'PAID'));
   });
 
   it('get order: detail lengkap; CASHIER 404 jika bukan miliknya', async () => {

@@ -603,7 +603,7 @@ const deductStock = async (items, productMap, merchantId, actor, orderId, conn) 
     const product = productMap.get(productId);
     if (product.unlimitedStock) continue;
     if (product.stockCurrent < totalQty) {
-      throw AppError.conflict(ErrorCode.INSUFFICIENT_STOCK, `Stok produk "${product.name}" tidak mencukupi`);
+      throw new AppError(422, ErrorCode.INSUFFICIENT_STOCK, `Stok produk "${product.name}" tidak mencukupi`);
     }
     const stockAfter = product.stockCurrent - totalQty;
     await repo.setStockCurrent(merchantId, productId, stockAfter, conn);
@@ -788,7 +788,7 @@ export const refundOrder = async (user, orderId, { reason }) => {
   return withTransaction(async (conn) => {
     const result = await repo.findOrderById(orderId, merchantId, conn);
     if (!result) throw orderNotFound();
-    if (result.order.status !== 'PAID') throw invalidTransition(`Order berstatus ${result.order.status} tidak dapat direfund`);
+    if (result.order.status !== 'PAID') throw new AppError(422, ErrorCode.INVALID_STATUS_TRANSITION, `Order berstatus ${result.order.status} tidak dapat direfund`);
     if (!withinDaysWib(result.order.completedAt, new Date(), 7)) {
       throw invalidTransition('Refund hanya dapat dilakukan dalam 7 hari sejak order selesai (POS-10)');
     }

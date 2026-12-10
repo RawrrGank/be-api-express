@@ -7,7 +7,8 @@ import { toUtcParam } from '../../utils/sql.js';
  */
 
 const WIB = `AT TIME ZONE 'Asia/Jakarta'`;
-const wibHour = (col) => `EXTRACT(HOUR FROM FROM_TZ(${col}, 'UTC') ${WIB})`;
+// EXTRACT(HOUR FROM <timestamptz>) mengembalikan jam UTC, bukan jam lokal — pakai TO_CHAR agar jam WIB benar (ANL-02).
+const wibHour = (col) => `TO_NUMBER(TO_CHAR(FROM_TZ(${col}, 'UTC') ${WIB}, 'HH24'))`;
 const wibDay = (col) => `TO_CHAR(FROM_TZ(${col}, 'UTC') ${WIB}, 'YYYY-MM-DD')`;
 
 /** Dashboard revenue: total hari ini, 7 hari, 30 hari + rincian harian 7 hari. */

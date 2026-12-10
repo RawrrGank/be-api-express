@@ -163,6 +163,8 @@ Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (D
 > ⚠️ **Ketergantungan Oracle/Redis (jawaban: ya, tak bisa 100% dituntaskan tanpa infra).** Dua test integrasi di atas memakai Oracle+Redis nyata (sama seperti `payments`/`pos`). Di lingkungan tanpa infra, `initInfra()` **melewati suite secara anggun** (tidak gagal), jadi belum pernah dibuktikan hijau di luar CI. **Bukti hijau = jalankan CI `quality-test` atau `npm test` lokal dengan container Oracle+Redis hidup.** Bagian ini belum boleh dianggap "done" sampai CI hijau.
 >
 > Perbaikan pendukung: `tests/helpers/integration.js#cleanupUsers` kini menghapus baris `notifications` sebelum `users` — wajib karena listener `payment.succeeded` menyisipkan notifikasi; tanpa ini seluruh suite integrasi (termasuk `payments`) akan gagal FK saat teardown.
+>
+> **Bug ditangkap test (CI run pertama):** `busy-hours` memakai `EXTRACT(HOUR FROM <timestamptz>)` yang mengembalikan **jam UTC**, bukan jam WIB (salah 7 jam, ANL-02). Diperbaiki ke `TO_NUMBER(TO_CHAR(... AT TIME ZONE 'Asia/Jakarta', 'HH24'))`. Bukti nilai nyata dari test integrasi WIB.
 
 **Masih outstanding / perlu keputusan tim:**
 - **Assertion jumlah retry NOTIF-05 (3×)** — test saat ini hanya membuktikan error ditelan (tak menggagalkan pemanggil), bukan tepat 3× percobaan. Butuh module-mock `node:test` pada `notifications.repository` (lapisan unit). Belum ditulis.

@@ -808,15 +808,15 @@ ProductRequest:
   additionalProperties: false
   properties:
     categoryId: { type: string, format: uuid }
-    name: { type: string }
-    sku: { type: string }
-    sellPrice: { type: integer, minimum: 1 }
-    costPrice: { type: integer, minimum: 0 }
-    unit: { type: string }
-    description: { type: string }
+    name: { type: string, minLength: 1, maxLength: 150, pattern: '\S' }
+    sku: { type: string, maxLength: 50 }
+    sellPrice: { type: integer, minimum: 1, maximum: 999999999999 }
+    costPrice: { type: integer, minimum: 0, maximum: 999999999999 }
+    unit: { type: string, minLength: 1, maxLength: 20, pattern: '\S' }
+    description: { type: string, maxLength: 1000 }
     unlimitedStock: { type: boolean, default: false }
-    initialStock: { type: integer, minimum: 0, description: 'Stok awal saat create (PRD-04).' }
-    minStockThreshold: { type: integer, minimum: 0 }
+    initialStock: { type: integer, minimum: 0, maximum: 9999999999, description: 'Stok awal saat create (PRD-04).' }
+    minStockThreshold: { type: integer, minimum: 0, maximum: 9999999999 }
 
 ProductUpdateRequest:
   type: object
@@ -824,14 +824,14 @@ ProductUpdateRequest:
   additionalProperties: false
   properties:
     categoryId: { type: string, format: uuid }
-    name: { type: string }
-    sku: { type: [string, 'null'] }
-    sellPrice: { type: integer, minimum: 1 }
-    costPrice: { type: [integer, 'null'], minimum: 0 }
-    unit: { type: string }
-    description: { type: [string, 'null'] }
+    name: { type: string, minLength: 1, maxLength: 150, pattern: '\S' }
+    sku: { type: [string, 'null'], maxLength: 50 }
+    sellPrice: { type: integer, minimum: 1, maximum: 999999999999 }
+    costPrice: { type: [integer, 'null'], minimum: 0, maximum: 999999999999 }
+    unit: { type: string, minLength: 1, maxLength: 20, pattern: '\S' }
+    description: { type: [string, 'null'], maxLength: 1000 }
     unlimitedStock: { type: boolean }
-    minStockThreshold: { type: [integer, 'null'], minimum: 0 }
+    minStockThreshold: { type: [integer, 'null'], minimum: 0, maximum: 9999999999 }
 
 ProductStatusRequest:
   type: object
@@ -861,9 +861,16 @@ StockAdjustRequest:
   additionalProperties: false
   properties:
     type: { type: string, enum: [IN, ADJUSTMENT], description: 'IN=tambah stok; ADJUSTMENT=koreksi manual (PRD-04).' }
-    quantity: { type: integer, description: 'Bilangan bulat; hasil stok tak boleh negatif (PRD-04, BC-23).' }
-    note: { type: string, description: 'Wajib untuk ADJUSTMENT (PRD-04).' }
+    quantity: { type: integer, minimum: -9999999999, maximum: 9999999999, description: 'Bilangan bulat; hasil stok tak boleh negatif (PRD-04, BC-23).' }
+    note: { type: string, maxLength: 500, description: 'Wajib dan tidak boleh kosong untuk ADJUSTMENT (PRD-04).' }
   allOf:
+    - if:
+        properties:
+          type: { const: IN }
+        required: [type]
+      then:
+        properties:
+          quantity: { minimum: 1 }
     - if:
         properties:
           type: { const: ADJUSTMENT }
@@ -871,7 +878,8 @@ StockAdjustRequest:
       then:
         required: [note]
         properties:
-          note: { type: string }
+          quantity: { not: { const: 0 } }
+          note: { type: string, pattern: '\S' }
 
 StockHistoryItem:
   type: object

@@ -4985,28 +4985,40 @@ components:
           format: uuid
         name:
           type: string
+          minLength: 1
+          maxLength: 150
+          pattern: \S
         sku:
           type: string
+          maxLength: 50
         sellPrice:
           type: integer
           minimum: 1
+          maximum: 999999999999
         costPrice:
           type: integer
           minimum: 0
+          maximum: 999999999999
         unit:
           type: string
+          minLength: 1
+          maxLength: 20
+          pattern: \S
         description:
           type: string
+          maxLength: 1000
         unlimitedStock:
           type: boolean
           default: false
         initialStock:
           type: integer
           minimum: 0
+          maximum: 9999999999
           description: Stok awal saat create (PRD-04).
         minStockThreshold:
           type: integer
           minimum: 0
+          maximum: 9999999999
     CsvImportError:
       type: object
       properties:
@@ -5039,24 +5051,34 @@ components:
           format: uuid
         name:
           type: string
+          minLength: 1
+          maxLength: 150
+          pattern: \S
         sku:
           type:
             - string
             - 'null'
+          maxLength: 50
         sellPrice:
           type: integer
           minimum: 1
+          maximum: 999999999999
         costPrice:
           type:
             - integer
             - 'null'
           minimum: 0
+          maximum: 999999999999
         unit:
           type: string
+          minLength: 1
+          maxLength: 20
+          pattern: \S
         description:
           type:
             - string
             - 'null'
+          maxLength: 1000
         unlimitedStock:
           type: boolean
         minStockThreshold:
@@ -5064,6 +5086,7 @@ components:
             - integer
             - 'null'
           minimum: 0
+          maximum: 9999999999
     ProductStatusRequest:
       type: object
       required:
@@ -5087,11 +5110,24 @@ components:
           description: IN=tambah stok; ADJUSTMENT=koreksi manual (PRD-04).
         quantity:
           type: integer
+          minimum: -9999999999
+          maximum: 9999999999
           description: Bilangan bulat; hasil stok tak boleh negatif (PRD-04, BC-23).
         note:
           type: string
-          description: Wajib untuk ADJUSTMENT (PRD-04).
+          maxLength: 500
+          description: Wajib dan tidak boleh kosong untuk ADJUSTMENT (PRD-04).
       allOf:
+        - if:
+            properties:
+              type:
+                const: IN
+            required:
+              - type
+          then:
+            properties:
+              quantity:
+                minimum: 1
         - if:
             properties:
               type:
@@ -5102,8 +5138,12 @@ components:
             required:
               - note
             properties:
+              quantity:
+                not:
+                  const: 0
               note:
                 type: string
+                pattern: \S
     StockMovementType:
       type: string
       description: 'REKONSILIASI: boilerplate `{IN,SALE,RESERVE,RELEASE,ADJUSTMENT}` → PRD (PRD-05). `RESERVE` dibuang (reservasi QRIS dihitung via order PENDING, bukan baris history); `REFUND` ditambah.'

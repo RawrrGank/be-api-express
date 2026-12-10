@@ -752,7 +752,7 @@ export const reopenOrder = async (user, orderId) => {
   const result = await repo.findOrderById(orderId, merchantId);
   if (!result) throw orderNotFound();
   if (user.role === Role.CASHIER && result.order.cashierUserId !== user.userId) throw orderNotFound();
-  if (result.order.status !== 'PENDING') throw invalidTransition(`Order berstatus ${result.order.status} tidak dapat dibuka kembali`);
+  if (result.order.status !== 'PENDING') throw new AppError(422, ErrorCode.INVALID_STATUS_TRANSITION, `Order berstatus ${result.order.status} tidak dapat dibuka kembali`);
   return toOrder(result);
 };
 

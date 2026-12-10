@@ -5637,12 +5637,19 @@ components:
       properties:
         todayTotal:
           type: integer
+        todayCount:
+          type: integer
+          description: Jumlah transaksi SUCCESS hari ini (WIB).
         last7DaysTotal:
           type: integer
+        last7DaysCount:
+          type: integer
+          description: Jumlah transaksi SUCCESS 7 hari.
         last30DaysTotal:
           type: integer
         transactionCount:
           type: integer
+          description: Jumlah transaksi SUCCESS 30 hari.
         avgAmount:
           type: integer
         daily:

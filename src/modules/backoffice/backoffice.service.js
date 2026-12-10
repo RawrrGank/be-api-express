@@ -10,6 +10,8 @@ import { isUniqueViolation } from '../../utils/sql.js';
 import * as authService from '../auth/auth.service.js';
 import { toMerchant, toMerchantListItem } from '../merchant/merchant.mapper.js';
 import * as merchantRepo from '../merchant/merchant.repository.js';
+import { NotificationType } from '../../constants/enums.js';
+import { sendNotification } from '../notifications/notifications.service.js';
 import { canTransition, TURNOVER_BRACKETS } from '../onboarding/onboarding.constants.js';
 import { toApplicationListItem, toDocument } from '../onboarding/onboarding.mapper.js';
 import * as appRepo from '../onboarding/onboarding.repository.js';
@@ -266,6 +268,15 @@ export const decide = async (verifierId, applicationId, body) => {
   if (body.decision === 'APPROVE') await approve(app, verifierId, body.note);
   else if (body.decision === 'REJECT') await reject(app, verifierId, body);
   else await requestRevision(app, verifierId, body);
+
+  // Fire-and-forget: notifikasi ke pemilik aplikasi (NOTIF-03)
+  const notifConfig = {
+    APPROVE: [NotificationType.APPLICATION_APPROVED, 'Pengajuan Disetujui', 'Selamat! Pengajuan merchant Anda telah disetujui dan akun siap digunakan.'],
+    REJECT: [NotificationType.APPLICATION_REJECTED, 'Pengajuan Ditolak', `Pengajuan Anda ditolak: ${body.rejectionReason ?? ''}`],
+    REQUEST_REVISION: [NotificationType.APPLICATION_NEED_REVISION, 'Pengajuan Perlu Revisi', `Perbaiki: ${(body.revisionFields ?? []).join(', ')}`],
+  };
+  const [nType, nTitle, nBody] = notifConfig[body.decision];
+  sendNotification(app.ownerUserId, nType, nTitle, nBody).catch(() => {});
 
   return onboardingService.loadApplicationView(await appRepo.findApplicationById(applicationId));
 };

@@ -129,13 +129,12 @@ Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (D
 - **Dependensi**: M0; flag `posActive` di MERCHANTS (koordinasi dengan A).
 - **DoD**: unik nama/SKU per merchant; soft-delete bila pernah terjual (BC-25); stok tak negatif (PRD-04); username kasir unik global + immutable; uji low-stock threshold.
 
-### M5 — Transaksi POS `[C]` 🔶 Sebagian selesai
+### M5 — Transaksi POS `[C]` ✅ Selesai
 
 - **Tujuan**: checkout → order.
 - **Komponen**: `/pos/cart/validate`, `/pos/orders/checkout/{cash,qris}`, `/pos/orders` (riwayat), cancel/reopen, receipt, **refund (OWNER ≤7 hari WIB)**, `/pos/reports/{sales,cashiers}`.
 - **Dependensi**: M4 (produk/stok/kasir) **+ M3 `payments.createForOrder`** (lintas-track).
 - **DoD**: **reservasi stok + konkurensi (row lock Oracle)** diuji balapan; snapshot harga line item (BC-24); nomor transaksi harian reset (POS-06); refund kembalikan stok & catat; uji sukses+tolak+kosong.
-- **Implementasi**: 7 endpoint core selesai. `cart/validate`, `receipt`, dan `reports/{sales,cashiers}` belum — `reports` dialihkan ke M6 (data berasal dari ORDERS yang kini stabil, cocok digabung dengan analitik).
 
 ### M6 — Analitik & Notifikasi `[B analitik / C notif]` ⬜ Belum dimulai
 

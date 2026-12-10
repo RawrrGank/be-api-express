@@ -790,7 +790,7 @@ export const getSalesReport = async (merchantId, fromIso, toIso) => {
       `SELECT NVL(SUM(p.amount), 0) AS ext_total
        FROM payments p
        WHERE p.merchant_id = :merchantId AND p.source IN ('STATIC_QRIS', 'TERIMA_PEMBAYARAN')
-         AND p.status = 'PAID'
+         AND p.status = 'SUCCESS'
          AND p.created_at >= ${utcParam('fromIso')} AND p.created_at < ${utcParam('toIso')}`,
       binds,
     ),

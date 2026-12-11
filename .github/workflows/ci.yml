@@ -124,8 +124,12 @@ jobs:
           KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
         run: |
           install -m 700 -d ~/.ssh
-          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy
+          # Buang CR (\r) bila secret ditempel dari Windows/editor tertentu
+          printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/id_deploy
           chmod 600 ~/.ssh/id_deploy
+          # Gagal cepat dengan pesan jelas bila isi VPS_SSH_KEY bukan private key yang valid
+          ssh-keygen -y -f ~/.ssh/id_deploy > /dev/null \
+            || { echo "::error::VPS_SSH_KEY tidak valid (harus private key utuh, tanpa passphrase)"; exit 1; }
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
 
       # Skrip deploy dikirim dari commit ini lewat stdin, jadi selalu sinkron dengan kode yang di-deploy.

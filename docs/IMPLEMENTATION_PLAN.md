@@ -3,7 +3,7 @@
 > Rencana implementasi backend yang menurunkan kontrak [`docs/openapi.yaml`](./openapi.yaml) (SSOT).
 > Dua dimensi: **milestone** (urutan/dependensi) + **track kepemilikan** (tim 2–3 orang).
 
-## Status Implementasi (per 2026-12-10)
+## Status Implementasi (per 2026-12-11)
 
 | Milestone | Status | Catatan |
 |---|---|---|
@@ -13,7 +13,7 @@
 | M3 — Pembayaran & QRIS | ✅ Selesai | QRIS statis+dinamis, webhook SNAP HMAC/RSA, idempotensi, job expiry, Terima Pembayaran |
 | M4 — POS inti | ✅ Selesai | Katalog, stok+history, low-stock, images, CSV import, kasir full CRUD |
 | M5 — Transaksi POS | ✅ Selesai | 11/11 endpoint; discount contract DiscountInput fixed; cart validate, receipt, reports semua selesai |
-| M6 — Analitik & Notifikasi | 🟡 Fitur + test ditulis, verifikasi CI tertunda | 4 endpoint analitik + 3 endpoint notifikasi + hooks NOTIF-05. Test unit (recap) hijau; test integrasi analytics/notifications butuh Oracle+Redis → bukti hijau hanya di CI. 2 keputusan + 1 assertion retry tertunda (lihat "M6 — Status pengujian") |
+| M6 — Analitik & Notifikasi | ✅ Selesai | 4 endpoint analitik + 3 endpoint notifikasi + hooks NOTIF-05. Test hijau di CI (PR #8) & lokal (unit + integrasi). 2 keputusan + 1 assertion retry tertunda (bukan blocker — lihat "M6 — Status pengujian") |
 | M7 — Backoffice & Admin | ✅ Selesai | Reference module: 7 endpoint, semua mounted di /reference |
 
 ### M5 — Detail endpoint
@@ -152,21 +152,23 @@ Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (D
 
 #### M6 — Status pengujian & keputusan tertunda
 
-**Test M6 sudah ditulis** (per 2026-12-11). Status verifikasi:
+**Test M6 selesai & hijau** (CI PR #8 + lokal dengan Oracle+Redis). Status verifikasi:
 
 | Test | File | Lapisan | Butuh infra | Terverifikasi hijau |
 |---|---|---|---|---|
 | Rekap PDF/CSV (struktur, kosong, non-ASCII) | `tests/unit/recap-pdf.test.js` | unit | ❌ | ✅ lokal (4/4) |
-| Agregasi analitik: batas WIB + BC-40 (SUCCESS only) + busy-hours + by-source + export + 401/403/422 | `tests/integration/analytics.test.js` | integrasi | ✅ Oracle+Redis | ⏳ hanya di CI |
-| Notifikasi: list/unreadOnly/pagination, mark-read + isolasi 404, read-all, 401, fire-and-forget NOTIF-05, hook payment.succeeded | `tests/integration/notifications.test.js` | integrasi | ✅ Oracle+Redis | ⏳ hanya di CI |
+| Agregasi analitik: batas WIB + BC-40 (SUCCESS only) + busy-hours + by-source + export + 401/403/422 | `tests/integration/analytics.test.js` | integrasi | ✅ Oracle+Redis | ✅ CI + lokal (9/9) |
+| Notifikasi: list/unreadOnly/pagination, mark-read + isolasi 404, read-all, 401, fire-and-forget NOTIF-05, hook payment.succeeded | `tests/integration/notifications.test.js` | integrasi | ✅ Oracle+Redis | ✅ CI + lokal (10/10) |
 
-> ⚠️ **Ketergantungan Oracle/Redis (jawaban: ya, tak bisa 100% dituntaskan tanpa infra).** Dua test integrasi di atas memakai Oracle+Redis nyata (sama seperti `payments`/`pos`). Di lingkungan tanpa infra, `initInfra()` **melewati suite secara anggun** (tidak gagal), jadi belum pernah dibuktikan hijau di luar CI. **Bukti hijau = jalankan CI `quality-test` atau `npm test` lokal dengan container Oracle+Redis hidup.** Bagian ini belum boleh dianggap "done" sampai CI hijau.
+> **Menjalankan test integrasi lokal:** `docker compose up -d` (Oracle `FREEPDB1` + Redis, sesuai `.env`) → tunggu `docker compose ps` healthy → `npm run migrate` → `npm test`. Tanpa infra, `initInfra()` melewati suite integrasi secara anggun (tidak gagal), jadi hanya test unit yang jalan.
 >
-> Perbaikan pendukung: `tests/helpers/integration.js#cleanupUsers` kini menghapus baris `notifications` sebelum `users` — wajib karena listener `payment.succeeded` menyisipkan notifikasi; tanpa ini seluruh suite integrasi (termasuk `payments`) akan gagal FK saat teardown.
+> **Eksekusi serial:** `npm test` memakai `--test-concurrency=1`. File test integrasi berbagi satu Oracle+Redis; menjalankannya paralel kadang memunculkan kegagalan palsu karena rebutan resource (mis. cabut-sesi kasir M2, inquiry M3). Serial membuat `npm test` deterministik (256/256).
 >
-> **Bug ditangkap test (CI run pertama):** `busy-hours` memakai `EXTRACT(HOUR FROM <timestamptz>)` yang mengembalikan **jam UTC**, bukan jam WIB (salah 7 jam, ANL-02). Diperbaiki ke `TO_NUMBER(TO_CHAR(... AT TIME ZONE 'Asia/Jakarta', 'HH24'))`. Bukti nilai nyata dari test integrasi WIB.
+> Perbaikan pendukung: `tests/helpers/integration.js#cleanupUsers` menghapus baris `notifications` sebelum `users` — wajib karena listener `payment.succeeded` menyisipkan notifikasi; tanpa ini suite integrasi gagal FK saat teardown.
+>
+> **Bug ditangkap test (CI run pertama):** `busy-hours` memakai `EXTRACT(HOUR FROM <timestamptz>)` yang mengembalikan **jam UTC**, bukan jam WIB (salah 7 jam, ANL-02). Diperbaiki ke `TO_NUMBER(TO_CHAR(... AT TIME ZONE 'Asia/Jakarta', 'HH24'))`.
 
-**Masih outstanding / perlu keputusan tim:**
+**Masih outstanding / perlu keputusan tim (bukan blocker — M6 sudah rilis):**
 - **Assertion jumlah retry NOTIF-05 (3×)** — test saat ini hanya membuktikan error ditelan (tak menggagalkan pemanggil), bukan tepat 3× percobaan. Butuh module-mock `node:test` pada `notifications.repository` (lapisan unit). Belum ditulis.
 - **Keputusan: `APPLICATION_SUBMITTED` & `APPLICATION_IN_REVIEW` tidak di-emit** — enum/kontrak mendefinisikannya (NOTIF-01) tapi belum ada hook di onboarding submit / backoffice claim. Implementasikan hook atau hapus dari scope kontrak.
 - **Keputusan: penjualan tunai POS tidak memicu `PAYMENT_RECEIVED`** — `createCashForOrder` tidak meng-emit `payment.succeeded` (hanya alur QRIS/webhook). Dianggap wajar (kasir sendiri yang input), **dikonfirmasi sebagai keputusan desain**, bukan bug.

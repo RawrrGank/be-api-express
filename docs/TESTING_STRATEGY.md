@@ -34,8 +34,9 @@
 ## 3. Konvensi
 - **Tiap fitur membawa 3 kasus minimal**: **sukses + penolakan + kosong/galat** (mis. create sukses, duplikat→409, input invalid→400).
 - **Nama uji menyebut perilaku**: `menolak login kasir saat POS nonaktif`, bukan `test login 3`.
-- **Data uji unik** per test (email/username/kode di-generate) — **jangan andalkan DB bersih**; setiap test idempoten & bisa paralel.
-- **Isolasi**: integrasi pakai schema/DB uji terpisah (bukan dev/prod); migrasi dijalankan di awal, data uji di-seed per test.
+- **Data uji unik** per test (email/username/kode di-generate) — **jangan andalkan DB bersih**; setiap test idempoten.
+- **Eksekusi serial** (`npm test` memakai `--test-concurrency=1`): file integrasi berbagi satu Oracle+Redis, jadi menjalankannya paralel bisa memunculkan kegagalan palsu karena rebutan resource. Serial = deterministik.
+- **Isolasi**: integrasi pakai schema/DB uji terpisah (bukan dev/prod); migrasi dijalankan di awal, data uji di-seed per test. Lokal: `docker compose up -d` (Oracle `FREEPDB1` + Redis) → `npm run migrate` → `npm test`.
 - **Jangan uji framework**: fokus logika bisnis & kontrak, bukan Express/Zod itu sendiri.
 
 ## 4. Rahasia & keamanan
@@ -60,7 +61,7 @@ Per **push/PR**, gate wajib hijau sebelum merge:
 | Perintah | Fungsi |
 |---|---|
 | `npm run lint:api` | Lint kontrak OpenAPI (Redocly) |
-| `npm test` | Jalankan semua uji (`node --test`) |
+| `npm test` | Jalankan semua uji serial (`node --test --test-concurrency=1`) |
 | `npm run test:coverage` *(ditambah M0)* | Uji + laporan coverage (c8) |
 | `npm run lint` *(ditambah M0)* | ESLint |
 | `npm run mock:api` | Mock server dari kontrak (Prism) — untuk dev paralel |

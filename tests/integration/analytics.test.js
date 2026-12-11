@@ -103,9 +103,11 @@ describe('M6 Analytics (integrasi)', { skip: !infraReady && 'Oracle/Redis tidak 
 
   it('GET /analytics/by-source: memecah total per sumber', async () => {
     const owner = await merchantOwner();
-    await seedPayment(owner.merchantId, { amount: 1000, source: 'STATIC_QRIS', method: 'QRIS' });
-    await seedPayment(owner.merchantId, { amount: 2000, source: 'TERIMA_PEMBAYARAN', method: 'QRIS' });
-    await seedPayment(owner.merchantId, { amount: 3000, source: 'POS', method: 'CASH' });
+    // Stempel beberapa jam lalu agar tak balapan dengan batas atas window (< now) saat jam DB sedikit beda dari Node.
+    const recent = new Date(Date.now() - 6 * 60 * 60 * 1000).toISOString();
+    await seedPayment(owner.merchantId, { amount: 1000, source: 'STATIC_QRIS', method: 'QRIS', createdAtUtc: recent });
+    await seedPayment(owner.merchantId, { amount: 2000, source: 'TERIMA_PEMBAYARAN', method: 'QRIS', createdAtUtc: recent });
+    await seedPayment(owner.merchantId, { amount: 3000, source: 'POS', method: 'CASH', createdAtUtc: recent });
     const res = await api(owner.token).get('/analytics/by-source');
     assert.equal(res.status, 200);
     assert.equal(res.body.data.staticQris.total, 1000);

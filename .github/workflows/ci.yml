@@ -104,17 +104,42 @@ jobs:
             echo "Belum ada test — dilewati (aktif setelah M0)."
           fi
 
-  deploy-staging:
-    name: Deploy staging (otomatis)
+  deploy:
+    name: Deploy ke VPS (otomatis saat merge ke main)
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     needs: [lint-contract, secret-scan, quality-test]
     runs-on: ubuntu-latest
-    environment: staging
+    environment: production
+    # Satu deploy dalam satu waktu; deploy yang sedang jalan tidak dibatalkan.
+    concurrency:
+      group: deploy-vps
+      cancel-in-progress: false
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Deploy
-        run: 'echo "TODO deploy ke staging (diisi saat target deploy tersedia)."'
 
-  # Promote PRODUKSI = keputusan manual.
-  # Gunakan GitHub Environment 'production' dengan required reviewer (bukan job otomatis di sini),
-  # atau workflow_dispatch terpisah yang di-approve manual. Jangan pernah otomatis dari CI ini.
+      - name: Siapkan SSH
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+
+      # Skrip deploy dikirim dari commit ini lewat stdin, jadi selalu sinkron dengan kode yang di-deploy.
+      - name: Deploy
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_PORT: ${{ secrets.VPS_PORT || '22' }}
+          APP_DIR: ${{ secrets.VPS_APP_DIR }}
+        run: |
+          ssh -i ~/.ssh/id_deploy -p "$VPS_PORT" -o StrictHostKeyChecking=yes -o ServerAliveInterval=30 \
+            "$VPS_USER@$VPS_HOST" \
+            "APP_DIR='$APP_DIR' DEPLOY_SHA='${{ github.sha }}' bash -s" < scripts/deploy.sh
+
+      - name: Bersihkan kunci SSH
+        if: always()
+        run: rm -f ~/.ssh/id_deploy

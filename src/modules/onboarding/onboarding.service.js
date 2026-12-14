@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { env } from '../../config/env.js';
-import { ApplicationStatus as S } from '../../constants/enums.js';
+import { ApplicationStatus as S, NotificationType } from '../../constants/enums.js';
 import { ErrorCode, FieldErrorCode } from '../../constants/error-codes.js';
 import { withTransaction } from '../../lib/oracle.js';
 import { deleteFile, putFile, signedFileUrl } from '../../lib/storage.js';
@@ -23,6 +23,7 @@ import {
   SYSTEM_ACTOR,
   TERMS_VERSION_DEFAULT,
 } from './onboarding.constants.js';
+import { sendNotification } from '../notifications/notifications.service.js';
 import { toApplication, toDocument } from './onboarding.mapper.js';
 import * as repo from './onboarding.repository.js';
 
@@ -295,6 +296,17 @@ export const submitMyApplication = async (authUser, { termsVersion, privacyVersi
       throw err;
     }
   }
+
+  // Fire-and-forget: konfirmasi ke pemilik bahwa pengajuan terkirim (NOTIF-01).
+  sendNotification(
+    authUser.userId,
+    NotificationType.APPLICATION_SUBMITTED,
+    'Pengajuan Terkirim',
+    isResubmit
+      ? 'Revisi pengajuan Anda telah dikirim dan sedang menunggu verifikasi.'
+      : 'Pengajuan merchant Anda telah dikirim dan sedang menunggu verifikasi.',
+  ).catch(() => {});
+
   return loadApplicationView(await repo.findApplicationById(app.id));
 };
 

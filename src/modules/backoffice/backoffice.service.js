@@ -95,6 +95,15 @@ export const claimApplication = async (verifierId, applicationId) => {
     if (fresh.status === S.IN_REVIEW && fresh.lockedBy !== verifierId) throw lockedByOther();
     throw invalidTransition(`Pengajuan berstatus ${fresh.status} tidak dapat diklaim`);
   }
+
+  // Fire-and-forget: beri tahu pemilik pengajuannya mulai ditinjau (NOTIF-01).
+  sendNotification(
+    fresh.ownerUserId,
+    NotificationType.APPLICATION_IN_REVIEW,
+    'Pengajuan Sedang Ditinjau',
+    'Pengajuan merchant Anda sedang ditinjau oleh tim verifikasi.',
+  ).catch(() => {});
+
   return onboardingService.loadApplicationView(fresh);
 };
 

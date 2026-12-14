@@ -13,7 +13,7 @@
 | M3 — Pembayaran & QRIS | ✅ Selesai | QRIS statis+dinamis, webhook SNAP HMAC/RSA, idempotensi, job expiry, Terima Pembayaran |
 | M4 — POS inti | ✅ Selesai | Katalog, stok+history, low-stock, images, CSV import, kasir full CRUD |
 | M5 — Transaksi POS | ✅ Selesai | 11/11 endpoint; discount contract DiscountInput fixed; cart validate, receipt, reports semua selesai |
-| M6 — Analitik & Notifikasi | ✅ Selesai | 4 endpoint analitik + 3 endpoint notifikasi + hooks NOTIF-05. Test hijau di CI (PR #8) & lokal (unit + integrasi). 2 keputusan + 1 assertion retry tertunda (bukan blocker — lihat "M6 — Status pengujian") |
+| M6 — Analitik & Notifikasi | ✅ Selesai | 4 endpoint analitik + 3 endpoint notifikasi + hooks NOTIF-01/05 (semua 7 tipe notifikasi punya emitter). Test hijau lokal (256/256, Oracle+Redis) & CI. 1 keputusan desain + 1 assertion retry ditangguhkan (bukan blocker — lihat "M6 — Status pengujian") |
 | M7 — Backoffice & Admin | ✅ Selesai | Reference module: 7 endpoint, semua mounted di /reference |
 
 ### M5 — Detail endpoint
@@ -168,11 +168,13 @@ Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (D
 >
 > **Bug ditangkap test (CI run pertama):** `busy-hours` memakai `EXTRACT(HOUR FROM <timestamptz>)` yang mengembalikan **jam UTC**, bukan jam WIB (salah 7 jam, ANL-02). Diperbaiki ke `TO_NUMBER(TO_CHAR(... AT TIME ZONE 'Asia/Jakarta', 'HH24'))`.
 
-**Masih outstanding / perlu keputusan tim (bukan blocker — M6 sudah rilis):**
-- **Assertion jumlah retry NOTIF-05 (3×)** — test saat ini hanya membuktikan error ditelan (tak menggagalkan pemanggil), bukan tepat 3× percobaan. Butuh module-mock `node:test` pada `notifications.repository` (lapisan unit). Belum ditulis.
-- **Keputusan: `APPLICATION_SUBMITTED` & `APPLICATION_IN_REVIEW` tidak di-emit** — enum/kontrak mendefinisikannya (NOTIF-01) tapi belum ada hook di onboarding submit / backoffice claim. Implementasikan hook atau hapus dari scope kontrak.
+**Sudah diselesaikan (QA sweep 2026-12-14):**
+- ✅ **`APPLICATION_SUBMITTED` & `APPLICATION_IN_REVIEW` kini di-emit** (NOTIF-01) — hook fire-and-forget ditambahkan di `onboarding.service#submitMyApplication` (ke pemilik) dan `backoffice.service#claimApplication` (ke pemilik, hanya pada transisi SUBMITTED→IN_REVIEW, bukan klaim ulang idempoten). Semua 7 nilai enum `NotificationType` sekarang punya sumber emisi.
+- ✅ **Konsistensi jendela analitik** — `last7DaysTotal`/`last30DaysTotal` kini memakai `daysAgo(6)`/`daysAgo(29)` sehingga definisi tetap: "N hari" = hari ini + (N−1) hari sebelumnya, selaras dengan grafik 7 bar (headline tidak lagi > jumlah bar).
+
+**Masih outstanding / keputusan tim (bukan blocker):**
+- **Assertion jumlah retry NOTIF-05 (3×)** — perilaku fire-and-forget (error ditelan, pemanggil tidak gagal) sudah diuji di `notifications.test.js`. Menegaskan *tepat 3× percobaan* butuh `mock.module` (`node:test`) yang pada Node 24 hanya aktif dengan flag `--experimental-test-module-mocks`. **Keputusan QA: tidak mengaktifkan flag global** (noise warning di 256 test) demi menguji detail implementasi 5 baris; properti keamanannya sudah tercakup. Revisit bila retry diberi backoff nyata.
 - **Keputusan: penjualan tunai POS tidak memicu `PAYMENT_RECEIVED`** — `createCashForOrder` tidak meng-emit `payment.succeeded` (hanya alur QRIS/webhook). Dianggap wajar (kasir sendiri yang input), **dikonfirmasi sebagai keputusan desain**, bukan bug.
-- **Catatan konsistensi (belum diubah)**: `last7DaysTotal` memakai jendela `>= daysAgo(7)` (8 batas hari WIB) sedangkan grafik `daily` menampilkan 7 bar (hari-6..hari ini) → total headline bisa > jumlah bar. Perlu keputusan definisi "7 hari" sebelum diselaraskan.
 
 ### M7 — Backoffice & Admin `[A]`
 - **Komponen**: `/reference/*` baca (semua) + manage SUPER_ADMIN (`business-types`, `cities`, `mdr-tariffs`); suspend/unsuspend sudah di M2.

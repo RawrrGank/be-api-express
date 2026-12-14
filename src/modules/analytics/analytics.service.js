@@ -11,10 +11,11 @@ const daysAgo = (now, n) => new Date(jakartaStartOfDay(now).getTime() - n * DAY_
 /** GET /analytics/revenue — dashboard: hari ini / 7 hari / 30 hari + rincian harian 7 hari. */
 export const getRevenueDashboard = async (user) => {
   const now = new Date();
+  // Jendela "N hari" = hari ini + (N-1) hari sebelumnya, konsisten dengan grafik 7 bar (hari-6..hari ini).
   const { agg, daily } = await repo.getRevenueSummary(user.merchantId, {
     today0: jakartaStartOfDay(now),
-    since7: daysAgo(now, 7),
-    since30: daysAgo(now, 30),
+    since7: daysAgo(now, 6),
+    since30: daysAgo(now, 29),
   });
   // Isi hari-hari tanpa transaksi dengan nol agar grafik lengkap 7 hari
   const dailyMap = new Map(daily.map((d) => [d.date, d]));

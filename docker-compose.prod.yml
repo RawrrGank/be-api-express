@@ -82,3 +82,4 @@ services:
 volumes:
   oradata:
   redis-data:
+  dbx-data:

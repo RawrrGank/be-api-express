@@ -31,7 +31,8 @@ info:
     ## Autentikasi & otorisasi
     - Skema default seluruh endpoint: **bearerAuth** (JWT access, HS256, TTL 15 menit).
     - Refresh token opaque disimpan server-side (revocable); detail alur di domain `Auth` (B1).
-    - Peran: OWNER, CASHIER (merchant) dan VERIFIER, SUPER_ADMIN (backoffice). Otorisasi per-endpoint
+    - Peran: OWNER, CASHIER (merchant), VERIFIER, SUPER_ADMIN (backoffice), dan NASABAH (rekening simulasi wondr,
+      hanya `/wondr/*`; dibuat SUPER_ADMIN lewat `/backoffice/sim-accounts`). Otorisasi per-endpoint
       dinyatakan di tiap operasi. Isolasi data per `merchantId` (BC-31): akses lintas-merchant dibalas 404.
     - Webhook SNAP (B2) memakai skema keamanan sendiri (bukan bearerAuth).
 
@@ -73,7 +74,7 @@ tags:
   - name: Auth
     description: Registrasi, OTP, login OWNER/CASHIER, refresh, logout, reset & ganti password, profil.
   - name: Backoffice
-    description: Verifikator & super admin — review pengajuan/berkas, keputusan, suspend, master data.
+    description: Verifikator & super admin — review pengajuan/berkas, keputusan, suspend, master data, rekening simulasi & settlement (SUPER_ADMIN).
   - name: Health
     description: Liveness/readiness check (publik, tanpa envelope).
   - name: Merchant
@@ -98,8 +99,12 @@ tags:
     description: QRIS statis (tampil/unduh/PDF) & dinamis (Terima Pembayaran).
   - name: Reference
     description: Master data (baca untuk merchant; kelola untuk super admin).
+  - name: Settlement
+    description: Riwayat pencairan dana (settlement simulasi 5x sehari, 08/11/14/17/20 WIB) ke rekening simulasi wondr (OWNER).
   - name: Webhook
     description: Callback SNAP BI (inbound dari penyedia/simulator) — skema keamanan khusus.
+  - name: Wondr
+    description: Aplikasi nasabah wondr simulasi — rekening & mutasi milik NASABAH (dipakai simulator QRIS).
 paths:
   /health:
     servers:
@@ -347,6 +352,47 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '500':
           $ref: '#/components/responses/InternalError'
+  /auth/nasabah/login:
+    post:
+      operationId: loginNasabah
+      summary: Login NASABAH (simulasi wondr)
+      description: Login nasabah rekening simulasi dengan username + password (SIM-04), dipakai halaman nasabah wondr di simulator. Ditolak bila akun/rekening nonaktif. Lockout sama dengan AUTH-06. `user.mustChangePassword` true → klien wajib memanggil PATCH /auth/me/password sebelum fitur lain.
+      tags:
+        - Auth
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NasabahLoginRequest'
+      responses:
+        '200':
+          description: Berhasil; token diterbitkan (access 15m, refresh 7 hari).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AuthSession'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /auth/refresh:
     post:
       operationId: refreshToken
@@ -570,7 +616,7 @@ paths:
     put:
       operationId: upsertMyApplication
       summary: Simpan draft pengajuan
-      description: Buat/perbarui draft per langkah (ONB-01). Terkunci setelah SUBMITTED kecuali field revisi (BC-07).
+      description: Buat/perbarui draft per langkah (ONB-01). Terkunci setelah SUBMITTED kecuali field revisi (BC-07). `bankAccount.accountNumber` harus rekening simulasi wondr yang terdaftar & aktif (422 BANK_ACCOUNT_NOT_FOUND) dan belum dipakai merchant lain (409 BANK_ACCOUNT_ALREADY_LINKED) (ONB-12).
       tags:
         - Onboarding
       security:
@@ -604,6 +650,43 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /onboarding/bank-account/check:
+    post:
+      operationId: checkBankAccount
+      summary: Cek rekening + nomor HP sebelum registrasi
+      description: 'Publik (tanpa token), dipakai langkah pertama pendaftaran di mobile (ONB-13): apakah nomor rekening adalah rekening simulasi wondr yang terdaftar, aktif, dan belum dipakai merchant lain, serta apakah nomor HP cocok dengan HP yang terdaftar di rekening itu. Rate limit ketat per IP (10 / 15 menit). Respons sengaja minimal (lihat BankAccountCheckResult). Validasi final tetap di PUT /onboarding/application, submit, dan APPROVE (ONB-12).'
+      tags:
+        - Onboarding
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BankAccountCheckRequest'
+      responses:
+        '200':
+          description: Hasil pengecekan (termasuk NOT_FOUND / ALREADY_LINKED — bukan galat).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/BankAccountCheckResult'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         '500':
           $ref: '#/components/responses/InternalError'
   /onboarding/application/summary:
@@ -640,7 +723,7 @@ paths:
     post:
       operationId: submitApplication
       summary: Submit / resubmit pengajuan
-      description: Kirim pengajuan dengan 2 persetujuan (BC-11); juga dipakai resubmit setelah NEED_REVISION (ONB-04/06). Data lengkap wajib.
+      description: 'Kirim pengajuan dengan 2 persetujuan (BC-11); juga dipakai resubmit setelah NEED_REVISION (ONB-04/06). Data lengkap wajib. Rekening pencairan dicek ulang ke rekening simulasi wondr (ONB-12): 422 BANK_ACCOUNT_NOT_FOUND bila tidak terdaftar/nonaktif, 422 BANK_ACCOUNT_HOLDER_MISMATCH bila nama pemegang berbeda, 409 BANK_ACCOUNT_ALREADY_LINKED bila dipakai merchant lain.'
       tags:
         - Onboarding
       security:
@@ -1065,7 +1148,7 @@ paths:
     post:
       operationId: decideApplication
       summary: Keputusan verifikator
-      description: Approve / reject / minta revisi (BC-09). APPROVE menjalankan QR-01 dalam satu transaksi (merchant ACTIVE + MID/NMID/kode + QRIS statis). Gagal bila berkas belum ditinjau (DOCUMENTS_NOT_REVIEWED) atau transisi tak sah (INVALID_STATUS_TRANSITION).
+      description: 'Approve / reject / minta revisi (BC-09). APPROVE menjalankan QR-01 dalam satu transaksi (merchant ACTIVE + MID/NMID/kode + QRIS statis + tautan rekening simulasi wondr sebagai rekening pencairan). Gagal bila berkas belum ditinjau (DOCUMENTS_NOT_REVIEWED), transisi tak sah (INVALID_STATUS_TRANSITION), atau rekening simulasi tidak valid lagi (ONB-12: BANK_ACCOUNT_NOT_FOUND / BANK_ACCOUNT_HOLDER_MISMATCH / BANK_ACCOUNT_ALREADY_LINKED) — minta revisi field bankAccount.'
       tags:
         - Backoffice
       security:
@@ -1204,6 +1287,373 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /backoffice/sim-accounts:
+    get:
+      operationId: listSimAccounts
+      summary: Daftar rekening simulasi
+      description: Daftar rekening nasabah simulasi wondr (SIM-02). Hanya SUPER_ADMIN.
+      tags:
+        - Backoffice
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: q
+          in: query
+          description: Cari nama nasabah, username, atau nomor rekening (persis).
+          required: false
+          schema:
+            type: string
+            maxLength: 100
+        - name: status
+          in: query
+          description: Filter status rekening.
+          required: false
+          schema:
+            $ref: '#/components/schemas/SimAccountStatus'
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/SizeParam'
+      responses:
+        '200':
+          description: Daftar berpaginasi.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PaginatedEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/SimAccountListItem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      operationId: createSimAccount
+      summary: Tambah akun & rekening nasabah simulasi
+      description: Membuat akun NASABAH + rekening simulasi seolah-olah nasabah sudah punya rekening BNI (SIM-01). Nomor rekening dibuat otomatis bila kosong. Saldo awal > 0 dicatat sebagai mutasi OPENING_BALANCE. Hanya SUPER_ADMIN.
+      tags:
+        - Backoffice
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SimAccountCreateRequest'
+      responses:
+        '201':
+          description: Rekening dibuat.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Location:
+              $ref: '#/components/headers/Location'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/SimAccountAdmin'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /backoffice/sim-accounts/{accountId}:
+    get:
+      operationId: getSimAccount
+      summary: Detail rekening simulasi
+      description: Saldo, status, akun nasabah, dan merchant yang memakai rekening ini (SIM-02). Hanya SUPER_ADMIN.
+      tags:
+        - Backoffice
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: accountId
+          in: path
+          description: ID rekening simulasi (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Detail rekening.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/SimAccountAdmin'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      operationId: updateSimAccount
+      summary: Ubah rekening simulasi
+      description: Ubah nama (hanya bila belum dipakai merchant) dan/atau status ACTIVE/INACTIVE (SIM-03). INACTIVE juga menonaktifkan login nasabah dan mencabut sesinya. Hanya SUPER_ADMIN.
+      tags:
+        - Backoffice
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: accountId
+          in: path
+          description: ID rekening simulasi (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SimAccountUpdateRequest'
+      responses:
+        '200':
+          description: Rekening diperbarui.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/SimAccountAdmin'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /backoffice/sim-accounts/{accountId}/reset-password:
+    post:
+      operationId: resetSimAccountPassword
+      summary: Reset password nasabah
+      description: Set password baru; nasabah wajib menggantinya saat login berikutnya dan semua sesinya dicabut (SIM-03). Hanya SUPER_ADMIN.
+      tags:
+        - Backoffice
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: accountId
+          in: path
+          description: ID rekening simulasi (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SimAccountResetPasswordRequest'
+      responses:
+        '204':
+          description: Password direset.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /backoffice/sim-accounts/{accountId}/mutations:
+    get:
+      operationId: listSimAccountMutations
+      summary: Mutasi rekening simulasi (admin)
+      description: Mutasi kredit rekening (saldo awal & settlement), terbaru dulu (SIM-02). Hanya SUPER_ADMIN.
+      tags:
+        - Backoffice
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: accountId
+          in: path
+          description: ID rekening simulasi (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/DateFromParam'
+        - $ref: '#/components/parameters/DateToParam'
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/SizeParam'
+      responses:
+        '200':
+          description: Daftar berpaginasi.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PaginatedEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/SimAccountMutation'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /backoffice/settlements:
+    get:
+      operationId: listAllSettlements
+      summary: Daftar semua settlement
+      description: Settlement seluruh merchant, terbaru dulu (STL-05). Hanya SUPER_ADMIN.
+      tags:
+        - Backoffice
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: merchantId
+          in: query
+          description: Filter merchant (UUID).
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          description: Filter status settlement.
+          required: false
+          schema:
+            $ref: '#/components/schemas/SettlementStatus'
+        - $ref: '#/components/parameters/DateFromParam'
+        - $ref: '#/components/parameters/DateToParam'
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/SizeParam'
+      responses:
+        '200':
+          description: Daftar berpaginasi.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PaginatedEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/SettlementListItem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /backoffice/settlements/run:
+    post:
+      operationId: runSettlement
+      summary: Jalankan settlement sekarang
+      description: 'Settlement manual untuk demo (STL-05): memproses satu merchant atau semua merchant ACTIVE saat itu juga tanpa menunggu jadwal berikutnya (5x sehari). Aman dijalankan ganda — pembayaran yang sudah disettle tidak dikredit ulang (BC-42). Laporan email & notifikasi dikirim setelah commit (NOTIF-06). Hanya SUPER_ADMIN.'
+      tags:
+        - Backoffice
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SettlementRunRequest'
+      responses:
+        '200':
+          description: Ringkasan hasil proses.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/SettlementRunResult'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/ValidationError'
         '500':
@@ -3649,6 +4099,194 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '500':
           $ref: '#/components/responses/InternalError'
+  /settlements:
+    get:
+      operationId: listSettlements
+      summary: Riwayat pencairan dana
+      description: Settlement milik merchant OWNER, terbaru dulu (STL-04). Rentang tanggal maks 6 bulan (BC-39).
+      tags:
+        - Settlement
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: status
+          in: query
+          description: Filter status settlement.
+          required: false
+          schema:
+            $ref: '#/components/schemas/SettlementStatus'
+        - $ref: '#/components/parameters/DateFromParam'
+        - $ref: '#/components/parameters/DateToParam'
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/SizeParam'
+      responses:
+        '200':
+          description: Daftar berpaginasi.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PaginatedEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/SettlementListItem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /settlements/upcoming:
+    get:
+      operationId: getUpcomingSettlement
+      summary: Dana belum dicairkan & jadwal berikutnya
+      description: 'Jumlah dan nilai pembayaran QRIS SUCCESS yang belum disettle (BC-43), estimasi dana bersih, waktu settlement berikutnya (5x sehari: 08.00, 11.00, 14.00, 17.00, 20.00 WIB, STL-01), dan rekening pencairan termasking (STL-04). Hanya OWNER.'
+      tags:
+        - Settlement
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Ringkasan settlement berikutnya.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/SettlementUpcoming'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /settlements/{settlementId}:
+    get:
+      operationId: getSettlement
+      summary: Rincian pencairan dana
+      description: Rincian settlement beserta pembayaran yang dicakup (STL-04). Settlement merchant lain → 404 (BC-31).
+      tags:
+        - Settlement
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: settlementId
+          in: path
+          description: ID settlement (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Rincian settlement.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Settlement'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /wondr/account:
+    get:
+      operationId: getWondrAccount
+      summary: Rekening saya (nasabah)
+      description: Nomor rekening utuh, nama, saldo, dan status rekening simulasi milik nasabah yang login (SIM-04). Hanya NASABAH.
+      tags:
+        - Wondr
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Rekening nasabah.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/SimAccount'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /wondr/account/mutations:
+    get:
+      operationId: listWondrMutations
+      summary: Mutasi rekening saya (nasabah)
+      description: Mutasi kredit rekening simulasi (saldo awal & settlement dari merchant), terbaru dulu (SIM-04). Hanya NASABAH.
+      tags:
+        - Wondr
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/DateFromParam'
+        - $ref: '#/components/parameters/DateToParam'
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/SizeParam'
+      responses:
+        '200':
+          description: Daftar berpaginasi.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PaginatedEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/SimAccountMutation'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
 components:
   securitySchemes:
     bearerAuth:
@@ -3722,10 +4360,13 @@ components:
         - 405: METHOD_NOT_ALLOWED
         - 409: CONFLICT, INVALID_STATUS_TRANSITION, EMAIL_ALREADY_USED, PHONE_ALREADY_USED, SKU_ALREADY_USED,
                CATEGORY_NAME_ALREADY_USED, CATEGORY_NOT_EMPTY, ACTIVE_APPLICATION_EXISTS, APPLICATION_INCOMPLETE,
-               DOCUMENT_NOT_REVISABLE, DOCUMENTS_NOT_REVIEWED, INSUFFICIENT_STOCK, PRODUCT_INACTIVE, PRODUCT_IMAGE_LIMIT
+               DOCUMENT_NOT_REVISABLE, DOCUMENTS_NOT_REVIEWED, INSUFFICIENT_STOCK, PRODUCT_INACTIVE, PRODUCT_IMAGE_LIMIT,
+               USERNAME_ALREADY_USED, ACCOUNT_NUMBER_ALREADY_USED, BANK_ACCOUNT_ALREADY_LINKED
         - 413: FILE_TOO_LARGE
         - 415: UNSUPPORTED_MEDIA_TYPE (Content-Type request), UNSUPPORTED_FILE_TYPE (jenis berkas unggahan)
-        - 422: VALIDATION_ERROR (+ details per-field), OTP_INVALID, OTP_EXPIRED, CASH_INSUFFICIENT
+        - 422: VALIDATION_ERROR (+ details per-field), OTP_INVALID, OTP_EXPIRED, CASH_INSUFFICIENT,
+               BANK_ACCOUNT_NOT_FOUND (rekening simulasi tidak terdaftar/nonaktif, ONB-12),
+               BANK_ACCOUNT_HOLDER_MISMATCH (nama pemilik ≠ nama pemegang rekening simulasi, BC-03)
         - 429: RATE_LIMITED, OTP_RESEND_LIMIT, ACCOUNT_LOCKED (selalu dengan header Retry-After)
         - 500: INTERNAL_ERROR (pesan generik; detail hanya di log bersama requestId)
         - 502: UPSTREAM_ERROR (penyedia QRIS/SNAP membalas galat)
@@ -3760,6 +4401,9 @@ components:
         - INSUFFICIENT_STOCK
         - PRODUCT_INACTIVE
         - PRODUCT_IMAGE_LIMIT
+        - USERNAME_ALREADY_USED
+        - ACCOUNT_NUMBER_ALREADY_USED
+        - BANK_ACCOUNT_ALREADY_LINKED
         - FILE_TOO_LARGE
         - UNSUPPORTED_MEDIA_TYPE
         - UNSUPPORTED_FILE_TYPE
@@ -3767,6 +4411,8 @@ components:
         - OTP_INVALID
         - OTP_EXPIRED
         - CASH_INSUFFICIENT
+        - BANK_ACCOUNT_NOT_FOUND
+        - BANK_ACCOUNT_HOLDER_MISMATCH
         - RATE_LIMITED
         - OTP_RESEND_LIMIT
         - ACCOUNT_LOCKED
@@ -3938,12 +4584,13 @@ components:
           example: rahasia123
     Role:
       type: string
-      description: Peran pengguna. MERCHANT=[OWNER,CASHIER]; BACKOFFICE=[VERIFIER,SUPER_ADMIN].
+      description: Peran pengguna. MERCHANT=[OWNER,CASHIER]; BACKOFFICE=[VERIFIER,SUPER_ADMIN]; NASABAH = pemilik rekening simulasi wondr (SIM-01/04), hanya untuk endpoint `/wondr/*`.
       enum:
         - OWNER
         - CASHIER
         - VERIFIER
         - SUPER_ADMIN
+        - NASABAH
     UserProfile:
       type: object
       required:
@@ -3979,7 +4626,7 @@ components:
           type:
             - string
             - 'null'
-          description: Diisi untuk CASHIER.
+          description: Diisi untuk CASHIER dan NASABAH.
         isVerified:
           type: boolean
         isActive:
@@ -4035,6 +4682,20 @@ components:
           example: a1b2.budi
         password:
           type: string
+    NasabahLoginRequest:
+      type: object
+      required:
+        - username
+        - password
+      additionalProperties: false
+      properties:
+        username:
+          type: string
+          maxLength: 50
+          description: Username nasabah simulasi (SIM-04).
+        password:
+          type: string
+          maxLength: 128
     RefreshRequest:
       type: object
       required:
@@ -4362,6 +5023,49 @@ components:
           $ref: '#/components/schemas/ApplicationBusinessData'
         bankAccount:
           $ref: '#/components/schemas/ApplicationBankAccount'
+    BankAccountCheckRequest:
+      type: object
+      required:
+        - accountNumber
+        - phone
+      additionalProperties: false
+      properties:
+        accountNumber:
+          type: string
+          pattern: ^[0-9]{6,20}$
+          description: Nomor rekening wondr yang akan dipakai sebagai rekening pencairan.
+        phone:
+          type: string
+          pattern: ^08[0-9]{8,13}$
+          description: Nomor HP calon merchant (format 08…).
+    BankAccountCheckStatus:
+      type: string
+      description: Hasil cek rekening sebelum registrasi (ONB-13). VALID = rekening simulasi wondr terdaftar, aktif, dan belum dipakai merchant; NOT_FOUND = tidak terdaftar atau nonaktif; ALREADY_LINKED = sudah dipakai merchant lain.
+      enum:
+        - VALID
+        - NOT_FOUND
+        - ALREADY_LINKED
+    BankAccountCheckResult:
+      type: object
+      description: 'Hasil cek rekening + nomor HP sebelum registrasi (ONB-13). Sengaja minimal agar tidak bisa dipakai menebak data: nama pemegang hanya dikirim (termasking) bila status VALID dan nomor HP cocok.'
+      required:
+        - status
+        - phoneMatches
+        - holderNameMasked
+      properties:
+        status:
+          $ref: '#/components/schemas/BankAccountCheckStatus'
+        phoneMatches:
+          type:
+            - boolean
+            - 'null'
+          description: Hanya untuk VALID. true/false = cocok/tidak dengan HP terdaftar; null = rekening belum punya data HP (lewati pengecekan HP). Selain VALID selalu null.
+        holderNameMasked:
+          type:
+            - string
+            - 'null'
+          example: RI*** LE*****
+          description: Hanya bila VALID dan phoneMatches bukan false.
     ApplicationSummaryItem:
       type: object
       properties:
@@ -4614,6 +5318,322 @@ components:
         reason:
           type: string
           description: Alasan (dicatat di audit; BC-33).
+    SimAccountStatus:
+      type: string
+      description: Status rekening simulasi wondr (SIM-03). INACTIVE tidak bisa dipakai onboarding, tidak menerima settlement, nasabah tidak bisa login.
+      enum:
+        - ACTIVE
+        - INACTIVE
+    SimAccountListItem:
+      type: object
+      required:
+        - id
+        - accountNumber
+        - holderName
+        - username
+        - balance
+        - status
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        accountNumber:
+          type: string
+        holderName:
+          type: string
+        username:
+          type: string
+        phone:
+          type:
+            - string
+            - 'null'
+          description: Nomor HP terdaftar di rekening (ONB-13).
+        balance:
+          type: integer
+        status:
+          $ref: '#/components/schemas/SimAccountStatus'
+        merchantName:
+          type:
+            - string
+            - 'null'
+          description: Nama usaha merchant yang memakai rekening ini.
+        createdAt:
+          type: string
+          format: date-time
+    SimAccountCreateRequest:
+      type: object
+      required:
+        - name
+        - username
+        - password
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: Nama nasabah sekaligus nama pemegang rekening (BC-03).
+        username:
+          type: string
+          pattern: ^[a-z0-9._]{4,50}$
+          description: Unik global (dibandingkan dengan username kasir juga). Huruf kecil, angka, titik, garis bawah.
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+          description: Password awal; huruf + angka. Wajib diganti saat login pertama.
+        accountNumber:
+          type: string
+          pattern: ^[0-9]{10}$
+          description: Opsional; 10 digit. Kosong = dibuat otomatis.
+        phone:
+          type: string
+          pattern: ^08[0-9]{8,13}$
+          description: Nomor HP yang terdaftar di rekening (format 08…), dicocokkan saat cek rekening sebelum registrasi (ONB-13). Disarankan diisi.
+        initialBalance:
+          type: integer
+          minimum: 0
+          maximum: 1000000000000
+          default: 0
+          description: Saldo awal (dicatat sebagai mutasi OPENING_BALANCE).
+    SimAccountMerchantRef:
+      type: object
+      description: Merchant yang memakai rekening ini sebagai rekening pencairan (BC-45).
+      required:
+        - id
+        - businessName
+      properties:
+        id:
+          type: string
+          format: uuid
+        businessName:
+          type: string
+        merchantCode:
+          type:
+            - string
+            - 'null'
+        status:
+          $ref: '#/components/schemas/MerchantStatus'
+    SimAccountAdmin:
+      type: object
+      description: Detail rekening simulasi untuk SUPER_ADMIN (SIM-02).
+      required:
+        - id
+        - userId
+        - accountNumber
+        - holderName
+        - username
+        - balance
+        - status
+        - mustChangePassword
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        userId:
+          type: string
+          format: uuid
+          description: Akun NASABAH pemilik rekening.
+        accountNumber:
+          type: string
+        holderName:
+          type: string
+        username:
+          type: string
+        phone:
+          type:
+            - string
+            - 'null'
+          description: Nomor HP terdaftar di rekening (ONB-13).
+        balance:
+          type: integer
+        status:
+          $ref: '#/components/schemas/SimAccountStatus'
+        mustChangePassword:
+          type: boolean
+        merchant:
+          oneOf:
+            - $ref: '#/components/schemas/SimAccountMerchantRef'
+            - type: 'null'
+        lastLoginAt:
+          type:
+            - string
+            - 'null'
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    SimAccountUpdateRequest:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: Hanya bila rekening belum dipakai merchant (SIM-03).
+        phone:
+          type: string
+          pattern: ^08[0-9]{8,13}$
+          description: Ubah nomor HP terdaftar (ONB-13).
+        status:
+          $ref: '#/components/schemas/SimAccountStatus'
+    SimAccountResetPasswordRequest:
+      type: object
+      required:
+        - newPassword
+      additionalProperties: false
+      properties:
+        newPassword:
+          type: string
+          minLength: 8
+          maxLength: 128
+          description: Wajib diganti nasabah saat login berikutnya.
+    SimMutationType:
+      type: string
+      description: Jenis mutasi rekening simulasi (BC-45). Keduanya kredit (menambah saldo).
+      enum:
+        - OPENING_BALANCE
+        - SETTLEMENT
+    SimAccountMutation:
+      type: object
+      required:
+        - id
+        - type
+        - amount
+        - balanceAfter
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        type:
+          $ref: '#/components/schemas/SimMutationType'
+        amount:
+          type: integer
+          description: Nominal kredit (selalu positif).
+        balanceAfter:
+          type: integer
+        description:
+          type:
+            - string
+            - 'null'
+        settlementId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        merchantName:
+          type:
+            - string
+            - 'null'
+          description: Merchant asal dana (mutasi SETTLEMENT).
+        createdAt:
+          type: string
+          format: date-time
+    SettlementStatus:
+      type: string
+      description: Status settlement simulasi (STL-02/03). SUCCESS = dana bersih dikreditkan ke rekening simulasi; FAILED = rekening tidak ada/nonaktif, pembayaran tetap belum disettle dan ikut siklus berikutnya.
+      enum:
+        - SUCCESS
+        - FAILED
+    SettlementListItem:
+      type: object
+      required:
+        - id
+        - merchantId
+        - status
+        - periodStart
+        - periodEnd
+        - transactionCount
+        - grossAmount
+        - mdrAmount
+        - netAmount
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        merchantId:
+          type: string
+          format: uuid
+        merchantName:
+          type: string
+        status:
+          $ref: '#/components/schemas/SettlementStatus'
+        periodStart:
+          type: string
+          format: date-time
+          description: Awal siklus (siklus sebelumnya / merchant aktif).
+        periodEnd:
+          type: string
+          format: date-time
+          description: Waktu proses (batas pembayaran yang dicakup).
+        transactionCount:
+          type: integer
+        grossAmount:
+          type: integer
+        mdrAmount:
+          type: integer
+        netAmount:
+          type: integer
+          description: grossAmount − mdrAmount (STL-02).
+        accountNumberMasked:
+          type:
+            - string
+            - 'null'
+          example: 1234**7890
+        accountHolderName:
+          type:
+            - string
+            - 'null'
+        failureReason:
+          type:
+            - string
+            - 'null'
+          description: Terisi bila FAILED (STL-03).
+        createdAt:
+          type: string
+          format: date-time
+          description: Waktu settlement diproses.
+    SettlementRunRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        merchantId:
+          type: string
+          format: uuid
+          description: Kosong = semua merchant ACTIVE.
+    SettlementRunResult:
+      type: object
+      required:
+        - merchantsChecked
+        - succeeded
+        - failed
+        - skipped
+      properties:
+        merchantsChecked:
+          type: integer
+        succeeded:
+          type: integer
+          description: Settlement SUCCESS yang dibuat.
+        failed:
+          type: integer
+          description: Settlement FAILED yang dicatat.
+        skipped:
+          type: integer
+          description: Merchant tanpa pembayaran baru / sedang diproses instance lain.
+        settlementIds:
+          type: array
+          items:
+            type: string
+            format: uuid
     QrisStatic:
       type: object
       required:
@@ -4778,6 +5798,12 @@ components:
             - string
             - 'null'
           format: date-time
+        settlementId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+          description: Settlement yang mencakup pembayaran ini; null = belum dicairkan (STL-02).
     InquiryResult:
       type: object
       required:
@@ -5702,6 +6728,7 @@ components:
         - APPLICATION_REJECTED
         - PAYMENT_RECEIVED
         - LOW_STOCK
+        - SETTLEMENT_SUCCESS
     NotificationItem:
       type: object
       required:
@@ -5848,6 +6875,133 @@ components:
         max:
           type: integer
           example: 10000000
+    SettlementUpcoming:
+      type: object
+      description: Ringkasan dana yang belum dicairkan & jadwal siklus berikutnya (STL-01/04).
+      required:
+        - pendingCount
+        - pendingGross
+        - pendingMdr
+        - pendingNet
+        - scheduleWib
+        - nextSettlementAt
+      properties:
+        pendingCount:
+          type: integer
+          description: Pembayaran QRIS SUCCESS yang belum disettle (BC-43).
+        pendingGross:
+          type: integer
+        pendingMdr:
+          type: integer
+        pendingNet:
+          type: integer
+          description: Estimasi dana bersih pada settlement berikutnya.
+        scheduleWib:
+          type: array
+          description: Jam settlement harian (WIB, STL-01).
+          items:
+            type: string
+            pattern: ^([01][0-9]|2[0-3]):[0-5][0-9]$
+          example:
+            - '08:00'
+            - '11:00'
+            - '14:00'
+            - '17:00'
+            - '20:00'
+        nextSettlementAt:
+          type: string
+          format: date-time
+          description: Jam jadwal berikutnya (+07:00). Bila jadwal terakhir sudah lewat tapi belum diproses, berisi jadwal itu (diproses ≤ 1 menit).
+        lastSettlementRunAt:
+          type:
+            - string
+            - 'null'
+          format: date-time
+        account:
+          description: Rekening pencairan simulasi wondr (termasking, BC-46); null bila belum ditautkan.
+          oneOf:
+            - type: 'null'
+            - type: object
+              required:
+                - accountNumberMasked
+                - holderName
+                - status
+              properties:
+                accountNumberMasked:
+                  type: string
+                  example: 1234**7890
+                holderName:
+                  type: string
+                status:
+                  $ref: '#/components/schemas/SimAccountStatus'
+    SettlementPaymentItem:
+      type: object
+      required:
+        - paymentId
+        - source
+        - amount
+        - mdrAmount
+        - netAmount
+      properties:
+        paymentId:
+          type: string
+          format: uuid
+        source:
+          $ref: '#/components/schemas/PaymentSource'
+        amount:
+          type: integer
+        mdrAmount:
+          type: integer
+        netAmount:
+          type: integer
+        referenceNo:
+          type:
+            - string
+            - 'null'
+        paidAt:
+          type:
+            - string
+            - 'null'
+          format: date-time
+    Settlement:
+      allOf:
+        - $ref: '#/components/schemas/SettlementListItem'
+        - type: object
+          required:
+            - payments
+          properties:
+            payments:
+              type: array
+              description: Pembayaran yang dicakup (kosong untuk FAILED).
+              items:
+                $ref: '#/components/schemas/SettlementPaymentItem'
+    SimAccount:
+      type: object
+      description: Rekening simulasi milik nasabah yang login (SIM-04). Nomor rekening utuh (BC-46).
+      required:
+        - id
+        - accountNumber
+        - holderName
+        - balance
+        - status
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        accountNumber:
+          type: string
+          example: '1234567890'
+        holderName:
+          type: string
+        balance:
+          type: integer
+          description: Saldo rupiah bulat (BC-15).
+        status:
+          $ref: '#/components/schemas/SimAccountStatus'
+        createdAt:
+          type: string
+          format: date-time
   responses:
     ServiceUnavailable:
       description: 503 — Maintenance atau dependensi (DB/Redis) tidak sehat; dipakai oleh `/health`.

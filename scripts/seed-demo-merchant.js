@@ -4,6 +4,7 @@
 //   - akun OWNER terverifikasi (bisa langsung login)
 //   - pengajuan APPROVED + linimasa DRAFT → SUBMITTED → IN_REVIEW → APPROVED (NIK & rekening terenkripsi)
 //   - merchant ACTIVE + kode merchant / MID / NMID + QRIS statis (QR-01) + riwayat status
+//   - rekening simulasi wondr + akun NASABAH sebagai rekening pencairan merchant (PRD 3.14, ONB-12)
 //   - opsional: modul POS aktif + akun kasir (--with-cashier), contoh mutasi pembayaran (--with-payments)
 //
 // Pemakaian:
@@ -24,12 +25,13 @@ import {
   TURNOVER_BRACKETS,
 } from '../src/modules/onboarding/onboarding.constants.js';
 import * as appRepo from '../src/modules/onboarding/onboarding.repository.js';
+import * as wondrRepo from '../src/modules/wondr/wondr.repository.js';
 import { computeMdr, wibDate } from '../src/modules/payments/payments.constants.js';
 import * as paymentsRepo from '../src/modules/payments/payments.repository.js';
 import { toJakartaIso } from '../src/utils/datetime.js';
 import { hashPassword } from '../src/utils/password.js';
 import { buildStaticEmv } from '../src/utils/qris.js';
-import { encryptField, maskDigits, nikHash } from '../src/utils/sensitive.js';
+import { accountNoHash, encryptField, maskDigits, nikHash } from '../src/utils/sensitive.js';
 
 const { values: args } = parseArgs({
   options: {
@@ -45,6 +47,7 @@ const { values: args } = parseArgs({
     'with-cashier': { type: 'boolean', default: false },
     'cashier-password': { type: 'string', default: 'kasir12345' },
     'with-payments': { type: 'boolean', default: false },
+    'nasabah-password': { type: 'string', default: 'nasabah123' },
   },
 });
 
@@ -62,6 +65,7 @@ if (!/^08[0-9]{8,13}$/.test(phone)) fail('--phone harus diawali 08 (10–15 digi
 if (!DISPLAY_NAME_QRIS_REGEX.test(args.display)) fail('--display maks 25 karakter: huruf, angka, spasi, titik, koma, tanda hubung');
 if (!TURNOVER_BRACKETS[args.turnover]) fail(`--turnover harus salah satu dari: ${Object.keys(TURNOVER_BRACKETS).join(', ')}`);
 if (args['with-cashier'] && !PASSWORD_RULE.test(args['cashier-password'])) fail('--cashier-password tidak memenuhi aturan password');
+if (!PASSWORD_RULE.test(args['nasabah-password'])) fail('--nasabah-password tidak memenuhi aturan password');
 
 const randomDigits = (n) => Array.from({ length: n }, () => randomInt(10)).join('');
 
@@ -76,6 +80,13 @@ const printSummary = (s) => {
     ['Modul POS', s.posActive ? 'aktif' : 'tidak aktif'],
   ];
   if (s.cashierUsername) rows.push(['Login kasir (username)', s.cashierUsername], ['Password kasir', s.cashierPassword ?? '(tidak diubah)']);
+  if (s.nasabahUsername) {
+    rows.push(
+      ['Rekening wondr (simulasi)', s.accountNumber],
+      ['Login nasabah (username)', s.nasabahUsername],
+      ['Password nasabah', s.nasabahPassword],
+    );
+  }
   if (s.applicationNumber) rows.push(['No. pengajuan', s.applicationNumber]);
   const width = Math.max(...rows.map(([k]) => k.length));
   console.log('');
@@ -109,8 +120,11 @@ try {
   const applicationId = randomUUID();
   const merchantId = randomUUID();
   const nik = `3171${randomDigits(12)}`;
-  const accountNumber = randomDigits(10);
+  const accountNumber = `${randomInt(1, 10)}${randomDigits(9)}`;
+  const simAccountId = randomUUID();
+  const nasabahId = randomUUID();
   const passwordHash = await hashPassword(args.password);
+  const nasabahHash = await hashPassword(args['nasabah-password']);
   const cashierHash = args['with-cashier'] ? await hashPassword(args['cashier-password']) : null;
 
   const summary = await withTransaction(async (conn) => {
@@ -164,6 +178,24 @@ try {
     // 3. QR-01: merchant ACTIVE + kode/MID/NMID + QRIS statis, tautkan ke OWNER.
     let ids = generateMerchantIdentifiers();
     while (await merchantRepo.identifierTaken(ids, conn)) ids = generateMerchantIdentifiers();
+
+    // 3a. Rekening simulasi wondr pemilik (SIM-01) sebagai rekening pencairan (ONB-12). Password langsung aktif.
+    const nasabahUsername = `nsb.${ids.merchantCode}`;
+    await wondrRepo.insertNasabahUser({ id: nasabahId, name: args.name, username: nasabahUsername, passwordHash: nasabahHash }, conn);
+    await conn.execute('UPDATE users SET must_change_password = 0 WHERE id = :id', { id: nasabahId });
+    await wondrRepo.insertAccount(
+      {
+        id: simAccountId,
+        userId: nasabahId,
+        accountNoEnc: encryptField(accountNumber),
+        accountNoHash: accountNoHash(accountNumber),
+        holderName: args.name,
+        phone, // HP OWNER = HP terdaftar di rekening (ONB-13)
+        balance: 0,
+        createdBy: SYSTEM_ACTOR,
+      },
+      conn,
+    );
     await merchantRepo.insertMerchant(
       {
         id: merchantId,
@@ -177,6 +209,7 @@ try {
         bankAccountEnc: encryptField(accountNumber),
         accountHolderName: args.name,
         scale: TURNOVER_BRACKETS[args.turnover],
+        settlementAccountId: simAccountId,
       },
       conn,
     );
@@ -243,7 +276,7 @@ try {
       }
     }
 
-    return { ...ids, applicationNumber, cashierUsername, paymentCount };
+    return { ...ids, applicationNumber, cashierUsername, paymentCount, nasabahUsername };
   });
 
   console.log(`Merchant demo dibuat (NIK ${maskDigits(nik)}, rekening ${maskDigits(accountNumber)}).`);
@@ -260,6 +293,9 @@ try {
     cashierUsername: summary.cashierUsername,
     cashierPassword: args['with-cashier'] ? args['cashier-password'] : null,
     applicationNumber: summary.applicationNumber,
+    accountNumber,
+    nasabahUsername: summary.nasabahUsername,
+    nasabahPassword: args['nasabah-password'],
   });
 } catch (err) {
   console.error('Seeder gagal:', err.message);

@@ -4,6 +4,8 @@ Dec 3, 2026 · @Ashari
 
 PRD v2 hanya memuat kebutuhan fungsional (FR) dan business constraint untuk aplikasi milik merchant: aplikasi mobile dan dashboard web, masing-masing dengan menu POS untuk pemilik dan mode Kasir untuk kasir. Dokumen ini disusun dari PRD lama ditambah keputusan tim tanggal 3 Des 2026. PRD lama tidak diubah. ID requirement lama tetap dipakai supaya rujukan di ClickUp dan kontrak API tidak putus. ID baru diberi nomor lanjutan.
 
+**Pembaruan 15 Des 2026 (v2.1):** ditambahkan simulasi rekening nasabah wondr dan settlement (pencairan dana) simulasi ke rekening tersebut, beserta laporan email ke OWNER. Lihat bagian 3.14, BC-42 sampai BC-46, ONB-12, ONB-13, NOTIF-06, dan keputusan di bagian 5. ID requirement lama tidak berubah.
+
 Prioritas memakai MoSCoW: **M** = inti, produk tidak berfungsi tanpanya; **S** = penting, tetapi produk tetap berfungsi tanpanya; **C** = nilai tambah.
 
 ## 1. Ruang lingkup
@@ -18,6 +20,8 @@ Produk ini adalah prototipe pengembangan wondr Merchant milik BNI, dengan fokus 
 | Web — Dashboard Merchant | OWNER | Analitik uang masuk, mutasi, unduh QRIS siap cetak, profil usaha, aktivasi dan nonaktivasi modul POS; menu POS dan mode Kasir (baris di bawah) juga tersedia di dashboard ini |
 | Menu POS (mobile & web) | OWNER, setelah POS aktif | Kategori, produk, stok, riwayat stok, akun kasir, riwayat transaksi semua kasir, refund, laporan penjualan |
 | Mode Kasir (mobile & web) | CASHIER, dan OWNER setelah POS aktif | Grid produk, keranjang, checkout tunai & QRIS, struk digital, riwayat transaksi milik sendiri |
+| Riwayat pencairan dana (mobile & web) | OWNER | Daftar dan rincian settlement simulasi yang masuk ke rekening pencairan (STL-04) |
+| Simulasi aplikasi nasabah wondr (di simulator QRIS) | NASABAH (simulasi) | Login, saldo, dan mutasi rekening simulasi untuk melihat hasil settlement (SIM-04) |
 
 Di mobile maupun web, menu POS tampil di navigasi yang sama dengan menu merchant lain, tanpa switcher. Kasir login di aplikasi mobile atau web, di ponsel sendiri maupun perangkat toko, dan hanya melihat mode Kasir.
 
@@ -30,9 +34,9 @@ Backoffice mengirim keputusan pengajuan lewat API internal berisi status (IN\_RE
 - Backoffice verifikator (antrian, review berkas, keputusan) dan super admin. Keduanya dibuat sebagai dokumen terpisah. PRD ini hanya memuat dampak keputusan verifikator ke sisi merchant.
 - Simulator pembayaran QRIS. Simulator diperlakukan sebagai sistem eksternal yang menggantikan aplikasi pembeli dan switching QRIS, dan spesifikasinya ditulis di dokumen terpisah. Kontrak penerimaan callback tetap ada di PRD ini (bagian 3.13).
 - Semua fitur untuk pembeli (customer).
-- Integrasi produksi: e-KYC, Dukcapil/OSS, switching QRIS atau PJSP asli, serta settlement dana sungguhan.
+- Integrasi produksi: e-KYC, Dukcapil/OSS, switching QRIS atau PJSP asli, serta settlement dana sungguhan. Settlement **simulasi** ke rekening simulasi masuk cakupan (bagian 3.14).
 - Varian produk, promo, multi-outlet, mode offline, cetak struk ke printer thermal, dan pengelolaan kas laci per shift.
-- Peran pengguna selain OWNER dan CASHIER, misalnya Manajer atau Admin.
+- Peran pengguna merchant selain OWNER dan CASHIER, misalnya Manajer atau Admin. Peran NASABAH hanya ada untuk simulasi rekening (bagian 3.14) dan tidak punya akses ke aplikasi merchant.
 - PIN untuk ganti kasir di perangkat bersama; kasir login dengan username dan password (AUTH-08).
 - Penyelesaian pembayaran berstatus NEEDS\_REVIEW. Di produksi, kasus ini mengikuti alur pengaduan BNI sesuai ketentuan perlindungan konsumen Bank Indonesia.
 - Refund sebagian.
@@ -64,7 +68,10 @@ Ada dua role di sisi merchant. OWNER dan CASHIER sama-sama bisa memakai mobile d
 | Ubah password sendiri | Ya | Ya | Ya |
 | Refund transaksi lunas | Ya | Ya | Tidak |
 | Laporan penjualan POS | Ya | Ya | Tidak |
+| Riwayat pencairan dana (settlement) | Ya | Ya | Tidak |
 | Notifikasi | Push, in-app, email | In-app | Status pembayaran di layar POS |
+
+Di luar aplikasi merchant ada dua peran tambahan untuk simulasi rekening (bagian 3.14): **SUPER\_ADMIN** di backoffice membuat dan mengelola akun serta rekening nasabah simulasi, dan **NASABAH** hanya bisa login ke halaman nasabah wondr di simulator untuk melihat saldo dan mutasi rekeningnya sendiri. NASABAH ditolak di semua API merchant dan backoffice.
 
 ## 3. Kebutuhan fungsional
 
@@ -97,6 +104,8 @@ KYC memeriksa identitas pemilik, sedangkan KYB memeriksa usahanya. Keduanya diis
 | ONB-09 | Ringkasan kelengkapan sebelum kirim | S | Menampilkan data dan berkas yang belum lengkap beserta tautan langsung ke langkahnya |
 | ONB-04 | Kirim pengajuan | M | Persetujuan syarat & ketentuan dan persetujuan pengolahan data pribadi wajib dicentang sebagai dua centang terpisah (BC-11); pengajuan tidak bisa dikirim jika ada data atau berkas wajib kosong; status berubah ke SUBMITTED, data terkunci, nomor pengajuan dibuat (mis. REG-20261203-0001) |
 | ONB-05 | Halaman status pengajuan dengan linimasa | M | Menampilkan setiap perubahan status, waktu, catatan verifikator, dan perkiraan waktu tahap berjalan (mis. “biasanya ditinjau dalam 1–2 hari kerja”) |
+| ONB-12 | Validasi rekening pencairan ke rekening simulasi | M | Nomor rekening di langkah (3) ONB-01 harus terdaftar dan aktif di rekening simulasi wondr (SIM-01) serta belum dipakai merchant lain; jika tidak, ditolak dengan pesan per field. Nama pemilik rekening di pengajuan harus sama dengan nama pemegang rekening simulasi (BC-03). Pengecekan diulang saat pengajuan dikirim (ONB-04) dan saat verifikator menyetujui (QR-01), karena rekening bisa dinonaktifkan di antaranya |
+| ONB-13 | Cek rekening dan nomor HP sebelum registrasi | M | Di langkah pertama pendaftaran (mobile), sebelum akun dibuat, calon merchant memasukkan nomor rekening wondr dan nomor HP. Sistem menjawab: rekening valid (terdaftar, aktif, belum dipakai merchant), tidak ditemukan, atau sudah dipakai merchant lain; untuk rekening valid juga apakah nomor HP cocok dengan HP terdaftar di rekening (tidak cocok → alur "No. HP beda dengan data rekening"; rekening tanpa data HP → pengecekan HP dilewati). Nama pemegang hanya ditampilkan termasking dan hanya bila HP tidak terbukti beda. Endpoint publik dengan batas 10 percobaan per 15 menit per IP. Pembaruan HP digital (foto KTP + liveness) tetap disimulasikan di aplikasi dan tidak mengubah data rekening. Validasi final tetap ONB-12 |
 | ONB-11 | Pratinjau berkas yang sudah diunggah | S | OWNER bisa membuka kembali berkas miliknya selama pengajuan berjalan; berkas dibuka lewat URL bertanda tangan berumur 5 menit |
 | ONB-06 | Revisi berkas | M | Saat NEED\_REVISION, hanya field dan berkas yang ditandai verifikator yang bisa diubah, masing-masing disertai catatannya; kirim ulang mengubah status ke SUBMITTED; revisi harus dikirim paling lambat 14 hari setelah status NEED\_REVISION, dan jika lewat pengajuan otomatis berubah ke REJECTED dengan alasan batas waktu revisi terlewati |
 | ONB-10 | Pengajuan ditolak | S | Alasan penolakan tampil di halaman status; tombol ajukan ulang baru aktif 30 hari setelah penolakan |
@@ -132,6 +141,7 @@ KYC memeriksa identitas pemilik, sedangkan KYB memeriksa usahanya. Keduanya diis
 | NOTIF-02 | Push notification mobile | S | Lewat Firebase Cloud Messaging ke perangkat OWNER; ketuk notifikasi membuka halaman terkait |
 | NOTIF-03 | Notifikasi pembayaran diterima | M | Layar Terima Pembayaran (mobile) dan layar checkout mode Kasir (mobile & web) berubah ke “Lunas” dalam ≤ 3 detik setelah callback valid; semua pembayaran QRIS (QRIS statis, Terima Pembayaran, dan checkout POS) juga memicu notifikasi ke OWNER |
 | NOTIF-04 | Pusat notifikasi | S | Daftar notifikasi di mobile dan web dengan tanda sudah/belum dibaca dan aksi tandai semua dibaca |
+| NOTIF-06 | Laporan settlement berhasil | M | Setiap settlement berhasil (STL-02) mengirim email laporan ke email OWNER dan notifikasi in-app SETTLEMENT\_SUCCESS; email memuat periode, jumlah transaksi, total bruto, total MDR, dana bersih, rekening tujuan termasking, dan waktu pencairan; pengiriman email lewat penyedia email transaksional (Brevo) dan kegagalannya tidak membatalkan settlement |
 | NOTIF-05 | Pengiriman asinkron dengan retry | M | Dikirim lewat queue; yang gagal dicoba ulang maksimal 3 kali tanpa memperlambat respons API |
 
 Daftar kejadian yang memicu notifikasi:
@@ -142,6 +152,7 @@ Daftar kejadian yang memicu notifikasi:
 | Pembayaran QRIS berhasil dari QRIS statis, Terima Pembayaran, atau checkout POS (NOTIF-03) | OWNER | Push, in-app | Setiap pembayaran |
 | Pembayaran checkout QRIS berhasil (NOTIF-03) | Pengguna yang membuka layar checkout | Layar mode Kasir | Setiap order QRIS |
 | Stok menipis (PRD-06) | OWNER | In-app | Sekali setiap kali stok turun melewati batas |
+| Settlement berhasil (NOTIF-06) | OWNER | In-app, email | Setiap settlement berhasil (maks. 5 kali sehari) |
 
 ### 3.6 Dashboard web: navigasi
 
@@ -240,6 +251,22 @@ Callback pembayaran datang dari penyedia pembayaran QRIS. Pada final project, pe
 | QR-14 | Callback untuk transaksi yang sudah berakhir | S | Callback untuk transaksi EXPIRED atau CANCELLED tidak mengubah status maupun stok, dan dicatat sebagai pembayaran terlambat dan tampil di mutasi OWNER dengan status NEEDS\_REVIEW |
 | QR-15 | Callback pembayaran gagal | M | Callback berstatus gagal tidak mengubah status transaksi maupun stok; transaksi tetap PENDING sampai ada callback sukses atau kedaluwarsa (QR-06). Callback gagal dicatat di log dan tidak dihitung sebagai callback ganda menurut QR-05, sehingga callback sukses berikutnya dengan referensi yang sama tetap diproses. Untuk QRIS statis, callback gagal hanya dicatat di log |
 
+### 3.14 Simulasi rekening wondr dan settlement
+
+Karena tidak ada uang sungguhan yang berpindah (BC-18), dana hasil pembayaran QRIS dicairkan ke **rekening simulasi wondr**. Rekening ini dibuat SUPER\_ADMIN di backoffice seolah-olah nasabah BNI sudah punya rekening tersebut. Rekening dipakai sebagai rekening pencairan merchant (ONB-12), menerima dana settlement (STL-02), dan bisa dilihat pemiliknya lewat halaman nasabah wondr di simulator QRIS (SIM-04).
+
+| ID | Kebutuhan | Prioritas | Kriteria penerimaan |
+| --- | --- | --- | --- |
+| SIM-01 | Tambah akun dan rekening nasabah simulasi | M | Hanya SUPER\_ADMIN, lewat menu “Rekening Simulasi” di backoffice. Isian: nama nasabah (sekaligus nama pemegang rekening), username (unik global), password awal, nomor HP yang terdaftar di rekening (dipakai ONB-13; disarankan diisi), nomor rekening (10 digit angka, dibuat otomatis jika dikosongkan, unik), dan saldo awal opsional. Sistem membuat akun NASABAH yang wajib mengganti password saat login pertama |
+| SIM-02 | Daftar dan detail rekening simulasi | M | Daftar berpaginasi dengan pencarian nama atau username dan filter status; detail menampilkan saldo, status, merchant yang memakai rekening ini (jika ada), dan mutasi rekening |
+| SIM-03 | Kelola rekening simulasi | M | SUPER\_ADMIN bisa menonaktifkan dan mengaktifkan kembali rekening, mengubah nama nasabah selama rekening belum dipakai merchant, mengubah nomor HP terdaftar, dan mereset password nasabah. Rekening nonaktif tidak bisa dipakai di onboarding, tidak menerima settlement, dan pemiliknya tidak bisa login (sesi aktif dicabut). Rekening tidak bisa dihapus |
+| SIM-04 | Aplikasi nasabah wondr (simulasi) | M | Halaman di simulator QRIS. NASABAH login dengan username dan password, mengganti password jika diminta, lalu melihat nomor rekening, nama, saldo, dan mutasi (kredit settlement beserta merchant asal dan periode) dengan paginasi dan filter tanggal |
+| STL-01 | Jadwal settlement 5 kali sehari | M | Settlement berjalan otomatis 5 kali sehari pada pukul 08.00, 11.00, 14.00, 17.00, dan 20.00 WIB. Setiap settlement berisi transaksi sejak jadwal sebelumnya sampai jam jadwal tersebut (mis. settlement 11.00 berisi transaksi 08.00–11.00; settlement 08.00 berisi transaksi sejak 20.00 hari sebelumnya). Jadwal diatur lewat konfigurasi; job memeriksa setiap menit sehingga dana masuk paling lambat beberapa menit setelah jam jadwal. Jadwal yang terlewat (mis. server mati) diproses pada putaran job berikutnya tanpa menggandakan settlement |
+| STL-02 | Proses settlement | M | Satu settlement per merchant per siklus mencakup semua pembayaran QRIS SUCCESS yang belum pernah disettle sampai waktu proses, kecuali pembayaran yang order-nya sudah REFUNDED. Total bruto = jumlah nominal; MDR = jumlah MDR per pembayaran (QR-08); dana bersih = bruto − MDR. Dana bersih dikreditkan ke rekening simulasi merchant, dicatat sebagai mutasi rekening, dan setiap pembayaran ditandai sudah disettle, semuanya dalam satu transaksi database |
+| STL-03 | Settlement gagal | S | Jika rekening merchant tidak ada atau nonaktif, settlement dicatat FAILED beserta alasannya; pembayaran tetap belum disettle dan ikut di siklus berikutnya. Siklus tanpa pembayaran tidak membuat catatan settlement |
+| STL-04 | Riwayat pencairan dana untuk OWNER | M | Di mobile dan web, OWNER melihat daftar settlement (periode, jumlah transaksi, bruto, MDR, dana bersih, status, waktu) dan rinciannya, termasuk daftar pembayaran yang dicakup |
+| STL-05 | Settlement manual oleh SUPER\_ADMIN | S | Untuk demo, SUPER\_ADMIN bisa menjalankan settlement saat itu juga untuk satu merchant atau semua merchant tanpa menunggu jadwal berikutnya (mencakup transaksi sampai saat tombol ditekan), dan melihat daftar seluruh settlement |
+
 ## 4. Business constraint
 
 Aturan di bawah berlaku untuk semua requirement di bagian 3. Kalau ada kebutuhan yang bertentangan dengan aturan ini, yang dipakai adalah aturannya.
@@ -250,7 +277,7 @@ Aturan di bawah berlaku untuk semua requirement di bagian 3. Kalau ada kebutuhan
 | --- | --- |
 | BC-01 | Satu pemilik memiliki satu merchant dan satu outlet |
 | BC-02 | Yang dilayani hanya usaha perorangan (UMKM); badan usaha seperti CV atau PT di luar cakupan |
-| BC-03 | Rekening pencairan wajib rekening BNI atas nama pemilik usaha yang sama dengan nama di KTP |
+| BC-03 | Rekening pencairan wajib rekening BNI atas nama pemilik usaha yang sama dengan nama di KTP. Pada final project, "rekening BNI" berarti rekening simulasi wondr yang terdaftar dan aktif (ONB-12), dan nama pemegangnya harus sama dengan nama pemilik rekening di pengajuan |
 | BC-04 | Fitur inti dan modul POS hanya bisa dipakai merchant berstatus ACTIVE. Status merchant hanya ACTIVE atau SUSPENDED; SUSPENDED hanya ditetapkan dari backoffice. Selama SUSPENDED, OWNER hanya bisa melihat data dan tidak bisa membuat QRIS dinamis baru, bertransaksi di mode Kasir, atau mengubah data; kasir tidak bisa login; pembayaran ke QRIS statis tetap tercatat |
 | BC-05 | Jenis merchant tidak disimpan sebagai tipe akun; sistem hanya memeriksa apakah modul POS aktif |
 
@@ -276,7 +303,10 @@ Aturan di bawah berlaku untuk semua requirement di bagian 3. Kalau ada kebutuhan
 | BC-16 | Satu QRIS dinamis hanya untuk satu transaksi, berlaku 15 menit, dan tidak bisa dipakai ulang |
 | BC-17 | Status pembayaran tanpa order: Terima Pembayaran PENDING → SUCCESS, EXPIRED, atau CANCELLED; pembayaran ke QRIS statis langsung SUCCESS |
 | BC-34 | Status order QRIS dan pembayarannya berubah bersamaan dalam satu transaksi database: pembayaran SUCCESS membuat order PAID, pembayaran EXPIRED membuat order EXPIRED, dan order CANCELLED membuat pembayarannya CANCELLED |
-| BC-18 | Tidak ada uang sungguhan yang berpindah; pembayaran diuji lewat simulator eksternal, dan settlement dana di luar cakupan |
+| BC-18 | Tidak ada uang sungguhan yang berpindah; pembayaran diuji lewat simulator eksternal. Settlement dana disimulasikan: dana bersih dikreditkan ke saldo rekening simulasi wondr (bagian 3.14), bukan ke rekening sungguhan |
+| BC-42 | Settlement berjalan per merchant 5 kali sehari pada jadwal tetap WIB (STL-01). Satu pembayaran hanya bisa masuk ke satu settlement; settlement yang dijalankan ganda (job paralel atau tombol manual) tidak boleh mengkredit dana dua kali |
+| BC-43 | Yang disettle hanya pembayaran QRIS berstatus SUCCESS. Pembayaran tunai, NEEDS\_REVIEW, dan pembayaran yang order-nya sudah REFUNDED sebelum settlement tidak ikut. Refund setelah pembayaran disettle tidak membalik settlement (di luar cakupan) |
+| BC-44 | Merchant SUSPENDED tidak disettle; pembayarannya ditahan dan ikut di siklus pertama setelah merchant ACTIVE kembali |
 | BC-36 | Setiap pembayaran menyimpan referenceNo dari penyedia pembayaran; pembayaran QRIS dinamis juga menyimpan partnerReferenceNo buatan sistem yang dimuat di tag 62. Kedua istilah mengikuti SNAP Bank Indonesia |
 | BC-37 | Nominal setiap transaksi QRIS minimal Rp1 dan maksimal Rp10.000.000, disimpan di master data; berlaku untuk Terima Pembayaran dan checkout POS |
 | BC-40 | Status pembayaran internal: PENDING, SUCCESS, EXPIRED, CANCELLED, dan NEEDS\_REVIEW. Kode latestTransactionStatus SNAP dipetakan: 00 menjadi SUCCESS; 06 tidak mengubah status (QR-15); kode lain hanya dicatat di log. Hanya pembayaran SUCCESS yang dihitung di beranda (HOME-01), analitik (ANL-01), tampilan default mutasi (QR-10), dan laporan penjualan (POS-08) |
@@ -313,6 +343,8 @@ Aturan di bawah berlaku untuk semua requirement di bagian 3. Kalau ada kebutuhan
 | BC-33 | Riwayat status pengajuan, pergerakan stok, transaksi, dan refund tidak bisa diubah atau dihapus. Setiap catatan menyimpan pelaku (pengguna atau sistem), waktu, dan alasan jika ada |
 | BC-38 | Semua waktu disimpan dalam UTC; batas hari untuk beranda, analitik, mutasi, laporan penjualan, dan tanggal refund memakai WIB (Asia/Jakarta) |
 | BC-39 | Filter riwayat transaksi, mutasi, dan laporan mencakup paling jauh 6 bulan ke belakang; data yang lebih lama tetap tersimpan |
+| BC-45 | Satu rekening simulasi hanya bisa dipakai satu merchant. Saldo rekening simulasi hanya bertambah lewat settlement atau saldo awal yang diisi SUPER\_ADMIN, dan setiap perubahan saldo tercatat sebagai mutasi yang tidak bisa diubah atau dihapus (BC-33) |
+| BC-46 | Nomor rekening simulasi disimpan terenkripsi dengan hash berkunci untuk pencarian dan cek keunikan (BC-35). Di aplikasi merchant dan email ditampilkan termasking (BC-32); NASABAH melihat nomor rekeningnya sendiri secara utuh |
 | BC-41 | Master data (jenis usaha ke MCC menurut ISO 18245, kota/kabupaten ke label QRIS, tarif MDR per skala usaha, dan batas nominal transaksi) diisi lewat seed saat deploy dan hanya diubah lewat migrasi. Setiap tarif punya tanggal mulai berlaku, sehingga estimasi MDR memakai tarif yang berlaku pada tanggal transaksi. Antarmuka pengelolaan master data di luar cakupan |
 
 ## 5. Pertanyaan terbuka
@@ -370,3 +402,18 @@ Requirement terkait sudah ditulis memakai usulan di bawah. Kalau tim memilih lai
 - [x] Berapa umur access token dan refresh token CASHIER? AUTH-03 hanya mengatur OWNER.
 
   Diputuskan 7 Des 2026: access token 15 menit dan refresh token 12 jam (AUTH-03).
+- [x] Apakah perlu simulasi rekening nasabah agar hasil settlement bisa dilihat?
+
+  Diputuskan 15 Des 2026: ya. Rekening simulasi wondr dibuat SUPER\_ADMIN (hanya SUPER\_ADMIN, bukan VERIFIER), dipakai sebagai rekening pencairan merchant, dan dirujuk dari tabel merchant (bagian 3.14).
+- [x] Apakah nasabah rekening simulasi bisa login sendiri, dan di aplikasi mana?
+
+  Diputuskan 15 Des 2026: ya, sebagai peran NASABAH dengan username dan password, di halaman nasabah wondr pada simulator QRIS (SIM-04), bukan di aplikasi merchant.
+- [x] Settlement dijalankan per transaksi, harian, atau periodik?
+
+  Diputuskan 15 Des 2026 (revisi setelah diskusi tim, menggantikan keputusan awal "setiap 5 hari"): 5 kali sehari pada pukul 08.00, 11.00, 14.00, 17.00, dan 20.00 WIB (STL-01), ditambah tombol settlement manual untuk demo (STL-05).
+- [x] Di mana OWNER melihat hasil settlement?
+
+  Diputuskan 15 Des 2026: di aplikasi owner, mobile dan web (STL-04), ditambah laporan email ke OWNER (NOTIF-06) lewat Brevo.
+- [x] Apakah verifikasi rekening dan nomor HP di langkah pertama pendaftaran mobile bisa memakai API?
+
+  Diputuskan 15 Des 2026: ya. Rekening simulasi menyimpan nomor HP terdaftar (diisi SUPER\_ADMIN) dan ada endpoint publik pengecekan rekening + HP sebelum registrasi (ONB-13). OCR KTP dan liveness tetap simulasi (e-KYC produksi di luar cakupan).

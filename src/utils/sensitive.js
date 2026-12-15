@@ -20,6 +20,10 @@ export const decryptField = (cipher) =>
 /** Hash deterministik NIK untuk cek pengajuan ganda tanpa NIK asli (BC-35). */
 export const nikHash = (nik) => keyedHash(nik, requireKey(env.security.nikHashKey, 'HASH_KEY'));
 
+/** Hash deterministik nomor rekening simulasi untuk lookup & cek unik tanpa nomor asli (BC-46). */
+export const accountNoHash = (accountNo) =>
+  keyedHash(`acct:${accountNo}`, requireKey(env.security.nikHashKey, 'HASH_KEY'));
+
 /** Sisakan `head` digit depan & `tail` digit belakang: 3201********0001. */
 export const maskDigits = (value, head = 4, tail = 4) => {
   if (value == null) return null;

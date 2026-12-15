@@ -1,7 +1,7 @@
 // Nilai enum sesuai components.schemas di docs/openapi.yaml.
 const values = (...v) => Object.freeze(Object.fromEntries(v.map((x) => [x, x])));
 
-export const Role = values('OWNER', 'CASHIER', 'VERIFIER', 'SUPER_ADMIN');
+export const Role = values('OWNER', 'CASHIER', 'VERIFIER', 'SUPER_ADMIN', 'NASABAH');
 export const ApplicationStatus = values('DRAFT', 'SUBMITTED', 'IN_REVIEW', 'NEED_REVISION', 'APPROVED', 'REJECTED');
 export const DocumentType = values('KTP', 'SELFIE_KTP', 'NPWP', 'NIB', 'STORE_FRONT', 'PRODUCT_PHOTO');
 export const DocumentReviewStatus = values('PENDING', 'VALID', 'INVALID');
@@ -21,7 +21,12 @@ export const NotificationType = values(
   'APPLICATION_REJECTED',
   'PAYMENT_RECEIVED',
   'LOW_STOCK',
+  'SETTLEMENT_SUCCESS',
 );
+export const SettlementStatus = values('SUCCESS', 'FAILED');
+export const SimAccountStatus = values('ACTIVE', 'INACTIVE');
+export const SimMutationType = values('OPENING_BALANCE', 'SETTLEMENT');
+export const BankAccountCheckStatus = values('VALID', 'NOT_FOUND', 'ALREADY_LINKED');
 
 export const ROLE_GROUPS = Object.freeze({
   MERCHANT: [Role.OWNER, Role.CASHIER],

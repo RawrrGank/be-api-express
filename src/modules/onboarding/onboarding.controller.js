@@ -1,6 +1,7 @@
 import { env } from '../../config/env.js';
 import { created, noContent, ok } from '../../utils/response.js';
 import * as onboardingService from './onboarding.service.js';
+import { checkBankAccount as checkSimBankAccount } from '../wondr/wondr.service.js';
 
 // Controller: input tervalidasi → service → respons. Tanpa try/catch (Express 5).
 
@@ -26,3 +27,6 @@ export const deleteMyDocument = async (req, res) => {
 
 export const getMyDocumentUrl = async (req, res) =>
   ok(res, await onboardingService.getMyDocumentUrl(req.user, req.params.documentId));
+
+/** POST /onboarding/bank-account/check (ONB-13) — publik, sebelum registrasi. */
+export const checkBankAccount = async (req, res) => ok(res, await checkSimBankAccount(req.validated.body));

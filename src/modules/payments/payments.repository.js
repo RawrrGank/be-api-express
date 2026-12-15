@@ -10,7 +10,7 @@ import { exec, isoUtc, NOW_UTC, utcParam } from '../../utils/sql.js';
 const PAYMENT_COLUMNS = `
   p.id, p.merchant_id, p.order_id, p.source, p.method, p.amount, p.status, p.reference_no, p.partner_reference_no,
   p.qr_string, p.mdr_rate, p.mdr_amount, p.net_amount, p.notes, p.issuer_name, p.issuer_rrn, p.related_payment_id,
-  p.created_by,
+  p.created_by, p.settlement_id,
   ${isoUtc('p.validity_period')} AS validity_period,
   ${isoUtc('p.created_at')} AS created_at,
   ${isoUtc('p.completed_at')} AS completed_at,
@@ -37,6 +37,7 @@ const toPayment = (r) =>
     issuerRrn: r.ISSUER_RRN,
     relatedPaymentId: r.RELATED_PAYMENT_ID,
     createdBy: r.CREATED_BY,
+    settlementId: r.SETTLEMENT_ID ?? null,
     validityPeriod: r.VALIDITY_PERIOD,
     createdAt: r.CREATED_AT,
     completedAt: r.COMPLETED_AT,

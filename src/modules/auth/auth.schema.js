@@ -47,6 +47,8 @@ export const cashierLoginBody = z.strictObject({
   password: z.string().min(1, 'Password wajib diisi').max(128),
 });
 
+export const nasabahLoginBody = cashierLoginBody;
+
 export const refreshBody = z.strictObject({
   refreshToken: z.string().min(1, 'Refresh token wajib diisi').max(200),
 });

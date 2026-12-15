@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { env } from '../../config/env.js';
-import { MerchantStatus, OtpPurpose, Role } from '../../constants/enums.js';
+import { MerchantStatus, OtpPurpose, Role, SimAccountStatus } from '../../constants/enums.js';
 import { ErrorCode, FieldErrorCode } from '../../constants/error-codes.js';
 import { sendMail } from '../../lib/mailer.js';
 import { withTransaction } from '../../lib/oracle.js';
@@ -263,6 +263,17 @@ export const cashierLogin = async ({ username, password }, ctx) => {
   return openSession(user, ctx, { singleSession: true });
 };
 
+/** POST /auth/nasabah/login (SIM-04, AUTH-06) — nasabah rekening simulasi wondr, username + password. */
+export const nasabahLogin = async ({ username, password }, ctx) => {
+  const user = await repo.findNasabahByUsername(username);
+  await verifyCredentials(user, password);
+
+  if (!user.isActive || (await repo.findSimAccountStatus(user.id)) !== SimAccountStatus.ACTIVE) {
+    throw AppError.forbidden('Rekening wondr tidak aktif', ErrorCode.ACCOUNT_INACTIVE);
+  }
+  return openSession(user, ctx);
+};
+
 /**
  * POST /auth/refresh (AUTH-03) — rotasi refresh token.
  * Masa berlaku sesi TIDAK diperpanjang (kasir wajib login ulang setelah 12 jam).
@@ -388,6 +399,18 @@ export const revokeAllSessions = async (userId, reason = RevokeReason.ACCOUNT_DI
 
 export const announceRevokedSessions = (sessionIds, reason = RevokeReason.ACCOUNT_DISABLED) =>
   sessionIds.length ? announceRevoked(sessionIds, reason) : Promise.resolve();
+
+/**
+ * Password diset oleh admin (SIM-03: SUPER_ADMIN mereset password nasabah): wajib diganti saat login berikutnya,
+ * semua sesi dicabut, kunci login dibuka.
+ */
+export const setPasswordByAdmin = async (userId, passwordHash) => {
+  const revoked = await withTransaction(async (conn) => {
+    await repo.updatePassword(userId, { passwordHash, mustChangePassword: true }, conn);
+    return repo.revokeUserSessions(userId, {}, conn);
+  });
+  await announceRevoked(revoked, RevokeReason.PASSWORD_CHANGED);
+};
 
 /** Buka kunci login lebih awal (AUTH-06: OWNER membuka kunci akun kasir). */
 export const unlockLogin = (userId) => repo.unlockUser(userId);

@@ -25,14 +25,17 @@ const ensureLedger = async () => {
 };
 
 // Pisahkan bagian up/down, buang baris komentar, pecah per-statement pada ';'.
-const parseMigration = (sql) => {
+// Blok PL/SQL (diawali BEGIN/DECLARE) ditutup dengan baris berisi '/' saja (konvensi SQL*Plus) dan
+// dieksekusi utuh, karena di dalamnya ada ';'. File tanpa baris '/' diproses persis seperti sebelumnya.
+export const parseMigration = (sql) => {
   const [, upBlock = '', downBlock = ''] = sql.match(/--\s*migrate:up([\s\S]*?)--\s*migrate:down([\s\S]*)/i) || [];
   const statements = (block) =>
     block
       .split('\n')
       .filter((line) => !line.trim().startsWith('--'))
       .join('\n')
-      .split(';')
+      .split(/^\s*\/\s*$/m)
+      .flatMap((chunk) => (/^\s*(BEGIN|DECLARE)\b/i.test(chunk) ? [chunk] : chunk.split(';')))
       .map((s) => s.trim())
       .filter(Boolean);
   return { up: statements(upBlock), down: statements(downBlock) };
@@ -105,7 +108,10 @@ const main = async () => {
   }
 };
 
-main().catch((err) => {
-  console.error(err.message);
-  process.exit(1);
-});
+// Jalankan CLI hanya bila file ini dieksekusi langsung (bukan diimpor uji unit parseMigration).
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err) => {
+    console.error(err.message);
+    process.exit(1);
+  });
+}

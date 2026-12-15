@@ -31,6 +31,9 @@ export const login = async (req, res) => ok(res, await authService.login(req.val
 export const cashierLogin = async (req, res) =>
   ok(res, await authService.cashierLogin(req.validated.body, clientContext(req)));
 
+export const nasabahLogin = async (req, res) =>
+  ok(res, await authService.nasabahLogin(req.validated.body, clientContext(req)));
+
 export const refresh = async (req, res) => ok(res, await authService.refresh(req.validated.body));
 
 export const logout = async (req, res) => {

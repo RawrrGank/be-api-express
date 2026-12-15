@@ -60,13 +60,25 @@ export const findUserByEmail = (email) => findUserWhere('u.email = :email', { em
 
 export const findUserByPhone = (phone) => findUserWhere('u.phone = :phone', { phone });
 
-/** Login non-kasir (OWNER & backoffice) memakai email atau nomor HP (AUTH-07). */
+/** Login non-kasir (OWNER & backoffice) memakai email atau nomor HP (AUTH-07). NASABAH punya endpoint sendiri. */
 export const findLoginUserByIdentifier = (identifier) =>
-  findUserWhere("(u.email = :identifier OR u.phone = :identifier) AND u.role <> 'CASHIER'", { identifier });
+  findUserWhere("(u.email = :identifier OR u.phone = :identifier) AND u.role NOT IN ('CASHIER', 'NASABAH')", {
+    identifier,
+  });
 
 /** Login kasir memakai username global (AUTH-08). */
 export const findCashierByUsername = (username) =>
   findUserWhere("u.username = :username AND u.role = 'CASHIER'", { username });
+
+/** Login nasabah rekening simulasi wondr memakai username (SIM-04). */
+export const findNasabahByUsername = (username) =>
+  findUserWhere("u.username = :username AND u.role = 'NASABAH'", { username });
+
+/** Status rekening simulasi milik nasabah (null bila belum punya rekening). */
+export const findSimAccountStatus = async (userId) => {
+  const { rows } = await query('SELECT status FROM sim_accounts WHERE user_id = :userId', { userId });
+  return rows[0]?.STATUS ?? null;
+};
 
 /** Kunci baris pengguna sampai transaksi selesai (serialisasi login kasir agar tetap 1 sesi, AUTH-08). */
 export const lockUserRow = async (id, conn) => {

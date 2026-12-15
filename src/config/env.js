@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { parseWindows } from '../modules/settlement/settlement.constants.js';
 
 // Variabel yang belum dipakai dibuat opsional dulu; jadikan wajib saat modul pemakainya diimplementasikan.
 const schema = z.object({
@@ -30,6 +31,20 @@ const schema = z.object({
   QRIS_PROVIDER_TIMEOUT_MS: z.coerce.number().int().positive().default(10000),
   // Job kedaluwarsa QRIS dinamis (QR-06): interval detik.
   QRIS_EXPIRY_JOB_INTERVAL_SEC: z.coerce.number().int().positive().default(60),
+
+  // Settlement simulasi (STL-01): 5x sehari pada jam WIB berikut (HH:MM, dipisah koma) & interval cek job (detik).
+  SETTLEMENT_WINDOWS_WIB: z
+    .string()
+    .regex(/^\s*([01]\d|2[0-3]):[0-5]\d(\s*,\s*([01]\d|2[0-3]):[0-5]\d)*\s*$/, 'format HH:MM[,HH:MM...]')
+    .default('08:00,11:00,14:00,17:00,20:00'),
+  SETTLEMENT_JOB_INTERVAL_SEC: z.coerce.number().int().positive().default(60),
+
+  // Email transaksional via Brevo (OTP, laporan settlement NOTIF-06). Kosong = email tidak dikirim (lihat lib/mailer.js).
+  BREVO_API_KEY: z.string().optional(),
+  BREVO_API_URL: z.url().default('https://api.brevo.com/v3/smtp/email'),
+  MAIL_FROM_EMAIL: z.email().optional(),
+  MAIL_FROM_NAME: z.string().default('wondr Merchant'),
+  MAIL_TIMEOUT_MS: z.coerce.number().int().positive().default(10000),
 
   // Oracle
   DB_USER: z.string().optional(),
@@ -86,6 +101,11 @@ if (e.NODE_ENV === 'production') {
   }
 }
 
+// Email tidak fail-fast (server tetap jalan), tapi diperingatkan jelas: OTP & laporan settlement tidak terkirim.
+if (e.NODE_ENV === 'production' && !(e.BREVO_API_KEY && e.MAIL_FROM_EMAIL)) {
+  console.warn('[env] BREVO_API_KEY / MAIL_FROM_EMAIL belum di-set: email OTP & laporan settlement TIDAK terkirim.');
+}
+
 const r2Configured = Boolean(
   (e.R2_ENDPOINT || e.R2_ACCOUNT_ID) && e.R2_ACCESS_KEY_ID && e.R2_SECRET_ACCESS_KEY,
 );
@@ -121,6 +141,18 @@ export const env = {
     providerBaseUrl: e.QRIS_PROVIDER_BASE_URL?.replace(/\/$/, ''),
     providerTimeoutMs: e.QRIS_PROVIDER_TIMEOUT_MS,
     expiryJobIntervalSec: e.QRIS_EXPIRY_JOB_INTERVAL_SEC,
+  },
+  settlement: {
+    // Menit sejak 00:00 WIB, urut naik & unik, mis. [480, 660, 840, 1020, 1200].
+    windows: parseWindows(e.SETTLEMENT_WINDOWS_WIB),
+    jobIntervalSec: e.SETTLEMENT_JOB_INTERVAL_SEC,
+  },
+  mail: {
+    brevoApiKey: e.BREVO_API_KEY,
+    brevoApiUrl: e.BREVO_API_URL,
+    fromEmail: e.MAIL_FROM_EMAIL,
+    fromName: e.MAIL_FROM_NAME,
+    timeoutMs: e.MAIL_TIMEOUT_MS,
   },
   db: {
     user: e.DB_USER,

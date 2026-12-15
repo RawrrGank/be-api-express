@@ -185,6 +185,8 @@ const approve = async (app, verifierId, note) => {
         if (!businessType || !city) {
           throw AppError.conflict(ErrorCode.CONFLICT, 'Master data jenis usaha atau kota tidak ditemukan');
         }
+        // ONB-12: rekening pencairan dikunci & dicek ulang (bisa dinonaktifkan/dipakai merchant lain sejak submit).
+        const settlementAccount = await onboardingService.assertSettlementAccount(locked, conn, { forUpdate: true });
 
         let ids = generateMerchantIdentifiers();
         for (let i = 0; i < 5 && (await merchantRepo.identifierTaken(ids, conn)); i += 1) {
@@ -204,6 +206,7 @@ const approve = async (app, verifierId, note) => {
             cityCode: locked.cityCode,
             bankAccountEnc: locked.bankAccountEnc,
             accountHolderName: locked.accountHolderName,
+            settlementAccountId: settlementAccount.id,
             scale: TURNOVER_BRACKETS[locked.monthlyTurnover] ?? 'MIKRO',
           },
           conn,
@@ -240,6 +243,13 @@ const approve = async (app, verifierId, note) => {
     } catch (err) {
       if (isUniqueViolation(err, 'UX_MERCHANTS_OWNER')) {
         throw AppError.conflict(ErrorCode.CONFLICT, 'Pemilik sudah memiliki merchant (BC-01)');
+      }
+      // Balapan: rekening yang sama ditautkan merchant lain di transaksi paralel (BC-45) — jangan diulang.
+      if (isUniqueViolation(err, 'UX_MERCHANTS_SETTLEMENT_ACCT')) {
+        throw AppError.conflict(
+          ErrorCode.BANK_ACCOUNT_ALREADY_LINKED,
+          'Nomor rekening sudah dipakai merchant lain sebagai rekening pencairan (BC-45)',
+        );
       }
       // Tabrakan kode/MID/NMID acak → ulangi dengan identitas baru.
       if (isUniqueViolation(err) && attempt < MAX_APPROVE_ATTEMPTS) continue;

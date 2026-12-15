@@ -26,7 +26,7 @@ const { env } = await import('../../src/config/env.js');
 const { closeOraclePool, initOraclePool, pingOracle, query } = await import('../../src/lib/oracle.js');
 const { closeRedis, initRedis, pingRedis } = await import('../../src/lib/redis.js');
 const { hashPassword } = await import('../../src/utils/password.js');
-const { accountNoHash, encryptField } = await import('../../src/utils/sensitive.js');
+const { accountNoHash, encryptField, nikHash } = await import('../../src/utils/sensitive.js');
 const { default: request } = await import('supertest');
 
 export { env, query };
@@ -113,6 +113,8 @@ export const createSimAccount = async (
     holderName = 'Budi Santoso',
     accountNumber,
     phone = null,
+    nik = null,
+    address = null,
     status = 'ACTIVE',
     balance = 0,
     password = 'rahasia123',
@@ -137,9 +139,22 @@ export const createSimAccount = async (
   );
   createdUserIds.add(userId);
   await query(
-    `INSERT INTO sim_accounts (id, user_id, account_no_enc, account_no_hash, holder_name, phone, balance, status)
-     VALUES (:id, :userId, :enc, :hash, :holderName, :phone, :balance, :status)`,
-    { id, userId, enc: encryptField(number), hash: accountNoHash(number), holderName, phone, balance, status },
+    `INSERT INTO sim_accounts
+       (id, user_id, account_no_enc, account_no_hash, holder_name, phone, nik_enc, nik_hash, address, balance, status)
+     VALUES (:id, :userId, :enc, :hash, :holderName, :phone, :nikEnc, :nikHash, :address, :balance, :status)`,
+    {
+      id,
+      userId,
+      enc: encryptField(number),
+      hash: accountNoHash(number),
+      holderName,
+      phone,
+      nikEnc: nik ? encryptField(nik) : null,
+      nikHash: nik ? nikHash(nik) : null,
+      address,
+      balance,
+      status,
+    },
   );
   return { id, userId, username, password, accountNumber: number };
 };

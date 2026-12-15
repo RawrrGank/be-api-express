@@ -529,6 +529,9 @@ paths:
         Buat/perbarui draft per langkah (ONB-01). Terkunci setelah SUBMITTED kecuali field revisi (BC-07).
         `bankAccount.accountNumber` harus rekening simulasi wondr yang terdaftar & aktif (422 BANK_ACCOUNT_NOT_FOUND) dan
         belum dipakai merchant lain (409 BANK_ACCOUNT_ALREADY_LINKED) (ONB-12).
+        Saat nomor itu disimpan, `owner.name`, `bankAccount.accountHolderName`, serta `owner.nik` & `owner.address`
+        (bila tercatat di rekening) diisi otomatis dari data nasabah dan menimpa isian manual di request yang sama.
+        Saat ringkasan/submit/APPROVE, NIK pemilik wajib sama dengan NIK rekening (422 BANK_ACCOUNT_HOLDER_MISMATCH).
       tags: [Onboarding]
       security:
         - bearerAuth: []
@@ -1092,7 +1095,7 @@ paths:
       parameters:
         - name: q
           in: query
-          description: "Cari nama nasabah, username, atau nomor rekening (persis)."
+          description: "Cari nama nasabah, username, nomor rekening (10 digit, persis), atau NIK (16 digit, persis)."
           required: false
           schema: { type: string, maxLength: 100 }
         - name: status
@@ -1193,7 +1196,7 @@ paths:
       operationId: updateSimAccount
       summary: Ubah rekening simulasi
       description: >-
-        Ubah nama (hanya bila belum dipakai merchant) dan/atau status ACTIVE/INACTIVE (SIM-03). INACTIVE juga menonaktifkan
+        Ubah nama/NIK (hanya bila belum dipakai merchant), alamat, nomor HP, dan/atau status ACTIVE/INACTIVE (SIM-03). INACTIVE juga menonaktifkan
         login nasabah dan mencabut sesinya. Hanya SUPER_ADMIN.
       tags: [Backoffice]
       security:

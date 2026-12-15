@@ -161,6 +161,41 @@ describe('M2 Onboarding & Verifikasi (integrasi)', { skip: !infraReady && 'Oracl
       assert.deepEqual(after.body.data, { complete: true, missing: [] });
     });
 
+    it('rekening dengan data KTP → nama, NIK, alamat & nama pemilik rekening terisi otomatis (tanpa input manual)', async () => {
+      const nik = randomNik();
+      const sim = await createSimAccount(createdUserIds, { holderName: 'Rina Lestari', nik, address: 'Jl. Kenanga 3, Bandung' });
+      const owner = await createUser(createdUserIds);
+      const res = await api(owner.token)
+        .put('/onboarding/application')
+        .send({ owner: { name: 'Nama Lain', nik: randomNik() }, bankAccount: { accountNumber: sim.accountNumber } });
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      const { owner: o, bankAccount } = res.body.data;
+      assert.equal(o.name, 'Rina Lestari', 'data bank menimpa isian manual');
+      assert.equal(o.nik, `${nik.slice(0, 4)}********${nik.slice(-4)}`);
+      assert.equal(o.address, 'Jl. Kenanga 3, Bandung');
+      assert.equal(bankAccount.accountHolderName, 'Rina Lestari');
+
+      const summary = await api(owner.token).get('/onboarding/application/summary');
+      const fields = summary.body.data.missing.map((m) => `${m.section}.${m.field}`);
+      for (const f of ['owner.name', 'owner.nik', 'owner.address', 'bankAccount.accountHolderName']) {
+        assert.ok(!fields.includes(f), `${f} tidak lagi kurang`);
+      }
+
+      // NIK diubah manual sesudahnya → tidak cocok dengan rekening (BC-03).
+      await api(owner.token).put('/onboarding/application').send({ owner: { nik: randomNik() } });
+      const mismatch = await api(owner.token).get('/onboarding/application/summary');
+      assert.ok(mismatch.body.data.missing.some((m) => m.section === 'owner' && m.field === 'nik' && /NIK pemilik tidak sama/.test(m.message)));
+    });
+
+    it('NIK rekening yang masih punya pengajuan berjalan → 409 ACTIVE_APPLICATION_EXISTS saat simpan nomor (BC-08)', async () => {
+      const first = await submittedOwner();
+      const sim = await createSimAccount(createdUserIds, { nik: first.nik });
+      const other = await createUser(createdUserIds);
+      const res = await api(other.token).put('/onboarding/application').send({ bankAccount: { accountNumber: sim.accountNumber } });
+      assert.equal(res.status, 409);
+      assert.equal(res.body.error.code, 'ACTIVE_APPLICATION_EXISTS');
+    });
+
     it('peran lain ditolak: VERIFIER → 403 di onboarding, OWNER → 403 di backoffice', async () => {
       assert.equal((await api(verifier.token).get('/onboarding/application')).status, 403);
       const owner = await createUser(createdUserIds);

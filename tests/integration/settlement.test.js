@@ -3,7 +3,10 @@
 import { randomInt, randomUUID } from 'node:crypto';
 
 const h = await import('../helpers/integration.js');
-const { api, cleanupUsers, closeInfra, createSimAccount, createUser, initInfra, query, uniq } = h;
+const { api, cleanupUsers, closeInfra, createSimAccount, createUser, initInfra, query, randomNik, uniq } = h;
+
+/** Data KTP wajib saat admin membuat nasabah (SIM-01). */
+const ktp = () => ({ nik: randomNik(), address: 'Jl. Uji No. 1, Jakarta' });
 
 const { default: assert } = await import('node:assert/strict');
 const { after, before, describe, it } = await import('node:test');
@@ -135,7 +138,7 @@ describe('PRD 3.14 — rekening simulasi wondr & settlement (integrasi)', { skip
       const username = `nsb${uniq()}`;
       const res = await api(admin.token)
         .post('/backoffice/sim-accounts')
-        .send({ name: 'Siti Aminah', username, password: 'rahasia123', initialBalance: 50_000 });
+        .send({ name: 'Siti Aminah', username, password: 'rahasia123', initialBalance: 50_000, ...ktp() });
       assert.equal(res.status, 201, JSON.stringify(res.body));
       const acct = res.body.data;
       createdUserIds.add(acct.userId);
@@ -171,13 +174,13 @@ describe('PRD 3.14 — rekening simulasi wondr & settlement (integrasi)', { skip
       const sim = await createSimAccount(createdUserIds);
       const dupUser = await api(admin.token)
         .post('/backoffice/sim-accounts')
-        .send({ name: 'X', username: sim.username, password: 'rahasia123' });
+        .send({ name: 'X', username: sim.username, password: 'rahasia123', ...ktp() });
       assert.equal(dupUser.status, 409);
       assert.equal(dupUser.body.error.code, 'USERNAME_ALREADY_USED');
 
       const dupNo = await api(admin.token)
         .post('/backoffice/sim-accounts')
-        .send({ name: 'X', username: `nsb${uniq()}`, password: 'rahasia123', accountNumber: sim.accountNumber });
+        .send({ name: 'X', username: `nsb${uniq()}`, password: 'rahasia123', accountNumber: sim.accountNumber, ...ktp() });
       assert.equal(dupNo.status, 409);
       assert.equal(dupNo.body.error.code, 'ACCOUNT_NUMBER_ALREADY_USED');
     });
@@ -206,6 +209,52 @@ describe('PRD 3.14 — rekening simulasi wondr & settlement (integrasi)', { skip
       assert.equal(res.status, 409);
       const detail = await api(admin.token).get(`/backoffice/sim-accounts/${m.sim.id}`);
       assert.equal(detail.body.data.merchant.id, m.merchantId);
+    });
+
+    it('data KTP (NIK + alamat): wajib saat buat, NIK termasking & terenkripsi, unik, bisa dicari', async () => {
+      const base = () => ({ name: 'Ani Wijaya', username: `nsb${uniq()}`, password: 'rahasia123' });
+      const missing = await api(admin.token).post('/backoffice/sim-accounts').send(base());
+      assert.equal(missing.status, 422);
+      assert.deepEqual(missing.body.error.details.map((d) => d.field).sort(), ['address', 'nik']);
+
+      const data = ktp();
+      const res = await api(admin.token).post('/backoffice/sim-accounts').send({ ...base(), ...data });
+      assert.equal(res.status, 201, JSON.stringify(res.body));
+      createdUserIds.add(res.body.data.userId);
+      assert.equal(res.body.data.nik, `${data.nik.slice(0, 4)}********${data.nik.slice(-4)}`);
+      assert.equal(res.body.data.address, data.address);
+      const [row] = (await query('SELECT nik_enc FROM sim_accounts WHERE id = :id', { id: res.body.data.id })).rows;
+      assert.ok(!row.NIK_ENC.includes(data.nik), 'NIK terenkripsi (BC-35)');
+
+      const dup = await api(admin.token).post('/backoffice/sim-accounts').send({ ...base(), nik: data.nik, address: 'X' });
+      assert.equal(dup.status, 409);
+      assert.equal(dup.body.error.code, 'NIK_ALREADY_USED');
+
+      const search = await api(admin.token).get(`/backoffice/sim-accounts?q=${data.nik}`);
+      assert.deepEqual(search.body.data.map((a) => a.id), [res.body.data.id], 'cari NIK persis');
+      assert.equal(search.body.data[0].nik, res.body.data.nik);
+    });
+
+    it('rekening lama tanpa NIK bisa dilengkapi; NIK bentrok → 409; NIK rekening yang dipakai merchant terkunci', async () => {
+      const legacy = await createSimAccount(createdUserIds);
+      const before = await api(admin.token).get(`/backoffice/sim-accounts/${legacy.id}`);
+      assert.equal(before.body.data.nik, null);
+      const data = ktp();
+      const upd = await api(admin.token).patch(`/backoffice/sim-accounts/${legacy.id}`).send(data);
+      assert.equal(upd.status, 200, JSON.stringify(upd.body));
+      assert.equal(upd.body.data.nik, `${data.nik.slice(0, 4)}********${data.nik.slice(-4)}`);
+      assert.equal(upd.body.data.address, data.address);
+
+      const other = await createSimAccount(createdUserIds);
+      const clash = await api(admin.token).patch(`/backoffice/sim-accounts/${other.id}`).send({ nik: data.nik });
+      assert.equal(clash.status, 409);
+      assert.equal(clash.body.error.code, 'NIK_ALREADY_USED');
+
+      const m = await merchantWithAccount({ account: await createSimAccount(createdUserIds, { nik: randomNik() }) });
+      const locked = await api(admin.token).patch(`/backoffice/sim-accounts/${m.sim.id}`).send({ nik: randomNik() });
+      assert.equal(locked.status, 409);
+      const addr = await api(admin.token).patch(`/backoffice/sim-accounts/${m.sim.id}`).send({ address: 'Alamat baru' });
+      assert.equal(addr.status, 200, 'alamat tetap bisa diubah');
     });
 
     it('reset password → mustChangePassword & sesi dicabut', async () => {
@@ -268,7 +317,7 @@ describe('PRD 3.14 — rekening simulasi wondr & settlement (integrasi)', { skip
       const hp = phone();
       const res = await api(admin.token)
         .post('/backoffice/sim-accounts')
-        .send({ name: 'Dewi', username: `nsb${uniq()}`, password: 'rahasia123', phone: hp });
+        .send({ name: 'Dewi', username: `nsb${uniq()}`, password: 'rahasia123', phone: hp, ...ktp() });
       assert.equal(res.status, 201, JSON.stringify(res.body));
       createdUserIds.add(res.body.data.userId);
       assert.equal(res.body.data.phone, hp);
@@ -303,12 +352,14 @@ describe('PRD 3.14 — rekening simulasi wondr & settlement (integrasi)', { skip
       assert.equal((await put(ok.accountNumber)).status, 200);
     });
 
-    it('nama pemilik ≠ nama pemegang rekening → ringkasan tidak lengkap & submit 422 BANK_ACCOUNT_HOLDER_MISMATCH', async () => {
+    it('nama pemilik rekening diubah manual ≠ nama pemegang rekening → ringkasan tidak lengkap (BC-03)', async () => {
       const owner = await createUser(createdUserIds);
       const sim = await createSimAccount(createdUserIds, { holderName: 'Orang Lain' });
-      await api(owner.token)
+      const put = await api(owner.token)
         .put('/onboarding/application')
         .send({ owner: { name: 'Budi Santoso' }, bankAccount: { accountNumber: sim.accountNumber, accountHolderName: 'Budi Santoso' } });
+      assert.equal(put.body.data.bankAccount.accountHolderName, 'Orang Lain', 'nama diisi otomatis dari rekening');
+      await api(owner.token).put('/onboarding/application').send({ bankAccount: { accountHolderName: 'Budi Santoso' } });
       const summary = await api(owner.token).get('/onboarding/application/summary');
       assert.equal(summary.body.data.complete, false);
       assert.ok(summary.body.data.missing.some((m) => m.section === 'bankAccount' && m.field === 'accountHolderName'));

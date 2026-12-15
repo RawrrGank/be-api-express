@@ -148,15 +148,24 @@ describe('rekening simulasi — skema & util (SIM-01/03, BC-46)', () => {
   });
 
   it('createSimAccountBody: username dinormalisasi huruf kecil, saldo awal default 0', () => {
-    const r = wondrSchema.createSimAccountBody.safeParse({ name: 'Budi', username: 'Budi.Santoso', password: 'rahasia123' });
+    const r = wondrSchema.createSimAccountBody.safeParse({
+      name: 'Budi',
+      username: 'Budi.Santoso',
+      password: 'rahasia123',
+      nik: '3201234567890001', address: 'Jl. Merdeka 1',
+    });
     assert.equal(r.success, true);
     assert.equal(r.data.username, 'budi.santoso');
     assert.equal(r.data.initialBalance, 0);
   });
 
   it('createSimAccountBody menolak: nomor ≠ 10 digit, saldo negatif/desimal, password lemah, field asing', () => {
-    const base = { name: 'Budi', username: 'budi', password: 'rahasia123' };
+    const base = { name: 'Budi', username: 'budi', password: 'rahasia123', nik: '3201234567890001', address: 'Jl. Merdeka 1' };
     const bad = [
+      { name: 'Budi', username: 'budi', password: 'rahasia123' }, // tanpa data KTP (SIM-01)
+      { ...base, nik: '123' },
+      { ...base, nik: '320123456789000A' },
+      { ...base, address: '  ' },
       { ...base, accountNumber: '12345' },
       { ...base, initialBalance: -1 },
       { ...base, initialBalance: 10.5 },
@@ -171,6 +180,9 @@ describe('rekening simulasi — skema & util (SIM-01/03, BC-46)', () => {
     assert.equal(wondrSchema.updateSimAccountBody.safeParse({}).success, false);
     assert.equal(wondrSchema.updateSimAccountBody.safeParse({ status: 'CLOSED' }).success, false);
     assert.equal(wondrSchema.updateSimAccountBody.safeParse({ status: 'INACTIVE' }).success, true);
+    assert.equal(wondrSchema.updateSimAccountBody.safeParse({ nik: '3201234567890001' }).success, true);
+    assert.equal(wondrSchema.updateSimAccountBody.safeParse({ address: 'Jl. Baru' }).success, true);
+    assert.equal(wondrSchema.updateSimAccountBody.safeParse({ nik: '12' }).success, false);
   });
 
   it('runSettlementBody: merchantId opsional UUID; listMySettlementsQuery menolak dateTo < dateFrom', () => {
@@ -189,7 +201,7 @@ describe('cek rekening pra-registrasi (ONB-13)', () => {
     assert.equal(wondrSchema.checkBankAccountBody.safeParse({ accountNumber: '1234567890', phone: '081234567890' }).success, true);
     assert.equal(wondrSchema.checkBankAccountBody.safeParse({ accountNumber: '1234567890', phone: '6281234567890' }).success, false);
     assert.equal(wondrSchema.checkBankAccountBody.safeParse({ accountNumber: '1234567890' }).success, false);
-    const base = { name: 'Budi', username: 'budi', password: 'rahasia123' };
+    const base = { name: 'Budi', username: 'budi', password: 'rahasia123', nik: '3201234567890001', address: 'Jl. Merdeka 1' };
     assert.equal(wondrSchema.createSimAccountBody.safeParse({ ...base, phone: '081234567890' }).success, true);
     assert.equal(wondrSchema.createSimAccountBody.safeParse({ ...base, phone: '12' }).success, false);
     assert.equal(wondrSchema.updateSimAccountBody.safeParse({ phone: '081234567890' }).success, true);

@@ -23,8 +23,12 @@ const randomPassword = () => `${randomBytes(4).toString('hex')}A1`;
 await initOraclePool();
 try {
   const { rows } = await query(
-    `SELECT m.id, m.merchant_code, m.business_name, m.bank_account_enc, m.account_holder_name, u.phone AS owner_phone
+    `SELECT m.id, m.merchant_code, m.business_name, m.bank_account_enc, m.account_holder_name, u.phone AS owner_phone,
+            ap.owner_nik_enc, ap.owner_nik_hash, ap.owner_address
      FROM merchants m LEFT JOIN users u ON u.id = m.owner_user_id
+     LEFT JOIN applications ap ON ap.id = (
+       SELECT MAX(a2.id) KEEP (DENSE_RANK LAST ORDER BY a2.decided_at) FROM applications a2
+       WHERE a2.owner_user_id = m.owner_user_id AND a2.status = 'APPROVED')
      WHERE m.settlement_account_id IS NULL ORDER BY m.created_at`,
   );
   if (!rows.length) {
@@ -69,6 +73,10 @@ try {
             accountNoHash: accountNoHash(accountNumber),
             holderName: m.ACCOUNT_HOLDER_NAME,
             phone: m.OWNER_PHONE ?? null, // HP OWNER sebagai HP terdaftar di rekening (ONB-13)
+            // Data KTP dari pengajuan APPROVED pemilik (SIM-01); NULL bila NIK sudah dipakai nasabah lain.
+            ...(m.OWNER_NIK_HASH && !(await wondrRepo.nikHashExists(m.OWNER_NIK_HASH, null, conn))
+              ? { nikEnc: m.OWNER_NIK_ENC, nikHash: m.OWNER_NIK_HASH, address: m.OWNER_ADDRESS ?? null }
+              : {}),
             balance: 0,
             createdBy: 'SYSTEM',
           },

@@ -8,7 +8,7 @@ import { exec, isoUtc, NOW_UTC, utcParam } from '../../utils/sql.js';
  */
 
 const ACCOUNT_COLUMNS = `
-  a.id, a.user_id, a.account_no_enc, a.holder_name, a.phone, a.balance, a.status,
+  a.id, a.user_id, a.account_no_enc, a.holder_name, a.phone, a.nik_enc, a.nik_hash, a.address, a.balance, a.status,
   ${isoUtc('a.created_at')} AS created_at, ${isoUtc('a.updated_at')} AS updated_at,
   u.username, u.is_active, u.must_change_password, ${isoUtc('u.last_login_at')} AS last_login_at,
   m.id AS merchant_id, m.business_name AS merchant_name, m.merchant_code, m.status AS merchant_status`;
@@ -24,6 +24,9 @@ const toAccount = (r) =>
     accountNoEnc: r.ACCOUNT_NO_ENC,
     holderName: r.HOLDER_NAME,
     phone: r.PHONE ?? null,
+    nikEnc: r.NIK_ENC ?? null,
+    nikHash: r.NIK_HASH ?? null,
+    address: r.ADDRESS ?? null,
     balance: Number(r.BALANCE),
     status: r.STATUS,
     createdAt: r.CREATED_AT,
@@ -88,15 +91,37 @@ export const accountHashExists = async (accountNoHash, conn) => {
   return rows[0].N > 0;
 };
 
+/** NIK (BC-35): `nikEnc` terenkripsi + `nikHash` = nikHash() yang sama dengan applications.owner_nik_hash. */
+export const nikHashExists = async (nikHash, excludeAccountId, conn) => {
+  const { rows } = await exec(conn, 'SELECT COUNT(*) AS n FROM sim_accounts WHERE nik_hash = :h AND id <> :ex', {
+    h: nikHash,
+    ex: excludeAccountId ?? '-',
+  });
+  return rows[0].N > 0;
+};
+
 export const insertAccount = async (
-  { id, userId, accountNoEnc, accountNoHash, holderName, phone = null, balance, createdBy },
+  {
+    id,
+    userId,
+    accountNoEnc,
+    accountNoHash,
+    holderName,
+    phone = null,
+    nikEnc = null,
+    nikHash = null,
+    address = null,
+    balance,
+    createdBy,
+  },
   conn,
 ) => {
   await exec(
     conn,
-    `INSERT INTO sim_accounts (id, user_id, account_no_enc, account_no_hash, holder_name, phone, balance, created_by)
-     VALUES (:id, :userId, :accountNoEnc, :accountNoHash, :holderName, :phone, :balance, :createdBy)`,
-    { id, userId, accountNoEnc, accountNoHash, holderName, phone, balance, createdBy },
+    `INSERT INTO sim_accounts
+       (id, user_id, account_no_enc, account_no_hash, holder_name, phone, nik_enc, nik_hash, address, balance, created_by)
+     VALUES (:id, :userId, :accountNoEnc, :accountNoHash, :holderName, :phone, :nikEnc, :nikHash, :address, :balance, :createdBy)`,
+    { id, userId, accountNoEnc, accountNoHash, holderName, phone, nikEnc, nikHash, address, balance, createdBy },
   );
 };
 
@@ -107,15 +132,17 @@ export const findAccountByUserId = (userId, conn) => findAccountWhere('a.user_id
 export const findAccountByHash = (accountNoHash, conn, opts) =>
   findAccountWhere('a.account_no_hash = :h', { h: accountNoHash }, conn, opts);
 
-/** Daftar admin: cari nama/username (tanpa beda huruf besar-kecil) atau nomor rekening persis (lewat hash). */
-export const listAccounts = async ({ q, qHash, status, offset, limit }) => {
+/** Daftar admin: cari nama/username (tanpa beda huruf besar-kecil), nomor rekening atau NIK persis (lewat hash). */
+export const listAccounts = async ({ q, qHash, qNikHash, status, offset, limit }) => {
   const where = [];
   const binds = {};
   if (q) {
-    where.push(`(UPPER(a.holder_name) LIKE :q OR u.username LIKE :qLower${qHash ? ' OR a.account_no_hash = :qHash' : ''})`);
+    const exact = [qHash && 'a.account_no_hash = :qHash', qNikHash && 'a.nik_hash = :qNikHash'].filter(Boolean);
+    where.push(`(UPPER(a.holder_name) LIKE :q OR u.username LIKE :qLower${exact.map((c) => ` OR ${c}`).join('')})`);
     binds.q = `%${q.toUpperCase()}%`;
     binds.qLower = `%${q.toLowerCase()}%`;
     if (qHash) binds.qHash = qHash;
+    if (qNikHash) binds.qNikHash = qNikHash;
   }
   if (status) {
     where.push('a.status = :status');
@@ -133,9 +160,18 @@ export const listAccounts = async ({ q, qHash, status, offset, limit }) => {
   return { items: rows.map(toAccount), total: count.rows[0].N };
 };
 
-export const updateAccount = async (id, { holderName, phone, status }, conn) => {
+export const updateAccount = async (id, { holderName, phone, nikEnc, nikHash, address, status }, conn) => {
   const sets = [];
   const binds = { id };
+  if (nikEnc !== undefined) {
+    sets.push('nik_enc = :nikEnc', 'nik_hash = :nikHash');
+    binds.nikEnc = nikEnc;
+    binds.nikHash = nikHash;
+  }
+  if (address !== undefined) {
+    sets.push('address = :address');
+    binds.address = address;
+  }
   if (phone !== undefined) {
     sets.push('phone = :phone');
     binds.phone = phone;

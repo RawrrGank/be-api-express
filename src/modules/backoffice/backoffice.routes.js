@@ -2,6 +2,8 @@ import { Router } from 'express';
 import { ROLE_GROUPS } from '../../constants/enums.js';
 import { authenticate, requireRole } from '../../middlewares/auth.js';
 import { validate } from '../../middlewares/validate.js';
+import { adminRouter as settlementAdminRoutes } from '../settlement/settlement.routes.js';
+import { adminRouter as simAccountAdminRoutes } from '../wondr/wondr.routes.js';
 import * as backofficeController from './backoffice.controller.js';
 import {
   decisionBody,
@@ -11,7 +13,7 @@ import {
   merchantStatusBody,
 } from './backoffice.schema.js';
 
-// Di-mount pada /api/v1/backoffice. Hanya VERIFIER & SUPER_ADMIN.
+// Di-mount pada /api/v1/backoffice. Hanya VERIFIER & SUPER_ADMIN (rekening simulasi & settlement: SUPER_ADMIN).
 const router = Router();
 
 router.use(authenticate, requireRole(...ROLE_GROUPS.BACKOFFICE));
@@ -29,5 +31,9 @@ router.post('/applications/:applicationId/decision', validate({ body: decisionBo
 
 router.get('/merchants', validate({ query: listMerchantsQuery }), backofficeController.listMerchants);
 router.patch('/merchants/:merchantId/status', validate({ body: merchantStatusBody }), backofficeController.setMerchantStatus);
+
+// PRD 3.14 — rekening simulasi wondr (SIM-01..03) & settlement (STL-05).
+router.use('/sim-accounts', simAccountAdminRoutes);
+router.use('/settlements', settlementAdminRoutes);
 
 export default router;

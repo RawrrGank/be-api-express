@@ -48,12 +48,13 @@ Linter Apidog (Spectral `spectral:oas`) juga mewajibkan: `description` di setiap
   daftar berpaginasi pakai `PaginatedEnvelope` dengan `data: { type: array, items: <Schema> }`.
 - Setiap respons inline WAJIB header `X-Request-Id`; `201` juga `Location`. Galat validasi = `422`, JSON rusak = `400`.
 
-## Status pembangunan (89 operation, lint bersih)
+## Status pembangunan (104 operation, lint bersih)
 - [x] B0 — Fondasi (envelope, kode galat, enum, paginasi, securitySchemes, `/health`).
 - [x] B1 — Auth, Onboarding, Merchant, Backoffice-verification.
 - [x] B2 — QRIS, Payments, Webhook SNAP.
 - [x] B3 — POS (feature, catalog, stock, cashier, orders).
 - [x] B4 — Analytics, Notifications, Reference.
+- [x] B5 — Simulasi rekening wondr (NASABAH, `/wondr/*`, `/backoffice/sim-accounts*`) & Cek rekening pra-registrasi (`POST /onboarding/bank-account/check`) & Settlement (`/settlements*` termasuk `/settlements/upcoming`, `/backoffice/settlements*`).
 
 > `.redocly.lint-ignore.yaml` meng-grandfather 1 peringatan `operation-4xx-response` pada `/health`
 > (health check memang tak punya respons 4xx). Hapus baris itu bila suatu saat ingin diaktifkan lagi.

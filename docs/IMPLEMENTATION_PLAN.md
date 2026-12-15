@@ -15,6 +15,7 @@
 | M5 — Transaksi POS | ✅ Selesai | 11/11 endpoint; discount contract DiscountInput fixed; cart validate, receipt, reports semua selesai |
 | M6 — Analitik & Notifikasi | ✅ Selesai | 4 endpoint analitik + 3 endpoint notifikasi + hooks NOTIF-01/05 (semua 7 tipe notifikasi punya emitter). Test hijau lokal (256/256, Oracle+Redis) & CI. 1 keputusan desain + 1 assertion retry ditangguhkan (bukan blocker — lihat "M6 — Status pengujian") |
 | M7 — Backoffice & Admin | ✅ Selesai | Reference module: 7 endpoint, semua mounted di /reference |
+| M8 — Simulasi rekening wondr & Settlement | ✅ Selesai (BE) | PRD 3.14: 15 endpoint baru, peran NASABAH, settlement 5x sehari (08/11/14/17/20 WIB) + manual, ONB-12, email Brevo (NOTIF-06). Test hijau lokal (299/299). Lihat "M8 — Detail" |
 
 ### M5 — Detail endpoint
 
@@ -90,6 +91,7 @@ Catatan teknis M5:
 | Uang | `QRIS_STATIC`, `PAYMENTS`, `WEBHOOK_LOG` (idempotensi X-EXTERNAL-ID juga di Redis) |
 | POS | `CATEGORIES`, `PRODUCTS`, `PRODUCT_IMAGES`, `STOCK_HISTORY`, `CASHIERS`, `ORDERS`, `ORDER_ITEMS` |
 | Pendukung | `NOTIFICATIONS`, `REF_BUSINESS_TYPES`, `REF_CITIES`, `REF_MDR_TARIFFS`, `REF_NOMINAL_LIMITS` |
+| Simulasi rekening & settlement (M8) | `SIM_ACCOUNTS` (FK `USERS` NASABAH), `SIM_ACCOUNT_MUTATIONS` (append-only), `SETTLEMENTS`; `MERCHANTS.settlement_account_id → SIM_ACCOUNTS` (unik), `MERCHANTS.settlement_last_run_at`, `PAYMENTS.settlement_id → SETTLEMENTS` |
 
 Integritas kunci: kolom terenkripsi `USERS/APPLICATIONS.nik`, `MERCHANTS.rekening` + kolom **hash berkunci** `nik_hash` untuk dedup (BC-35); FK `ORDERS.payment_id→PAYMENTS`, `PAYMENTS.merchant_id→MERCHANTS`, `ORDER_ITEMS.order_id→ORDERS`; history tables append-only (BC-33).
 
@@ -175,6 +177,41 @@ Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (D
 **Masih outstanding / keputusan tim (bukan blocker):**
 - **Assertion jumlah retry NOTIF-05 (3×)** — perilaku fire-and-forget (error ditelan, pemanggil tidak gagal) sudah diuji di `notifications.test.js`. Menegaskan *tepat 3× percobaan* butuh `mock.module` (`node:test`) yang pada Node 24 hanya aktif dengan flag `--experimental-test-module-mocks`. **Keputusan QA: tidak mengaktifkan flag global** (noise warning di 256 test) demi menguji detail implementasi 5 baris; properti keamanannya sudah tercakup. Revisit bila retry diberi backoff nyata.
 - **Keputusan: penjualan tunai POS tidak memicu `PAYMENT_RECEIVED`** — `createCashForOrder` tidak meng-emit `payment.succeeded` (hanya alur QRIS/webhook). Dianggap wajar (kasir sendiri yang input), **dikonfirmasi sebagai keputusan desain**, bukan bug.
+
+### M8 — Simulasi rekening wondr & Settlement `[A+B]` ✅ Selesai (BE)
+
+- **Tujuan**: dana hasil QRIS "dicairkan" ke rekening simulasi wondr yang dibuat SUPER_ADMIN; OWNER melihat riwayat pencairan + email laporan; nasabah melihat saldo/mutasi di simulator (PRD 3.14).
+- **Keputusan (15 Des 2026)**: nasabah bisa login (peran **NASABAH**, username + password, wajib ganti password awal); UI nasabah di **wondr-qris-simulator**; settlement **5 kali sehari** pada 08.00, 11.00, 14.00, 17.00, 20.00 WIB (revisi; awalnya "tiap 5 hari") (+ tombol manual SUPER_ADMIN untuk demo); hasil dilihat di aplikasi **owner** (mobile & web); menu admin **SUPER_ADMIN saja**; email lewat **Brevo** (API `/v3/smtp/email`).
+- **Endpoint**:
+
+| Endpoint | Peran |
+|---|---|
+| `POST /auth/nasabah/login` | publik |
+| `POST /onboarding/bank-account/check` (ONB-13, cek rekening + HP pra-registrasi; rate limit 10/15 mnt per IP) | publik |
+| `GET /wondr/account`, `GET /wondr/account/mutations` | NASABAH |
+| `GET/POST /backoffice/sim-accounts`, `GET/PATCH /backoffice/sim-accounts/{id}`, `POST …/{id}/reset-password`, `GET …/{id}/mutations` | SUPER_ADMIN |
+| `GET /backoffice/settlements`, `POST /backoffice/settlements/run` | SUPER_ADMIN |
+| `GET /settlements`, `GET /settlements/upcoming`, `GET /settlements/{id}` | OWNER |
+
+- **Komponen**: modul `wondr` (rekening + nasabah), modul `settlement` (+ `settlement.mail.js`), `jobs/settlement.job.js` (cek tiap `SETTLEMENT_JOB_INTERVAL_SEC` = 60 detik, jadwal `SETTLEMENT_WINDOWS_WIB`; batas pembayaran otomatis = jam jadwal terakhir, manual = saat ditekan), `lib/mailer.js` → Brevo, migrasi `20261215100001__sim_accounts_settlement.sql` (runner migrasi kini mendukung blok PL/SQL yang ditutup `/`), script `npm run sim:backfill` untuk merchant lama, seeder demo ikut membuat rekening simulasi.
+- **Catatan teknis**:
+  - **Anti kredit ganda (BC-42)**: per merchant satu transaksi; baris merchant `FOR UPDATE SKIP LOCKED` (instance/tombol lain → dilewati), pembayaran `FOR UPDATE` + `settlement_id IS NULL`, jumlah baris tertandai harus = jumlah pembayaran (jika tidak → rollback), unik `sim_account_mutations.settlement_id`.
+  - **Jadwal (STL-01)**: jatuh tempo bila `COALESCE(settlement_last_run_at, activated_at) <` jadwal terakhir yang sudah lewat (`latestWindowAt`); setelah diproses, `settlement_last_run_at` = jam jadwal itu sehingga tidak diproses ulang sampai jadwal berikutnya. Jadwal yang terlewat saat server mati digabung ke satu settlement pada putaran berikutnya.
+  - **Cakupan (BC-43)**: QRIS SUCCESS belum disettle s.d. batas (`cutoff`), kecuali order REFUNDED. Refund setelah disettle tidak membalik (di luar cakupan).
+  - **ONB-12**: dicek saat simpan nomor (terdaftar/aktif/belum dipakai), saat ringkasan & submit (+ nama sama), dan ulang di dalam transaksi APPROVE (rekening dikunci). Tabrakan unik `UX_MERCHANTS_SETTLEMENT_ACCT` → 409, **tidak** ikut retry identitas merchant.
+  - **Email** fire-and-forget setelah commit; gagal kirim tidak membatalkan settlement (`settlements.email_sent_at` kosong). Tanpa `BREVO_API_KEY`/`MAIL_FROM_EMAIL` di production hanya peringatan (tidak fail-fast).
+- **Status klien (per 15 Des 2026)**:
+
+| Klien | Status | Rujukan |
+|---|---|---|
+| fe-backoffice | ✅ Menu Rekening Simulasi (termasuk nomor HP terdaftar) & Settlement (SUPER_ADMIN) | `fe-backoffice/src/pages/SimAccounts*.tsx`, `SettlementsPage.tsx` |
+| fe-web | ⏳ Belum — layar Settlement masih mock | `fe-web/docs/HANDOFF-SETTLEMENT.md` |
+| fe-mobile | ⏳ Belum — tab Settlement mock, notifikasi `SETTLEMENT_SUCCESS`, galat ONB-12, cek rekening + HP pra-registrasi (ONB-13) | `fe-mobile/docs/settlement-handoff.md` |
+| wondr-qris-simulator | ⏳ Belum — halaman nasabah wondr + proxy berdaftar-putih | `wondr-qris-simulator/ITERATIONS.md` (Iterasi 6) |
+
+- **ONB-13 (15 Des 2026)**: migrasi `20261215200001__sim_accounts_phone.sql` menambah `sim_accounts.phone` (tidak unik, **bukan** `users.phone` karena `ux_users_phone` akan bentrok dengan HP OWNER saat registrasi). Respons cek minimal: nama pemegang termasking hanya bila VALID dan HP tidak terbukti beda. Seeder & backfill mengisi HP dari HP OWNER.
+- **Migrasi data lama**: merchant yang sudah ada tidak punya rekening simulasi → jalankan `npm run sim:backfill -- --apply` setelah `npm run migrate` (dry-run tanpa `--apply`). Pengajuan SUBMITTED/IN_REVIEW dengan rekening tak terdaftar akan ditolak saat APPROVE (422) → verifikator minta revisi field `bankAccount.accountNumber`.
+- **DoD**: ✅ lint kontrak; ✅ unit `tests/unit/settlement.test.js` (22); ✅ integrasi `tests/integration/settlement.test.js` (21) — RBAC, nasabah, ONB-12, ONB-13, idempotensi paralel, jadwal 5x sehari, FAILED, SUSPENDED, isolasi 404, email & notifikasi.
 
 ### M7 — Backoffice & Admin `[A]`
 - **Komponen**: `/reference/*` baca (semua) + manage SUPER_ADMIN (`business-types`, `cities`, `mdr-tariffs`); suspend/unsuspend sudah di M2.

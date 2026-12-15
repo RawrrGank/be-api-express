@@ -121,8 +121,10 @@ PaginationMeta:
 # =========================================================================
 Role:
   type: string
-  description: Peran pengguna. MERCHANT=[OWNER,CASHIER]; BACKOFFICE=[VERIFIER,SUPER_ADMIN].
-  enum: [OWNER, CASHIER, VERIFIER, SUPER_ADMIN]
+  description: >-
+    Peran pengguna. MERCHANT=[OWNER,CASHIER]; BACKOFFICE=[VERIFIER,SUPER_ADMIN];
+    NASABAH = pemilik rekening simulasi wondr (SIM-01/04), hanya untuk endpoint `/wondr/*`.
+  enum: [OWNER, CASHIER, VERIFIER, SUPER_ADMIN, NASABAH]
 
 ApplicationStatus:
   type: string
@@ -198,6 +200,31 @@ NotificationType:
     - APPLICATION_REJECTED
     - PAYMENT_RECEIVED
     - LOW_STOCK
+    - SETTLEMENT_SUCCESS
+
+SettlementStatus:
+  type: string
+  description: >-
+    Status settlement simulasi (STL-02/03). SUCCESS = dana bersih dikreditkan ke rekening simulasi;
+    FAILED = rekening tidak ada/nonaktif, pembayaran tetap belum disettle dan ikut siklus berikutnya.
+  enum: [SUCCESS, FAILED]
+
+SimAccountStatus:
+  type: string
+  description: Status rekening simulasi wondr (SIM-03). INACTIVE tidak bisa dipakai onboarding, tidak menerima settlement, nasabah tidak bisa login.
+  enum: [ACTIVE, INACTIVE]
+
+BankAccountCheckStatus:
+  type: string
+  description: >-
+    Hasil cek rekening sebelum registrasi (ONB-13). VALID = rekening simulasi wondr terdaftar, aktif, dan belum dipakai
+    merchant; NOT_FOUND = tidak terdaftar atau nonaktif; ALREADY_LINKED = sudah dipakai merchant lain.
+  enum: [VALID, NOT_FOUND, ALREADY_LINKED]
+
+SimMutationType:
+  type: string
+  description: Jenis mutasi rekening simulasi (BC-45). Keduanya kredit (menambah saldo).
+  enum: [OPENING_BALANCE, SETTLEMENT]
 
 # =========================================================================
 # Katalog kode galat (error.code) — SUMBER KEBENARAN untuk src/constants/error-codes.js
@@ -214,10 +241,13 @@ ErrorCode:
     - 405: METHOD_NOT_ALLOWED
     - 409: CONFLICT, INVALID_STATUS_TRANSITION, EMAIL_ALREADY_USED, PHONE_ALREADY_USED, SKU_ALREADY_USED,
            CATEGORY_NAME_ALREADY_USED, CATEGORY_NOT_EMPTY, ACTIVE_APPLICATION_EXISTS, APPLICATION_INCOMPLETE,
-           DOCUMENT_NOT_REVISABLE, DOCUMENTS_NOT_REVIEWED, INSUFFICIENT_STOCK, PRODUCT_INACTIVE, PRODUCT_IMAGE_LIMIT
+           DOCUMENT_NOT_REVISABLE, DOCUMENTS_NOT_REVIEWED, INSUFFICIENT_STOCK, PRODUCT_INACTIVE, PRODUCT_IMAGE_LIMIT,
+           USERNAME_ALREADY_USED, ACCOUNT_NUMBER_ALREADY_USED, BANK_ACCOUNT_ALREADY_LINKED
     - 413: FILE_TOO_LARGE
     - 415: UNSUPPORTED_MEDIA_TYPE (Content-Type request), UNSUPPORTED_FILE_TYPE (jenis berkas unggahan)
-    - 422: VALIDATION_ERROR (+ details per-field), OTP_INVALID, OTP_EXPIRED, CASH_INSUFFICIENT
+    - 422: VALIDATION_ERROR (+ details per-field), OTP_INVALID, OTP_EXPIRED, CASH_INSUFFICIENT,
+           BANK_ACCOUNT_NOT_FOUND (rekening simulasi tidak terdaftar/nonaktif, ONB-12),
+           BANK_ACCOUNT_HOLDER_MISMATCH (nama pemilik ≠ nama pemegang rekening simulasi, BC-03)
     - 429: RATE_LIMITED, OTP_RESEND_LIMIT, ACCOUNT_LOCKED (selalu dengan header Retry-After)
     - 500: INTERNAL_ERROR (pesan generik; detail hanya di log bersama requestId)
     - 502: UPSTREAM_ERROR (penyedia QRIS/SNAP membalas galat)
@@ -252,6 +282,9 @@ ErrorCode:
     - INSUFFICIENT_STOCK
     - PRODUCT_INACTIVE
     - PRODUCT_IMAGE_LIMIT
+    - USERNAME_ALREADY_USED
+    - ACCOUNT_NUMBER_ALREADY_USED
+    - BANK_ACCOUNT_ALREADY_LINKED
     - FILE_TOO_LARGE
     - UNSUPPORTED_MEDIA_TYPE
     - UNSUPPORTED_FILE_TYPE
@@ -259,6 +292,8 @@ ErrorCode:
     - OTP_INVALID
     - OTP_EXPIRED
     - CASH_INSUFFICIENT
+    - BANK_ACCOUNT_NOT_FOUND
+    - BANK_ACCOUNT_HOLDER_MISMATCH
     - RATE_LIMITED
     - OTP_RESEND_LIMIT
     - ACCOUNT_LOCKED
@@ -314,6 +349,14 @@ LoginRequest:
   properties:
     identifier: { type: string, description: Email atau nomor HP OWNER (AUTH-07)., example: budi@contoh.id }
     password: { type: string, example: rahasia123 }
+
+NasabahLoginRequest:
+  type: object
+  required: [username, password]
+  additionalProperties: false
+  properties:
+    username: { type: string, maxLength: 50, description: Username nasabah simulasi (SIM-04). }
+    password: { type: string, maxLength: 128 }
 
 CashierLoginRequest:
   type: object
@@ -381,7 +424,7 @@ UserProfile:
     name: { type: string }
     email: { type: [string, 'null'], format: email }
     phone: { type: [string, 'null'] }
-    username: { type: [string, 'null'], description: Diisi untuk CASHIER. }
+    username: { type: [string, 'null'], description: Diisi untuk CASHIER dan NASABAH. }
     isVerified: { type: boolean }
     isActive: { type: boolean }
     mustChangePassword: { type: boolean, description: true saat kasir pertama login atau password direset (CSH-02). }
@@ -693,6 +736,7 @@ Payment:
     mdr: { $ref: '#/MdrEstimate' }
     createdAt: { type: string, format: date-time }
     completedAt: { type: [string, 'null'], format: date-time }
+    settlementId: { type: [string, 'null'], format: uuid, description: 'Settlement yang mencakup pembayaran ini; null = belum dicairkan (STL-02).' }
 
 PaymentListItem:
   type: object
@@ -1232,3 +1276,215 @@ MdrTariffRequest:
     belowRate: { type: number }
     aboveRate: { type: number }
     effectiveFrom: { type: string, format: date }
+
+# =========================================================================
+# B5 — SIMULASI REKENING WONDR & SETTLEMENT (PRD bagian 3.14)
+# =========================================================================
+
+SimAccount:
+  type: object
+  description: Rekening simulasi milik nasabah yang login (SIM-04). Nomor rekening utuh (BC-46).
+  required: [id, accountNumber, holderName, balance, status, createdAt]
+  properties:
+    id: { type: string, format: uuid }
+    accountNumber: { type: string, example: '1234567890' }
+    holderName: { type: string }
+    balance: { type: integer, description: 'Saldo rupiah bulat (BC-15).' }
+    status: { $ref: '#/SimAccountStatus' }
+    createdAt: { type: string, format: date-time }
+
+SimAccountMerchantRef:
+  type: object
+  description: Merchant yang memakai rekening ini sebagai rekening pencairan (BC-45).
+  required: [id, businessName]
+  properties:
+    id: { type: string, format: uuid }
+    businessName: { type: string }
+    merchantCode: { type: [string, 'null'] }
+    status: { $ref: '#/MerchantStatus' }
+
+SimAccountListItem:
+  type: object
+  required: [id, accountNumber, holderName, username, balance, status, createdAt]
+  properties:
+    id: { type: string, format: uuid }
+    accountNumber: { type: string }
+    holderName: { type: string }
+    username: { type: string }
+    phone: { type: [string, 'null'], description: Nomor HP terdaftar di rekening (ONB-13). }
+    balance: { type: integer }
+    status: { $ref: '#/SimAccountStatus' }
+    merchantName: { type: [string, 'null'], description: Nama usaha merchant yang memakai rekening ini. }
+    createdAt: { type: string, format: date-time }
+
+SimAccountAdmin:
+  type: object
+  description: Detail rekening simulasi untuk SUPER_ADMIN (SIM-02).
+  required: [id, userId, accountNumber, holderName, username, balance, status, mustChangePassword, createdAt]
+  properties:
+    id: { type: string, format: uuid }
+    userId: { type: string, format: uuid, description: Akun NASABAH pemilik rekening. }
+    accountNumber: { type: string }
+    holderName: { type: string }
+    username: { type: string }
+    phone: { type: [string, 'null'], description: Nomor HP terdaftar di rekening (ONB-13). }
+    balance: { type: integer }
+    status: { $ref: '#/SimAccountStatus' }
+    mustChangePassword: { type: boolean }
+    merchant:
+      oneOf:
+        - $ref: '#/SimAccountMerchantRef'
+        - type: 'null'
+    lastLoginAt: { type: [string, 'null'], format: date-time }
+    createdAt: { type: string, format: date-time }
+    updatedAt: { type: string, format: date-time }
+
+SimAccountCreateRequest:
+  type: object
+  required: [name, username, password]
+  additionalProperties: false
+  properties:
+    name: { type: string, minLength: 1, maxLength: 100, description: Nama nasabah sekaligus nama pemegang rekening (BC-03). }
+    username:
+      type: string
+      pattern: '^[a-z0-9._]{4,50}$'
+      description: Unik global (dibandingkan dengan username kasir juga). Huruf kecil, angka, titik, garis bawah.
+    password: { type: string, minLength: 8, maxLength: 128, description: 'Password awal; huruf + angka. Wajib diganti saat login pertama.' }
+    accountNumber: { type: string, pattern: '^[0-9]{10}$', description: 'Opsional; 10 digit. Kosong = dibuat otomatis.' }
+    phone: { type: string, pattern: '^08[0-9]{8,13}$', description: 'Nomor HP yang terdaftar di rekening (format 08…), dicocokkan saat cek rekening sebelum registrasi (ONB-13). Disarankan diisi.' }
+    initialBalance: { type: integer, minimum: 0, maximum: 1000000000000, default: 0, description: 'Saldo awal (dicatat sebagai mutasi OPENING_BALANCE).' }
+
+SimAccountUpdateRequest:
+  type: object
+  minProperties: 1
+  additionalProperties: false
+  properties:
+    name: { type: string, minLength: 1, maxLength: 100, description: Hanya bila rekening belum dipakai merchant (SIM-03). }
+    phone: { type: string, pattern: '^08[0-9]{8,13}$', description: Ubah nomor HP terdaftar (ONB-13). }
+    status: { $ref: '#/SimAccountStatus' }
+
+SimAccountResetPasswordRequest:
+  type: object
+  required: [newPassword]
+  additionalProperties: false
+  properties:
+    newPassword: { type: string, minLength: 8, maxLength: 128, description: Wajib diganti nasabah saat login berikutnya. }
+
+SimAccountMutation:
+  type: object
+  required: [id, type, amount, balanceAfter, createdAt]
+  properties:
+    id: { type: string, format: uuid }
+    type: { $ref: '#/SimMutationType' }
+    amount: { type: integer, description: Nominal kredit (selalu positif). }
+    balanceAfter: { type: integer }
+    description: { type: [string, 'null'] }
+    settlementId: { type: [string, 'null'], format: uuid }
+    merchantName: { type: [string, 'null'], description: Merchant asal dana (mutasi SETTLEMENT). }
+    createdAt: { type: string, format: date-time }
+
+SettlementListItem:
+  type: object
+  required: [id, merchantId, status, periodStart, periodEnd, transactionCount, grossAmount, mdrAmount, netAmount, createdAt]
+  properties:
+    id: { type: string, format: uuid }
+    merchantId: { type: string, format: uuid }
+    merchantName: { type: string }
+    status: { $ref: '#/SettlementStatus' }
+    periodStart: { type: string, format: date-time, description: Awal siklus (siklus sebelumnya / merchant aktif). }
+    periodEnd: { type: string, format: date-time, description: Waktu proses (batas pembayaran yang dicakup). }
+    transactionCount: { type: integer }
+    grossAmount: { type: integer }
+    mdrAmount: { type: integer }
+    netAmount: { type: integer, description: grossAmount − mdrAmount (STL-02). }
+    accountNumberMasked: { type: [string, 'null'], example: '1234**7890' }
+    accountHolderName: { type: [string, 'null'] }
+    failureReason: { type: [string, 'null'], description: Terisi bila FAILED (STL-03). }
+    createdAt: { type: string, format: date-time, description: Waktu settlement diproses. }
+
+SettlementPaymentItem:
+  type: object
+  required: [paymentId, source, amount, mdrAmount, netAmount]
+  properties:
+    paymentId: { type: string, format: uuid }
+    source: { $ref: '#/PaymentSource' }
+    amount: { type: integer }
+    mdrAmount: { type: integer }
+    netAmount: { type: integer }
+    referenceNo: { type: [string, 'null'] }
+    paidAt: { type: [string, 'null'], format: date-time }
+
+Settlement:
+  allOf:
+    - $ref: '#/SettlementListItem'
+    - type: object
+      required: [payments]
+      properties:
+        payments:
+          type: array
+          description: Pembayaran yang dicakup (kosong untuk FAILED).
+          items: { $ref: '#/SettlementPaymentItem' }
+
+SettlementUpcoming:
+  type: object
+  description: Ringkasan dana yang belum dicairkan & jadwal siklus berikutnya (STL-01/04).
+  required: [pendingCount, pendingGross, pendingMdr, pendingNet, scheduleWib, nextSettlementAt]
+  properties:
+    pendingCount: { type: integer, description: Pembayaran QRIS SUCCESS yang belum disettle (BC-43). }
+    pendingGross: { type: integer }
+    pendingMdr: { type: integer }
+    pendingNet: { type: integer, description: Estimasi dana bersih pada settlement berikutnya. }
+    scheduleWib:
+      type: array
+      description: Jam settlement harian (WIB, STL-01).
+      items: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' }
+      example: ['08:00', '11:00', '14:00', '17:00', '20:00']
+    nextSettlementAt: { type: string, format: date-time, description: 'Jam jadwal berikutnya (+07:00). Bila jadwal terakhir sudah lewat tapi belum diproses, berisi jadwal itu (diproses ≤ 1 menit).' }
+    lastSettlementRunAt: { type: [string, 'null'], format: date-time }
+    account:
+      description: Rekening pencairan simulasi wondr (termasking, BC-46); null bila belum ditautkan.
+      oneOf:
+        - type: 'null'
+        - type: object
+          required: [accountNumberMasked, holderName, status]
+          properties:
+            accountNumberMasked: { type: string, example: '1234**7890' }
+            holderName: { type: string }
+            status: { $ref: '#/SimAccountStatus' }
+
+SettlementRunRequest:
+  type: object
+  additionalProperties: false
+  properties:
+    merchantId: { type: string, format: uuid, description: Kosong = semua merchant ACTIVE. }
+
+SettlementRunResult:
+  type: object
+  required: [merchantsChecked, succeeded, failed, skipped]
+  properties:
+    merchantsChecked: { type: integer }
+    succeeded: { type: integer, description: Settlement SUCCESS yang dibuat. }
+    failed: { type: integer, description: Settlement FAILED yang dicatat. }
+    skipped: { type: integer, description: Merchant tanpa pembayaran baru / sedang diproses instance lain. }
+    settlementIds: { type: array, items: { type: string, format: uuid } }
+
+BankAccountCheckRequest:
+  type: object
+  required: [accountNumber, phone]
+  additionalProperties: false
+  properties:
+    accountNumber: { type: string, pattern: '^[0-9]{6,20}$', description: Nomor rekening wondr yang akan dipakai sebagai rekening pencairan. }
+    phone: { type: string, pattern: '^08[0-9]{8,13}$', description: Nomor HP calon merchant (format 08…). }
+
+BankAccountCheckResult:
+  type: object
+  description: >-
+    Hasil cek rekening + nomor HP sebelum registrasi (ONB-13). Sengaja minimal agar tidak bisa dipakai menebak data:
+    nama pemegang hanya dikirim (termasking) bila status VALID dan nomor HP cocok.
+  required: [status, phoneMatches, holderNameMasked]
+  properties:
+    status: { $ref: '#/BankAccountCheckStatus' }
+    phoneMatches:
+      type: [boolean, 'null']
+      description: 'Hanya untuk VALID. true/false = cocok/tidak dengan HP terdaftar; null = rekening belum punya data HP (lewati pengecekan HP). Selain VALID selalu null.'
+    holderNameMasked: { type: [string, 'null'], example: 'RI*** LE*****', description: 'Hanya bila VALID dan phoneMatches bukan false.' }

@@ -20,6 +20,7 @@ export const toPayment = (p, mdr = null) => ({
   mdr: toMdr(mdr),
   createdAt: iso(p.createdAt),
   completedAt: iso(p.completedAt),
+  settlementId: p.settlementId ?? null,
 });
 
 /** components.schemas.PaymentListItem */

@@ -1,5 +1,5 @@
 // Uji integrasi M2 — Onboarding & Verifikasi (Oracle + Redis nyata; storage lokal sementara).
-import { api, app, cleanupUsers, closeInfra, createUser, env, initInfra, PDF, PNG, query, randomNik, runId, uniq } from '../helpers/integration.js';
+import { api, app, cleanupUsers, closeInfra, createSimAccount, createUser, env, initInfra, PDF, PNG, query, randomNik, runId, uniq } from '../helpers/integration.js';
 
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -35,13 +35,23 @@ const fullApplication = (overrides = {}) => ({
 const upload = (token, type, body = PNG, filename = `${type}.png`) =>
   api(token).post('/onboarding/application/documents').field('type', type).attach('file', body, filename);
 
+/** Masking rekening 10 digit (BC-32): 4 depan + ** + 4 belakang. */
+const maskOf = (n) => `${n.slice(0, 4)}**${n.slice(-4)}`;
+
+/** Ganti nomor rekening contoh dengan rekening simulasi wondr baru yang terdaftar (ONB-12). */
+const withSimAccount = async (data) => {
+  const sim = await createSimAccount(createdUserIds, { holderName: data.bankAccount.accountHolderName });
+  return { ...data, bankAccount: { ...data.bankAccount, accountNumber: sim.accountNumber } };
+};
+
 /** Owner dengan pengajuan lengkap (data + 4 berkas). */
-const ownerWithCompleteDraft = async (data = fullApplication()) => {
+const ownerWithCompleteDraft = async (template = fullApplication()) => {
+  const data = await withSimAccount(template);
   const owner = await createUser(createdUserIds);
   const put = await api(owner.token).put('/onboarding/application').send(data);
   assert.equal(put.status, 200, JSON.stringify(put.body));
   for (const type of BASE_DOCS) assert.equal((await upload(owner.token, type)).status, 201);
-  return { ...owner, nik: data.owner.nik, applicationId: put.body.data.id };
+  return { ...owner, nik: data.owner.nik, applicationId: put.body.data.id, accountNumber: data.bankAccount.accountNumber };
 };
 
 const submit = (token) =>
@@ -105,12 +115,14 @@ describe('M2 Onboarding & Verifikasi (integrasi)', { skip: !infraReady && 'Oracl
       assert.deepEqual(app1.statusHistory.map((h) => h.status), ['DRAFT']);
       assert.equal(app1.applicationNumber, null);
 
+      const sim = await createSimAccount(createdUserIds);
       const step2 = await api(owner.token)
         .put('/onboarding/application')
-        .send({ bankAccount: { accountNumber: '1234567890' } });
+        .send({ bankAccount: { accountNumber: sim.accountNumber } });
+      assert.equal(step2.status, 200, JSON.stringify(step2.body));
       assert.equal(step2.body.data.id, app1.id, 'draft yang sama dilanjutkan');
       assert.equal(step2.body.data.owner.name, 'Budi Santoso');
-      assert.equal(step2.body.data.bankAccount.accountNumber, '1234**7890');
+      assert.equal(step2.body.data.bankAccount.accountNumber, maskOf(sim.accountNumber));
 
       const [row] = (await query('SELECT owner_nik_enc FROM applications WHERE id = :id', { id: app1.id })).rows;
       assert.ok(!row.OWNER_NIK_ENC.includes(nik), 'NIK tersimpan terenkripsi (BC-35)');
@@ -143,7 +155,7 @@ describe('M2 Onboarding & Verifikasi (integrasi)', { skip: !infraReady && 'Oracl
       assert.equal(before.body.data.complete, false);
       assert.ok(before.body.data.missing.some((m) => m.section === 'documents' && m.field === 'KTP'));
 
-      await api(owner.token).put('/onboarding/application').send(fullApplication());
+      await api(owner.token).put('/onboarding/application').send(await withSimAccount(fullApplication()));
       for (const type of BASE_DOCS) await upload(owner.token, type);
       const after = await api(owner.token).get('/onboarding/application/summary');
       assert.deepEqual(after.body.data, { complete: true, missing: [] });
@@ -433,7 +445,7 @@ describe('M2 Onboarding & Verifikasi (integrasi)', { skip: !infraReady && 'Oracl
       assert.match(m.merchantCode, /^[a-z0-9]{4}$/);
       assert.match(m.nmid, /^ID\d{13}$/);
       assert.equal(m.mcc, '5812');
-      assert.equal(m.bankAccountMasked, '1234**7890');
+      assert.equal(m.bankAccountMasked, maskOf(owner.accountNumber));
       assert.equal(m.city, 'DKI Jakarta');
       assert.equal(m.posActive, false);
       assert.match(m.activatedAt, /\+07:00$/);

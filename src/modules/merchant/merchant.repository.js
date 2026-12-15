@@ -84,9 +84,9 @@ export const insertMerchant = async (m, conn) => {
   await exec(
     conn,
     `INSERT INTO merchants (id, owner_user_id, status, business_name, display_name_qris, merchant_code, mid, nmid, mcc,
-       business_type_code, city_code, bank_account_enc, account_holder_name, scale, activated_at)
+       business_type_code, city_code, bank_account_enc, account_holder_name, scale, settlement_account_id, activated_at)
      VALUES (:id, :ownerUserId, 'ACTIVE', :businessName, :displayNameQris, :merchantCode, :mid, :nmid, :mcc,
-       :businessTypeCode, :cityCode, :bankAccountEnc, :accountHolderName, :scale, ${NOW_UTC})`,
+       :businessTypeCode, :cityCode, :bankAccountEnc, :accountHolderName, :scale, :settlementAccountId, ${NOW_UTC})`,
     {
       id: m.id,
       ownerUserId: m.ownerUserId,
@@ -101,6 +101,7 @@ export const insertMerchant = async (m, conn) => {
       bankAccountEnc: m.bankAccountEnc,
       accountHolderName: m.accountHolderName,
       scale: m.scale,
+      settlementAccountId: m.settlementAccountId ?? null,
     },
   );
 };

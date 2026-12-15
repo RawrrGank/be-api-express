@@ -32,7 +32,8 @@ info:
     ## Autentikasi & otorisasi
     - Skema default seluruh endpoint: **bearerAuth** (JWT access, HS256, TTL 15 menit).
     - Refresh token opaque disimpan server-side (revocable); detail alur di domain `Auth` (B1).
-    - Peran: OWNER, CASHIER (merchant) dan VERIFIER, SUPER_ADMIN (backoffice). Otorisasi per-endpoint
+    - Peran: OWNER, CASHIER (merchant), VERIFIER, SUPER_ADMIN (backoffice), dan NASABAH (rekening simulasi wondr,
+      hanya `/wondr/*`; dibuat SUPER_ADMIN lewat `/backoffice/sim-accounts`). Otorisasi per-endpoint
       dinyatakan di tiap operasi. Isolasi data per `merchantId` (BC-31): akses lintas-merchant dibalas 404.
     - Webhook SNAP (B2) memakai skema keamanan sendiri (bukan bearerAuth).
 
@@ -75,7 +76,7 @@ tags:
   - name: Auth
     description: Registrasi, OTP, login OWNER/CASHIER, refresh, logout, reset & ganti password, profil.
   - name: Backoffice
-    description: Verifikator & super admin — review pengajuan/berkas, keputusan, suspend, master data.
+    description: Verifikator & super admin — review pengajuan/berkas, keputusan, suspend, master data, rekening simulasi & settlement (SUPER_ADMIN).
   - name: Health
     description: Liveness/readiness check (publik, tanpa envelope).
   - name: Merchant
@@ -100,8 +101,12 @@ tags:
     description: QRIS statis (tampil/unduh/PDF) & dinamis (Terima Pembayaran).
   - name: Reference
     description: Master data (baca untuk merchant; kelola untuk super admin).
+  - name: Settlement
+    description: Riwayat pencairan dana (settlement simulasi 5x sehari, 08/11/14/17/20 WIB) ke rekening simulasi wondr (OWNER).
   - name: Webhook
     description: Callback SNAP BI (inbound dari penyedia/simulator) — skema keamanan khusus.
+  - name: Wondr
+    description: Aplikasi nasabah wondr simulasi — rekening & mutasi milik NASABAH (dipakai simulator QRIS).
 
 # Semua endpoint ditulis inline di sini, dikelompokkan per domain (urutan alur bisnis;
 # daftar `tags` di atas diurutkan alfabetis sesuai aturan lint Apidog).
@@ -284,6 +289,41 @@ paths:
       responses:
         '200':
           description: Berhasil; token diterbitkan (access 15m, refresh 12h).
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/AuthSession' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '429': { $ref: './openapi/components/responses.yaml#/TooManyRequests' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+
+  /auth/nasabah/login:
+    post:
+      operationId: loginNasabah
+      summary: Login NASABAH (simulasi wondr)
+      description: >-
+        Login nasabah rekening simulasi dengan username + password (SIM-04), dipakai halaman nasabah wondr di simulator.
+        Ditolak bila akun/rekening nonaktif. Lockout sama dengan AUTH-06. `user.mustChangePassword` true → klien wajib
+        memanggil PATCH /auth/me/password sebelum fitur lain.
+      tags: [Auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/NasabahLoginRequest' }
+      responses:
+        '200':
+          description: Berhasil; token diterbitkan (access 15m, refresh 7 hari).
           headers:
             X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
           content:
@@ -485,7 +525,10 @@ paths:
     put:
       operationId: upsertMyApplication
       summary: Simpan draft pengajuan
-      description: Buat/perbarui draft per langkah (ONB-01). Terkunci setelah SUBMITTED kecuali field revisi (BC-07).
+      description: >-
+        Buat/perbarui draft per langkah (ONB-01). Terkunci setelah SUBMITTED kecuali field revisi (BC-07).
+        `bankAccount.accountNumber` harus rekening simulasi wondr yang terdaftar & aktif (422 BANK_ACCOUNT_NOT_FOUND) dan
+        belum dipakai merchant lain (409 BANK_ACCOUNT_ALREADY_LINKED) (ONB-12).
       tags: [Onboarding]
       security:
         - bearerAuth: []
@@ -511,6 +554,40 @@ paths:
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
         '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+
+  /onboarding/bank-account/check:
+    post:
+      operationId: checkBankAccount
+      summary: Cek rekening + nomor HP sebelum registrasi
+      description: >-
+        Publik (tanpa token), dipakai langkah pertama pendaftaran di mobile (ONB-13): apakah nomor rekening adalah
+        rekening simulasi wondr yang terdaftar, aktif, dan belum dipakai merchant lain, serta apakah nomor HP cocok dengan
+        HP yang terdaftar di rekening itu. Rate limit ketat per IP (10 / 15 menit). Respons sengaja minimal
+        (lihat BankAccountCheckResult). Validasi final tetap di PUT /onboarding/application, submit, dan APPROVE (ONB-12).
+      tags: [Onboarding]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/BankAccountCheckRequest' }
+      responses:
+        '200':
+          description: Hasil pengecekan (termasuk NOT_FOUND / ALREADY_LINKED — bukan galat).
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/BankAccountCheckResult' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '429': { $ref: './openapi/components/responses.yaml#/TooManyRequests' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /onboarding/application/summary:
@@ -542,7 +619,10 @@ paths:
     post:
       operationId: submitApplication
       summary: Submit / resubmit pengajuan
-      description: Kirim pengajuan dengan 2 persetujuan (BC-11); juga dipakai resubmit setelah NEED_REVISION (ONB-04/06). Data lengkap wajib.
+      description: >-
+        Kirim pengajuan dengan 2 persetujuan (BC-11); juga dipakai resubmit setelah NEED_REVISION (ONB-04/06). Data lengkap wajib.
+        Rekening pencairan dicek ulang ke rekening simulasi wondr (ONB-12): 422 BANK_ACCOUNT_NOT_FOUND bila tidak terdaftar/nonaktif,
+        422 BANK_ACCOUNT_HOLDER_MISMATCH bila nama pemegang berbeda, 409 BANK_ACCOUNT_ALREADY_LINKED bila dipakai merchant lain.
       tags: [Onboarding]
       security:
         - bearerAuth: []
@@ -885,8 +965,10 @@ paths:
       summary: Keputusan verifikator
       description: >-
         Approve / reject / minta revisi (BC-09). APPROVE menjalankan QR-01 dalam satu transaksi
-        (merchant ACTIVE + MID/NMID/kode + QRIS statis). Gagal bila berkas belum ditinjau (DOCUMENTS_NOT_REVIEWED)
-        atau transisi tak sah (INVALID_STATUS_TRANSITION).
+        (merchant ACTIVE + MID/NMID/kode + QRIS statis + tautan rekening simulasi wondr sebagai rekening pencairan).
+        Gagal bila berkas belum ditinjau (DOCUMENTS_NOT_REVIEWED), transisi tak sah (INVALID_STATUS_TRANSITION),
+        atau rekening simulasi tidak valid lagi (ONB-12: BANK_ACCOUNT_NOT_FOUND / BANK_ACCOUNT_HOLDER_MISMATCH /
+        BANK_ACCOUNT_ALREADY_LINKED) — minta revisi field bankAccount.
       tags: [Backoffice]
       security:
         - bearerAuth: []
@@ -997,6 +1079,306 @@ paths:
         '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
         '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+
+  # ---------------- Backoffice: rekening simulasi wondr & settlement (SUPER_ADMIN, PRD 3.14) ----------------
+  /backoffice/sim-accounts:
+    get:
+      operationId: listSimAccounts
+      summary: Daftar rekening simulasi
+      description: Daftar rekening nasabah simulasi wondr (SIM-02). Hanya SUPER_ADMIN.
+      tags: [Backoffice]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: q
+          in: query
+          description: "Cari nama nasabah, username, atau nomor rekening (persis)."
+          required: false
+          schema: { type: string, maxLength: 100 }
+        - name: status
+          in: query
+          description: "Filter status rekening."
+          required: false
+          schema: { $ref: './openapi/components/schemas.yaml#/SimAccountStatus' }
+        - $ref: './openapi/components/parameters.yaml#/PageParam'
+        - $ref: './openapi/components/parameters.yaml#/SizeParam'
+      responses:
+        '200':
+          description: Daftar berpaginasi.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/PaginatedEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: './openapi/components/schemas.yaml#/SimAccountListItem' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+
+    post:
+      operationId: createSimAccount
+      summary: Tambah akun & rekening nasabah simulasi
+      description: >-
+        Membuat akun NASABAH + rekening simulasi seolah-olah nasabah sudah punya rekening BNI (SIM-01). Nomor rekening
+        dibuat otomatis bila kosong. Saldo awal > 0 dicatat sebagai mutasi OPENING_BALANCE. Hanya SUPER_ADMIN.
+      tags: [Backoffice]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/SimAccountCreateRequest' }
+      responses:
+        '201':
+          description: Rekening dibuat.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+            Location: { $ref: './openapi/components/headers.yaml#/Location' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/SimAccountAdmin' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+
+  /backoffice/sim-accounts/{accountId}:
+    get:
+      operationId: getSimAccount
+      summary: Detail rekening simulasi
+      description: Saldo, status, akun nasabah, dan merchant yang memakai rekening ini (SIM-02). Hanya SUPER_ADMIN.
+      tags: [Backoffice]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: accountId
+          in: path
+          description: "ID rekening simulasi (UUID)."
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Detail rekening.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/SimAccountAdmin' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+
+    patch:
+      operationId: updateSimAccount
+      summary: Ubah rekening simulasi
+      description: >-
+        Ubah nama (hanya bila belum dipakai merchant) dan/atau status ACTIVE/INACTIVE (SIM-03). INACTIVE juga menonaktifkan
+        login nasabah dan mencabut sesinya. Hanya SUPER_ADMIN.
+      tags: [Backoffice]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: accountId
+          in: path
+          description: "ID rekening simulasi (UUID)."
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/SimAccountUpdateRequest' }
+      responses:
+        '200':
+          description: Rekening diperbarui.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/SimAccountAdmin' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+
+  /backoffice/sim-accounts/{accountId}/reset-password:
+    post:
+      operationId: resetSimAccountPassword
+      summary: Reset password nasabah
+      description: Set password baru; nasabah wajib menggantinya saat login berikutnya dan semua sesinya dicabut (SIM-03). Hanya SUPER_ADMIN.
+      tags: [Backoffice]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: accountId
+          in: path
+          description: "ID rekening simulasi (UUID)."
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/SimAccountResetPasswordRequest' }
+      responses:
+        '204':
+          description: Password direset.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+
+  /backoffice/sim-accounts/{accountId}/mutations:
+    get:
+      operationId: listSimAccountMutations
+      summary: Mutasi rekening simulasi (admin)
+      description: Mutasi kredit rekening (saldo awal & settlement), terbaru dulu (SIM-02). Hanya SUPER_ADMIN.
+      tags: [Backoffice]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: accountId
+          in: path
+          description: "ID rekening simulasi (UUID)."
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: './openapi/components/parameters.yaml#/DateFromParam'
+        - $ref: './openapi/components/parameters.yaml#/DateToParam'
+        - $ref: './openapi/components/parameters.yaml#/PageParam'
+        - $ref: './openapi/components/parameters.yaml#/SizeParam'
+      responses:
+        '200':
+          description: Daftar berpaginasi.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/PaginatedEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: './openapi/components/schemas.yaml#/SimAccountMutation' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+
+  /backoffice/settlements:
+    get:
+      operationId: listAllSettlements
+      summary: Daftar semua settlement
+      description: Settlement seluruh merchant, terbaru dulu (STL-05). Hanya SUPER_ADMIN.
+      tags: [Backoffice]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: merchantId
+          in: query
+          description: "Filter merchant (UUID)."
+          required: false
+          schema: { type: string, format: uuid }
+        - name: status
+          in: query
+          description: "Filter status settlement."
+          required: false
+          schema: { $ref: './openapi/components/schemas.yaml#/SettlementStatus' }
+        - $ref: './openapi/components/parameters.yaml#/DateFromParam'
+        - $ref: './openapi/components/parameters.yaml#/DateToParam'
+        - $ref: './openapi/components/parameters.yaml#/PageParam'
+        - $ref: './openapi/components/parameters.yaml#/SizeParam'
+      responses:
+        '200':
+          description: Daftar berpaginasi.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/PaginatedEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: './openapi/components/schemas.yaml#/SettlementListItem' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+
+  /backoffice/settlements/run:
+    post:
+      operationId: runSettlement
+      summary: Jalankan settlement sekarang
+      description: >-
+        Settlement manual untuk demo (STL-05): memproses satu merchant atau semua merchant ACTIVE saat itu juga tanpa
+        menunggu jadwal berikutnya (5x sehari). Aman dijalankan ganda — pembayaran yang sudah disettle tidak dikredit ulang (BC-42).
+        Laporan email & notifikasi dikirim setelah commit (NOTIF-06). Hanya SUPER_ADMIN.
+      tags: [Backoffice]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/SettlementRunRequest' }
+      responses:
+        '200':
+          description: Ringkasan hasil proses.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/SettlementRunResult' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+
 
   # ================= QRIS (B2, OWNER) =================
   /qris/static:
@@ -2956,6 +3338,165 @@ paths:
                       data: { $ref: './openapi/components/schemas.yaml#/NominalLimit' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+
+  # ================= Settlement (OWNER, PRD 3.14) =================
+  /settlements:
+    get:
+      operationId: listSettlements
+      summary: Riwayat pencairan dana
+      description: Settlement milik merchant OWNER, terbaru dulu (STL-04). Rentang tanggal maks 6 bulan (BC-39).
+      tags: [Settlement]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: status
+          in: query
+          description: "Filter status settlement."
+          required: false
+          schema: { $ref: './openapi/components/schemas.yaml#/SettlementStatus' }
+        - $ref: './openapi/components/parameters.yaml#/DateFromParam'
+        - $ref: './openapi/components/parameters.yaml#/DateToParam'
+        - $ref: './openapi/components/parameters.yaml#/PageParam'
+        - $ref: './openapi/components/parameters.yaml#/SizeParam'
+      responses:
+        '200':
+          description: Daftar berpaginasi.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/PaginatedEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: './openapi/components/schemas.yaml#/SettlementListItem' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+
+  /settlements/upcoming:
+    get:
+      operationId: getUpcomingSettlement
+      summary: Dana belum dicairkan & jadwal berikutnya
+      description: >-
+        Jumlah dan nilai pembayaran QRIS SUCCESS yang belum disettle (BC-43), estimasi dana bersih, waktu settlement
+        berikutnya (5x sehari: 08.00, 11.00, 14.00, 17.00, 20.00 WIB, STL-01), dan rekening pencairan termasking (STL-04). Hanya OWNER.
+      tags: [Settlement]
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Ringkasan settlement berikutnya.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/SettlementUpcoming' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+  /settlements/{settlementId}:
+    get:
+      operationId: getSettlement
+      summary: Rincian pencairan dana
+      description: Rincian settlement beserta pembayaran yang dicakup (STL-04). Settlement merchant lain → 404 (BC-31).
+      tags: [Settlement]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: settlementId
+          in: path
+          description: "ID settlement (UUID)."
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Rincian settlement.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/Settlement' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+
+  # ================= Wondr — aplikasi nasabah simulasi (NASABAH, SIM-04) =================
+  /wondr/account:
+    get:
+      operationId: getWondrAccount
+      summary: Rekening saya (nasabah)
+      description: Nomor rekening utuh, nama, saldo, dan status rekening simulasi milik nasabah yang login (SIM-04). Hanya NASABAH.
+      tags: [Wondr]
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Rekening nasabah.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/SimAccount' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+
+  /wondr/account/mutations:
+    get:
+      operationId: listWondrMutations
+      summary: Mutasi rekening saya (nasabah)
+      description: Mutasi kredit rekening simulasi (saldo awal & settlement dari merchant), terbaru dulu (SIM-04). Hanya NASABAH.
+      tags: [Wondr]
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: './openapi/components/parameters.yaml#/DateFromParam'
+        - $ref: './openapi/components/parameters.yaml#/DateToParam'
+        - $ref: './openapi/components/parameters.yaml#/PageParam'
+        - $ref: './openapi/components/parameters.yaml#/SizeParam'
+      responses:
+        '200':
+          description: Daftar berpaginasi.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/PaginatedEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: './openapi/components/schemas.yaml#/SimAccountMutation' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+
 
 components:
   securitySchemes:

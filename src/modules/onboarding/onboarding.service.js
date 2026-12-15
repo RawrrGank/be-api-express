@@ -7,7 +7,7 @@ import { withTransaction } from '../../lib/oracle.js';
 import { deleteFile, putFile, signedFileUrl } from '../../lib/storage.js';
 import { AppError } from '../../utils/app-error.js';
 import { toJakartaIso } from '../../utils/datetime.js';
-import { encryptField, nikHash } from '../../utils/sensitive.js';
+import { decryptField, encryptField, nikHash } from '../../utils/sensitive.js';
 import { isUniqueViolation } from '../../utils/sql.js';
 import {
   APPLICATION_FIELDS,
@@ -26,6 +26,7 @@ import {
 import { sendNotification } from '../notifications/notifications.service.js';
 import { toApplication, toDocument } from './onboarding.mapper.js';
 import * as repo from './onboarding.repository.js';
+import { resolveSettlementAccount } from '../wondr/wondr.service.js';
 
 const kycBucket = () => env.storage.buckets.kyc;
 
@@ -220,6 +221,11 @@ export const upsertMyApplication = async (authUser, body) => {
   if (details.length) throw AppError.validation(details);
 
   if (values['owner.nik']) await assertNikAvailable(nikHash(values['owner.nik']), app.id);
+  // ONB-12: nomor rekening harus rekening simulasi wondr yang terdaftar, aktif, dan belum dipakai merchant lain.
+  // Kecocokan nama dicek saat ringkasan/submit (nama bisa diisi sebelum/sesudah nomor).
+  if (values['bankAccount.accountNumber']) {
+    await resolveSettlementAccount({ accountNumber: values['bankAccount.accountNumber'] });
+  }
 
   const columns = Object.assign({}, ...entries.map((e) => FIELD_TO_COLUMNS[e.path](e.value)));
   if (entries.length) await repo.updateApplicationData(app.id, columns);
@@ -228,11 +234,37 @@ export const upsertMyApplication = async (authUser, body) => {
   return loadApplicationView(await repo.findApplicationById(app.id));
 };
 
-/** GET /onboarding/application/summary (ONB-09). */
+/**
+ * ONB-12: cek rekening pencairan ke rekening simulasi wondr (terdaftar, aktif, belum dipakai, nama sama).
+ * `conn`+`forUpdate` dipakai di dalam transaksi APPROVE. Melempar AppError BANK_ACCOUNT_*.
+ */
+export const assertSettlementAccount = (app, conn, opts) =>
+  resolveSettlementAccount(
+    { accountNumber: decryptField(app.bankAccountEnc), holderName: app.accountHolderName ?? '' },
+    conn,
+    opts,
+  );
+
+/** Masalah rekening sebagai item ringkasan (null bila aman / data rekening belum lengkap). */
+const settlementAccountIssue = async (app) => {
+  if (!app.bankAccountEnc || !app.accountHolderName) return null;
+  try {
+    await assertSettlementAccount(app);
+    return null;
+  } catch (err) {
+    if (!(err instanceof AppError)) throw err;
+    const [section, field] = (err.details?.[0]?.field ?? 'bankAccount.accountNumber').split('.');
+    return { section, field, message: err.message };
+  }
+};
+
+/** GET /onboarding/application/summary (ONB-09, ONB-12). */
 export const getMySummary = async (authUser) => {
   const app = await getLatestApplication(authUser.userId);
   if (!app) throw notFound();
-  return computeSummary(app, await repo.listDocuments(app.id));
+  const summary = computeSummary(app, await repo.listDocuments(app.id));
+  const issue = await settlementAccountIssue(app);
+  return issue ? { complete: false, missing: [...summary.missing, issue] } : summary;
 };
 
 const MAX_NUMBER_ATTEMPTS = 5;
@@ -259,6 +291,7 @@ export const submitMyApplication = async (authUser, { termsVersion, privacyVersi
     );
   }
   await assertNikAvailable(app.ownerNikHash, app.id);
+  await assertSettlementAccount(app); // ONB-12
 
   const consentsJson = JSON.stringify({
     agreeTerms: true,

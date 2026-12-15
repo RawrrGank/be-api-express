@@ -7,23 +7,26 @@ import os from 'node:os';
 import path from 'node:path';
 
 process.env.NODE_ENV = 'test';
+// .env dimuat SEBELUM default kunci acak: uji berbagi DB dengan data dev (mis. rekening simulasi buatan admin),
+// jadi harus memakai ENCRYPTION_KEY/HASH_KEY yang sama agar data itu bisa didekripsi. Kunci acak hanya bila .env tak ada (CI).
+try {
+  process.loadEnvFile('.env'); // tidak menimpa variabel yang sudah di-set
+} catch {
+  // CI: env dari proses.
+}
 process.env.JWT_ACCESS_SECRET ||= 'test-secret-xyz';
 process.env.ENCRYPTION_KEY ||= randomBytes(32).toString('hex');
 process.env.HASH_KEY ||= randomBytes(32).toString('hex');
 process.env.STORAGE_DRIVER = 'local';
 export const storageDir = mkdtempSync(path.join(os.tmpdir(), 'wondr-storage-'));
 process.env.STORAGE_LOCAL_DIR = storageDir;
-try {
-  process.loadEnvFile('.env'); // tidak menimpa variabel yang sudah di-set
-} catch {
-  // CI: env dari proses.
-}
 
 const { createApp } = await import('../../src/app.js');
 const { env } = await import('../../src/config/env.js');
 const { closeOraclePool, initOraclePool, pingOracle, query } = await import('../../src/lib/oracle.js');
 const { closeRedis, initRedis, pingRedis } = await import('../../src/lib/redis.js');
 const { hashPassword } = await import('../../src/utils/password.js');
+const { accountNoHash, encryptField } = await import('../../src/utils/sensitive.js');
 const { default: request } = await import('supertest');
 
 export { env, query };
@@ -100,6 +103,47 @@ export const createUser = async (createdUserIds, { role = 'OWNER', password = 'r
   return { id, email, token: res.body.data.tokens.accessToken, refreshToken: res.body.data.tokens.refreshToken };
 };
 
+/**
+ * Rekening simulasi wondr + akun NASABAH langsung via SQL (PRD 3.14). userId didaftarkan ke createdUserIds
+ * agar ikut dibersihkan. Nomor rekening acak 10 digit kecuali diberikan.
+ */
+export const createSimAccount = async (
+  createdUserIds,
+  {
+    holderName = 'Budi Santoso',
+    accountNumber,
+    phone = null,
+    status = 'ACTIVE',
+    balance = 0,
+    password = 'rahasia123',
+    mustChangePassword = false,
+  } = {},
+) => {
+  const id = randomUUID();
+  const userId = randomUUID();
+  const number = accountNumber ?? String(randomInt(1e9, 1e10));
+  const username = `nsb${uniq()}`.toLowerCase();
+  await query(
+    `INSERT INTO users (id, role, name, username, password_hash, is_verified, is_active, must_change_password)
+     VALUES (:userId, 'NASABAH', :holderName, :username, :hash, 1, :active, :mcp)`,
+    {
+      userId,
+      holderName,
+      username,
+      hash: await hashPassword(password),
+      active: status === 'ACTIVE' ? 1 : 0,
+      mcp: mustChangePassword ? 1 : 0,
+    },
+  );
+  createdUserIds.add(userId);
+  await query(
+    `INSERT INTO sim_accounts (id, user_id, account_no_enc, account_no_hash, holder_name, phone, balance, status)
+     VALUES (:id, :userId, :enc, :hash, :holderName, :phone, :balance, :status)`,
+    { id, userId, enc: encryptField(number), hash: accountNoHash(number), holderName, phone, balance, status },
+  );
+  return { id, userId, username, password, accountNumber: number };
+};
+
 /** Hapus semua jejak pengguna uji (urutan menghormati FK). */
 export const cleanupUsers = async (createdUserIds) => {
   for (const id of createdUserIds) {
@@ -108,6 +152,11 @@ export const cleanupUsers = async (createdUserIds) => {
     await query(`DELETE FROM order_items WHERE order_id IN (SELECT id FROM orders WHERE merchant_id IN (${ofMerchant}))`, binds);
     await query(`DELETE FROM orders WHERE merchant_id IN (${ofMerchant})`, binds);
     await query(`DELETE FROM payments WHERE merchant_id IN (${ofMerchant})`, binds);
+    await query(
+      `DELETE FROM sim_account_mutations WHERE settlement_id IN (SELECT id FROM settlements WHERE merchant_id IN (${ofMerchant}))`,
+      binds,
+    );
+    await query(`DELETE FROM settlements WHERE merchant_id IN (${ofMerchant})`, binds);
     await query(
       `DELETE FROM product_images WHERE product_id IN (
          SELECT p.id FROM products p WHERE p.merchant_id IN (SELECT id FROM merchants WHERE owner_user_id = :id)
@@ -165,7 +214,16 @@ export const cleanupUsers = async (createdUserIds) => {
     await query(`DELETE FROM notifications WHERE user_id IN (SELECT id FROM users WHERE merchant_id IN (${ofMerchant}))`, binds);
     await query('DELETE FROM notifications WHERE user_id = :id', binds);
   }
+  // Rekening simulasi milik NASABAH uji: lepas tautan merchant & hapus mutasi/settlement yang merujuknya.
+  const ofSimAccount = 'SELECT id FROM sim_accounts WHERE user_id = :id';
+  for (const id of createdUserIds) {
+    await query(`DELETE FROM sim_account_mutations WHERE sim_account_id IN (${ofSimAccount})`, { id });
+    await query(`UPDATE payments SET settlement_id = NULL WHERE settlement_id IN (SELECT id FROM settlements WHERE sim_account_id IN (${ofSimAccount}))`, { id });
+    await query(`DELETE FROM settlements WHERE sim_account_id IN (${ofSimAccount})`, { id });
+    await query(`UPDATE merchants SET settlement_account_id = NULL WHERE settlement_account_id IN (${ofSimAccount})`, { id });
+  }
   for (const id of createdUserIds) await query('DELETE FROM merchants WHERE owner_user_id = :id', { id });
+  for (const id of createdUserIds) await query('DELETE FROM sim_accounts WHERE user_id = :id', { id });
   for (const id of createdUserIds) await query('DELETE FROM users WHERE id = :id', { id });
 };
 

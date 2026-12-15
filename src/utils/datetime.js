@@ -35,3 +35,12 @@ export const withinDaysWib = (from, at, days) => {
   const cutoff = new Date(jakartaStartOfDay(from).getTime() + (days + 1) * DAY_MS);
   return new Date(at).getTime() < cutoff.getTime();
 };
+
+/**
+ * Filter tanggal kontrak (`dateFrom`/`dateTo` YYYY-MM-DD, batas hari WIB — BC-38) → rentang ISO UTC
+ * [fromIso, toIso) untuk SQL. Bagian yang kosong bernilai null.
+ */
+export const wibDateRange = ({ dateFrom, dateTo } = {}) => ({
+  fromIso: dateFrom ? new Date(`${dateFrom}T00:00:00+07:00`).toISOString() : null,
+  toIso: dateTo ? new Date(new Date(`${dateTo}T00:00:00+07:00`).getTime() + DAY_MS).toISOString() : null,
+});

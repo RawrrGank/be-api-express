@@ -6,6 +6,8 @@ PRD v2 hanya memuat kebutuhan fungsional (FR) dan business constraint untuk apli
 
 **Pembaruan 15 Des 2026 (v2.1):** ditambahkan simulasi rekening nasabah wondr dan settlement (pencairan dana) simulasi ke rekening tersebut, beserta laporan email ke OWNER. Lihat bagian 3.14, BC-42 sampai BC-46, ONB-12, ONB-13, NOTIF-06, dan keputusan di bagian 5. ID requirement lama tidak berubah.
 
+**Pembaruan 15 Des 2026 (v2.2):** satu merchant kini bisa punya **beberapa outlet**. Setiap outlet punya QRIS statis dan NMID sendiri serta rekening pencairan yang dipilih dari rekening milik OWNER. Menambah atau mengubah outlet, termasuk mengganti rekening, wajib diverifikasi dengan OTP email. Dashboard, mutasi, laporan, dan settlement bisa dilihat per outlet. Kasir ditempatkan di satu outlet dan login memakai kode outlet tersebut. Satu nasabah simulasi bisa punya beberapa rekening. Lihat bagian 3.15 (OUT-01 sampai OUT-09), CSH-04, SIM-06, ANL-06, NOTIF-07, bagian 4.7 (BC-47 sampai BC-53), revisi pada BC-01, BC-03, BC-10, BC-45, AUTH-05, AUTH-07, AUTH-08, SIM-01 sampai SIM-04, STL-01 sampai STL-05, NOTIF-06, dan keputusan di bagian 5. Requirement yang direvisi ditandai *(v2.2)*.
+
 Prioritas memakai MoSCoW: **M** = inti, produk tidak berfungsi tanpanya; **S** = penting, tetapi produk tetap berfungsi tanpanya; **C** = nilai tambah.
 
 ## 1. Ruang lingkup
@@ -16,14 +18,15 @@ Produk ini adalah prototipe pengembangan wondr Merchant milik BNI, dengan fokus 
 
 | Aplikasi / area | Pengguna | Isi utama |
 | --- | --- | --- |
-| Aplikasi mobile merchant | OWNER; CASHIER hanya untuk mode Kasir | Registrasi & OTP, onboarding KYC & KYB, status pengajuan, revisi berkas, beranda, QRIS statis, Terima Pembayaran, mutasi, ringkasan uang masuk, notifikasi, profil; menu POS dan mode Kasir (baris di bawah) juga tersedia di aplikasi ini |
-| Web — Dashboard Merchant | OWNER | Analitik uang masuk, mutasi, unduh QRIS siap cetak, profil usaha, aktivasi dan nonaktivasi modul POS; menu POS dan mode Kasir (baris di bawah) juga tersedia di dashboard ini |
-| Menu POS (mobile & web) | OWNER, setelah POS aktif | Kategori, produk, stok, riwayat stok, akun kasir, riwayat transaksi semua kasir, refund, laporan penjualan |
+| Aplikasi mobile merchant | OWNER; CASHIER hanya untuk mode Kasir | Registrasi & OTP, onboarding KYC & KYB, status pengajuan, revisi berkas, beranda, QRIS statis per outlet, Terima Pembayaran, mutasi, ringkasan uang masuk, manajemen outlet, notifikasi, profil; menu POS dan mode Kasir (baris di bawah) juga tersedia di aplikasi ini |
+| Web — Dashboard Merchant | OWNER | Analitik uang masuk per outlet atau semua outlet, mutasi, unduh QRIS siap cetak per outlet, manajemen outlet, profil usaha, aktivasi dan nonaktivasi modul POS; menu POS dan mode Kasir (baris di bawah) juga tersedia di dashboard ini |
+| Manajemen outlet (mobile & web) | OWNER | Daftar outlet, tambah dan ubah outlet, pilih dan ganti rekening pencairan, nonaktifkan outlet; setiap perubahan dikonfirmasi dengan OTP email (bagian 3.15) |
+| Menu POS (mobile & web) | OWNER, setelah POS aktif | Kategori, produk, stok, riwayat stok, akun kasir dan penempatan outlet-nya, riwayat transaksi semua kasir, refund, laporan penjualan per outlet atau semua outlet |
 | Mode Kasir (mobile & web) | CASHIER, dan OWNER setelah POS aktif | Grid produk, keranjang, checkout tunai & QRIS, struk digital, riwayat transaksi milik sendiri |
 | Riwayat pencairan dana (mobile & web) | OWNER | Daftar dan rincian settlement simulasi yang masuk ke rekening pencairan (STL-04) |
-| Simulasi aplikasi nasabah wondr (di simulator QRIS) | NASABAH (simulasi) | Login, saldo, dan mutasi rekening simulasi untuk melihat hasil settlement (SIM-04) |
+| Simulasi aplikasi nasabah wondr (di simulator QRIS) | NASABAH (simulasi) | Login, daftar rekening, saldo, dan mutasi setiap rekening simulasi untuk melihat hasil settlement (SIM-04) |
 
-Di mobile maupun web, menu POS tampil di navigasi yang sama dengan menu merchant lain, tanpa switcher. Kasir login di aplikasi mobile atau web, di ponsel sendiri maupun perangkat toko, dan hanya melihat mode Kasir.
+Di mobile maupun web, menu POS tampil di navigasi yang sama dengan menu merchant lain, tanpa switcher. Kasir login di aplikasi mobile atau web, di ponsel sendiri maupun perangkat toko, memakai kode outlet tempat ia ditempatkan, dan hanya melihat mode Kasir untuk outlet tersebut.
 
 Aplikasi mobile ditargetkan untuk Android versi 10 ke atas; iOS ikut didukung jika tim memakai framework lintas platform.
 
@@ -35,7 +38,8 @@ Backoffice mengirim keputusan pengajuan lewat API internal berisi status (IN\_RE
 - Simulator pembayaran QRIS. Simulator diperlakukan sebagai sistem eksternal yang menggantikan aplikasi pembeli dan switching QRIS, dan spesifikasinya ditulis di dokumen terpisah. Kontrak penerimaan callback tetap ada di PRD ini (bagian 3.13).
 - Semua fitur untuk pembeli (customer).
 - Integrasi produksi: e-KYC, Dukcapil/OSS, switching QRIS atau PJSP asli, serta settlement dana sungguhan. Settlement **simulasi** ke rekening simulasi masuk cakupan (bagian 3.14).
-- Varian produk, promo, multi-outlet, mode offline, cetak struk ke printer thermal, dan pengelolaan kas laci per shift.
+- Varian produk, promo, mode offline, cetak struk ke printer thermal, dan pengelolaan kas laci per shift.
+- Untuk multi-outlet *(v2.2)*: stok per outlet, transfer stok antaroutlet, harga atau katalog berbeda per outlet, peran manajer outlet, MID atau jenis usaha (MCC) berbeda per outlet, dan peninjauan verifikator untuk outlet tambahan. Katalog dan stok berlaku bersama untuk seluruh outlet (BC-51).
 - Peran pengguna merchant selain OWNER dan CASHIER, misalnya Manajer atau Admin. Peran NASABAH hanya ada untuk simulasi rekening (bagian 3.14) dan tidak punya akses ke aplikasi merchant.
 - PIN untuk ganti kasir di perangkat bersama; kasir login dengan username dan password (AUTH-08).
 - Penyelesaian pembayaran berstatus NEEDS\_REVIEW. Di produksi, kasus ini mengikuti alur pengaduan BNI sesuai ketentuan perlindungan konsumen Bank Indonesia.
@@ -53,29 +57,32 @@ Ada dua role di sisi merchant. OWNER dan CASHIER sama-sama bisa memakai mobile d
 | --- | --- | --- | --- |
 | Registrasi, OTP, onboarding KYC & KYB, revisi | Ya | Tidak | Tidak |
 | Lihat status pengajuan | Ya | Ya, hanya baca | Tidak |
-| QRIS statis: tampil, unduh, bagikan | Ya | Ya, unduh siap cetak | Tidak |
-| Terima Pembayaran (QRIS dinamis bernominal) | Ya | Tidak | Tidak |
-| Mutasi pembayaran | Ya | Ya | Tidak |
-| Analitik uang masuk | Ringkasan dan grafik 7 hari | Lengkap | Tidak |
+| QRIS statis per outlet: tampil, unduh, bagikan | Ya | Ya, unduh siap cetak | Tidak |
+| Terima Pembayaran (QRIS dinamis bernominal) | Ya, pilih outlet | Tidak | Tidak |
+| Mutasi pembayaran | Ya, per outlet atau semua outlet | Ya, per outlet atau semua outlet | Tidak |
+| Analitik uang masuk | Ringkasan dan grafik 7 hari, per outlet atau semua outlet | Lengkap, per outlet atau semua outlet | Tidak |
+| Kelola outlet dan rekening pencairan outlet (dengan OTP email) | Ya | Ya | Tidak |
 | Aktivasi / nonaktivasi modul POS | Ya | Ya | Tidak |
 | Kategori, produk, stok, riwayat stok | Ya | Ya | Tidak, hanya lihat di grid POS |
-| Kelola akun kasir | Ya | Ya | Tidak |
-| Transaksi di mode Kasir | Ya | Ya | Ya |
-| Riwayat transaksi POS | Semua kasir | Semua kasir | Milik sendiri |
+| Kelola akun kasir dan penempatan outlet-nya | Ya | Ya | Tidak |
+| Transaksi di mode Kasir | Ya, setelah memilih outlet | Ya, setelah memilih outlet | Ya, hanya di outlet tempat ia ditempatkan |
+| Riwayat transaksi POS | Semua kasir, per outlet atau semua outlet | Semua kasir, per outlet atau semua outlet | Milik sendiri |
 | Batalkan order QRIS PENDING | Ya | Ya | Ya, order miliknya sendiri |
 | Buka kembali order QRIS PENDING | Ya | Ya | Ya, order miliknya sendiri |
 | Riwayat login dan buka kunci akun kasir | Ya | Ya | Tidak |
 | Ubah password sendiri | Ya | Ya | Ya |
 | Refund transaksi lunas | Ya | Ya | Tidak |
-| Laporan penjualan POS | Ya | Ya | Tidak |
-| Riwayat pencairan dana (settlement) | Ya | Ya | Tidak |
+| Laporan penjualan POS | Ya, per outlet atau semua outlet | Ya, per outlet atau semua outlet | Tidak |
+| Riwayat pencairan dana (settlement) | Ya, per outlet atau semua outlet | Ya, per outlet atau semua outlet | Tidak |
 | Notifikasi | Push, in-app, email | In-app | Status pembayaran di layar POS |
 
-Di luar aplikasi merchant ada dua peran tambahan untuk simulasi rekening (bagian 3.14): **SUPER\_ADMIN** di backoffice membuat dan mengelola akun serta rekening nasabah simulasi, dan **NASABAH** hanya bisa login ke halaman nasabah wondr di simulator untuk melihat saldo dan mutasi rekeningnya sendiri. NASABAH ditolak di semua API merchant dan backoffice.
+Di luar aplikasi merchant ada dua peran tambahan untuk simulasi rekening (bagian 3.14): **SUPER\_ADMIN** di backoffice membuat dan mengelola akun nasabah simulasi beserta satu atau lebih rekeningnya, dan **NASABAH** hanya bisa login ke halaman nasabah wondr di simulator untuk melihat saldo dan mutasi rekening-rekeningnya sendiri. NASABAH ditolak di semua API merchant dan backoffice.
 
 ## 3. Kebutuhan fungsional
 
-Kebutuhan dikelompokkan per aplikasi. Bagian 3.1 berlaku untuk mobile dan web, bagian 3.2–3.5 terutama untuk aplikasi mobile (3.4 dan sebagian 3.5 juga berlaku di web), bagian 3.6–3.7 untuk Dashboard Merchant web, bagian 3.8 untuk aktivasi POS di mobile dan web, bagian 3.9–3.12 untuk fitur POS di mobile dan web, dan bagian 3.13 untuk proses sistem di belakang layar.
+Kebutuhan dikelompokkan per aplikasi. Bagian 3.1 berlaku untuk mobile dan web, bagian 3.2–3.5 terutama untuk aplikasi mobile (3.4 dan sebagian 3.5 juga berlaku di web), bagian 3.6–3.7 untuk Dashboard Merchant web, bagian 3.8 untuk aktivasi POS di mobile dan web, bagian 3.9–3.12 untuk fitur POS di mobile dan web, bagian 3.13 untuk proses sistem di belakang layar, bagian 3.14 untuk simulasi rekening dan settlement, dan bagian 3.15 untuk manajemen outlet di mobile dan web.
+
+Sejak v2.2, setiap data uang masuk dan transaksi tercatat pada satu outlet. Di semua layar OWNER yang menampilkan angka atau daftar (beranda, mutasi, analitik, laporan penjualan, riwayat transaksi POS, riwayat settlement), OWNER bisa memilih satu outlet atau "Semua outlet" (OUT-09).
 
 ### 3.1 Akun dan autentikasi (mobile & web)
 
@@ -86,8 +93,8 @@ Kebutuhan dikelompokkan per aplikasi. Bagian 3.1 berlaku untuk mobile dan web, b
 | AUTH-03 | Login dan refresh token | M | Satu akun OWNER bisa login di mobile dan web; access token berumur 15 menit, refresh token 7 hari; logout mencabut refresh token; untuk CASHIER, access token berumur 15 menit dan refresh token 12 jam, setelah itu kasir harus login ulang |
 | AUTH-04 | Lupa password | S | Link atau OTP reset berlaku 15 menit dan hanya sekali pakai; berlaku untuk OWNER; CASHIER yang lupa password meminta reset kepada OWNER (CSH-02) |
 | AUTH-06 | Kunci akun setelah gagal login berulang | S | 5 kali gagal berturut-turut mengunci login 15 menit; berlaku untuk OWNER dan CASHIER; OWNER bisa membuka kunci akun kasir lebih awal dari halaman Akun Kasir |
-| AUTH-07 | Pembatasan aplikasi berdasarkan role | M | OWNER dan CASHIER bisa login di mobile maupun web; setelah login, OWNER masuk ke beranda merchant dan CASHIER langsung ke mode Kasir tanpa akses ke menu lain; layar login punya dua tab: “Pemilik” (email dan password) dan “Kasir” (username dan password) |
-| AUTH-08 | Login kasir | M | Kasir login dengan username dan password tanpa email maupun OTP; login ditolak jika akun kasir nonaktif atau modul POS merchant nonaktif; berlaku sama di aplikasi mobile dan web, di ponsel pribadi maupun perangkat toko; satu akun kasir hanya boleh punya satu sesi aktif, sehingga login di perangkat baru otomatis mengakhiri sesi di perangkat sebelumnya; perangkat yang sesinya diakhiri menampilkan pesan “Sesi berakhir karena akun login di perangkat lain” |
+| AUTH-07 | Pembatasan aplikasi berdasarkan role | M | OWNER dan CASHIER bisa login di mobile maupun web; setelah login, OWNER masuk ke beranda merchant dan CASHIER langsung ke mode Kasir outlet-nya tanpa akses ke menu lain; layar login punya dua tab: “Pemilik” (email dan password) dan “Kasir” (kode outlet, username, dan password) *(v2.2)* |
+| AUTH-08 | Login kasir *(v2.2)* | M | Kasir login dengan kode outlet, username, dan password tanpa email maupun OTP. Kode outlet (BC-49) harus sama dengan outlet tempat kasir ditempatkan (CSH-04); jika berbeda, login ditolak dengan pesan umum “Kode outlet, username, atau password salah” dan dihitung sebagai gagal login (AUTH-06). Login juga ditolak jika akun kasir nonaktif, outlet-nya nonaktif (pesan “Outlet tidak aktif”), atau modul POS merchant nonaktif. Aplikasi boleh mengingat kode outlet terakhir di perangkat. Berlaku sama di aplikasi mobile dan web, di ponsel pribadi maupun perangkat toko; satu akun kasir hanya boleh punya satu sesi aktif, sehingga login di perangkat baru otomatis mengakhiri sesi di perangkat sebelumnya; perangkat yang sesinya diakhiri menampilkan pesan “Sesi berakhir karena akun login di perangkat lain”. Sesi kasir hanya berlaku untuk outlet tersebut |
 | AUTH-09 | Akses sebelum merchant aktif | M | Sebelum berstatus ACTIVE, OWNER hanya bisa membuka onboarding dan status pengajuan di mobile; di web hanya tampil halaman status pengajuan |
 | AUTH-10 | Profil dan ubah password | S | OWNER bisa melihat profil, mengubah password dengan memasukkan password lama, dan logout dari semua perangkat |
 | AUTH-11 | Kasir mengubah password sendiri | S | CASHIER bisa mengubah password di mobile maupun web dengan memasukkan password lama; password baru mengikuti aturan AUTH-01 |
@@ -98,14 +105,14 @@ KYC memeriksa identitas pemilik, sedangkan KYB memeriksa usahanya. Keduanya diis
 
 | ID | Kebutuhan | Prioritas | Kriteria penerimaan |
 | --- | --- | --- | --- |
-| ONB-01 | Form pengajuan bertahap | M | Urutan langkah: (1) data pemilik/KYC: nama sesuai KTP, NIK, alamat; (2) data usaha/KYB: nama usaha, nama tampilan QRIS (maksimal 25 karakter), jenis usaha, kota/kabupaten usaha (dipilih dari master data), alamat usaha, titik lokasi di peta, omzet per bulan, nomor NPWP (opsional), nomor NIB (opsional); (3) rekening pencairan: nomor rekening BNI dan nama pemilik rekening; (4) berkas KYC; (5) berkas KYB; (6) ringkasan dan persetujuan. Data tersimpan sebagai DRAFT di setiap langkah dan bisa dilanjutkan kemudian; draft yang tidak dilanjutkan selama 30 hari dihapus beserta berkasnya |
+| ONB-01 | Form pengajuan bertahap | M | Urutan langkah: (1) data pemilik/KYC: nama sesuai KTP, NIK, alamat; (2) data usaha/KYB: nama usaha, nama tampilan QRIS (maksimal 25 karakter), jenis usaha, kota/kabupaten usaha (dipilih dari master data), alamat usaha, titik lokasi di peta, omzet per bulan, nomor NPWP (opsional), nomor NIB (opsional); (3) rekening pencairan: nomor rekening BNI dan nama pemilik rekening, yang menjadi rekening pencairan outlet utama (OUT-01) *(v2.2)*; (4) berkas KYC; (5) berkas KYB; (6) ringkasan dan persetujuan. Data tersimpan sebagai DRAFT di setiap langkah dan bisa dilanjutkan kemudian; draft yang tidak dilanjutkan selama 30 hari dihapus beserta berkasnya |
 | ONB-02 | Validasi format data | M | Dijalankan di setiap langkah: NIK 16 digit angka, NPWP 15/16 digit dan NIB 13 digit jika diisi, nomor rekening hanya angka; nama tampilan QRIS maksimal 25 karakter dan hanya berisi huruf, angka, spasi, titik, koma, serta tanda hubung; pesan galat jelas per field |
 | ONB-03 | Upload berkas wajib | M | Berkas KYC: foto KTP dan selfie dengan KTP. Berkas KYB: foto tampak depan usaha dan foto produk/aktivitas usaha (wajib), serta NPWP dan NIB (wajib diunggah hanya jika nomornya diisi). Bisa dari kamera atau galeri; tipe JPG/PNG/PDF, maksimal 5 MB per berkas |
 | ONB-09 | Ringkasan kelengkapan sebelum kirim | S | Menampilkan data dan berkas yang belum lengkap beserta tautan langsung ke langkahnya |
 | ONB-04 | Kirim pengajuan | M | Persetujuan syarat & ketentuan dan persetujuan pengolahan data pribadi wajib dicentang sebagai dua centang terpisah (BC-11); pengajuan tidak bisa dikirim jika ada data atau berkas wajib kosong; status berubah ke SUBMITTED, data terkunci, nomor pengajuan dibuat (mis. REG-20261203-0001) |
 | ONB-05 | Halaman status pengajuan dengan linimasa | M | Menampilkan setiap perubahan status, waktu, catatan verifikator, dan perkiraan waktu tahap berjalan (mis. “biasanya ditinjau dalam 1–2 hari kerja”) |
-| ONB-12 | Validasi rekening pencairan ke rekening simulasi | M | Nomor rekening di langkah (3) ONB-01 harus terdaftar dan aktif di rekening simulasi wondr (SIM-01) serta belum dipakai merchant lain; jika tidak, ditolak dengan pesan per field. Nama pemilik rekening di pengajuan harus sama dengan nama pemegang rekening simulasi (BC-03). Pengecekan diulang saat pengajuan dikirim (ONB-04) dan saat verifikator menyetujui (QR-01), karena rekening bisa dinonaktifkan di antaranya |
-| ONB-13 | Cek rekening dan nomor HP sebelum registrasi | M | Di langkah pertama pendaftaran (mobile), sebelum akun dibuat, calon merchant memasukkan nomor rekening wondr dan nomor HP. Sistem menjawab: rekening valid (terdaftar, aktif, belum dipakai merchant), tidak ditemukan, atau sudah dipakai merchant lain; untuk rekening valid juga apakah nomor HP cocok dengan HP terdaftar di rekening (tidak cocok → alur "No. HP beda dengan data rekening"; rekening tanpa data HP → pengecekan HP dilewati). Nama pemegang hanya ditampilkan termasking dan hanya bila HP tidak terbukti beda. Endpoint publik dengan batas 10 percobaan per 15 menit per IP. Pembaruan HP digital (foto KTP + liveness) tetap disimulasikan di aplikasi dan tidak mengubah data rekening. Validasi final tetap ONB-12 |
+| ONB-12 | Validasi rekening pencairan ke rekening simulasi | M | Nomor rekening di langkah (3) ONB-01 harus terdaftar dan aktif di rekening simulasi wondr (SIM-01) serta belum dipakai merchant lain; jika tidak, ditolak dengan pesan per field. Nama pemilik rekening di pengajuan harus sama dengan nama pemegang rekening simulasi (BC-03). Sejak v2.2, nasabah bisa punya beberapa rekening (SIM-06); calon merchant boleh memakai salah satu rekeningnya, dan data pemilik (nama, NIK, alamat) diambil dari data nasabah pemilik rekening tersebut. Pengecekan diulang saat pengajuan dikirim (ONB-04) dan saat verifikator menyetujui (QR-01), karena rekening bisa dinonaktifkan di antaranya |
+| ONB-13 | Cek rekening dan nomor HP sebelum registrasi | M | Di langkah pertama pendaftaran (mobile), sebelum akun dibuat, calon merchant memasukkan nomor rekening wondr dan nomor HP. Sistem menjawab: rekening valid (terdaftar, aktif, belum dipakai merchant), tidak ditemukan, atau sudah dipakai merchant lain; untuk rekening valid juga apakah nomor HP cocok dengan HP terdaftar milik nasabah pemegang rekening (tidak cocok → alur "No. HP beda dengan data rekening"; rekening tanpa data HP → pengecekan HP dilewati). Nama pemegang hanya ditampilkan termasking dan hanya bila HP tidak terbukti beda. Endpoint publik dengan batas 10 percobaan per 15 menit per IP. Pembaruan HP digital (foto KTP + liveness) tetap disimulasikan di aplikasi dan tidak mengubah data rekening. Validasi final tetap ONB-12 |
 | ONB-11 | Pratinjau berkas yang sudah diunggah | S | OWNER bisa membuka kembali berkas miliknya selama pengajuan berjalan; berkas dibuka lewat URL bertanda tangan berumur 5 menit |
 | ONB-06 | Revisi berkas | M | Saat NEED\_REVISION, hanya field dan berkas yang ditandai verifikator yang bisa diubah, masing-masing disertai catatannya; kirim ulang mengubah status ke SUBMITTED; revisi harus dikirim paling lambat 14 hari setelah status NEED\_REVISION, dan jika lewat pengajuan otomatis berubah ke REJECTED dengan alasan batas waktu revisi terlewati |
 | ONB-10 | Pengajuan ditolak | S | Alasan penolakan tampil di halaman status; tombol ajukan ulang baru aktif 30 hari setelah penolakan |
@@ -116,22 +123,22 @@ KYC memeriksa identitas pemilik, sedangkan KYB memeriksa usahanya. Keduanya diis
 
 | ID | Kebutuhan | Prioritas | Kriteria penerimaan |
 | --- | --- | --- | --- |
-| HOME-01 | Beranda merchant aktif | M | Menampilkan nama usaha, total uang masuk hari ini (bisa disembunyikan), tombol Terima Pembayaran, akses QRIS statis, dan 5 pembayaran terakhir |
-| QR-01 | QRIS statis otomatis saat pengajuan disetujui | M | Dalam satu transaksi: merchant berstatus ACTIVE, MID dan NMID simulasi dibuat, QRIS statis dibuat. Payload mengikuti struktur EMVCo/QRIS (TLV, tag 26–51 info merchant, 52 MCC, 53 mata uang 360, 58 ID, 59 nama, 60 kota, 63 CRC16-CCITT). Tag 52 diisi MCC dari jenis usaha lewat master data, tag 59 dari nama tampilan QRIS (maksimal 25 karakter), dan tag 60 dari label QRIS kota/kabupaten di master data (maksimal 15 karakter) |
-| QR-02 | Tampilkan, unduh, dan bagikan QRIS statis | M | QR tampil di aplikasi beserta nama merchant dan NMID; bisa diunduh sebagai gambar dan dibagikan |
+| HOME-01 | Beranda merchant aktif *(v2.2)* | M | Menampilkan nama usaha, pemilih outlet (default “Semua outlet”, OUT-09), total uang masuk hari ini (bisa disembunyikan), tombol Terima Pembayaran, akses QRIS statis outlet, dan 5 pembayaran terakhir beserta nama outlet-nya |
+| QR-01 | QRIS statis otomatis saat pengajuan disetujui *(v2.2)* | M | Dalam satu transaksi: merchant berstatus ACTIVE, MID simulasi dibuat, outlet utama dibuat dari data pengajuan (OUT-01) beserta NMID simulasi dan QRIS statisnya. Outlet berikutnya mendapat NMID dan QRIS statis sendiri saat dibuat (OUT-03). Payload mengikuti struktur EMVCo/QRIS (TLV, tag 26–51 info merchant, 52 MCC, 53 mata uang 360, 58 ID, 59 nama, 60 kota, 63 CRC16-CCITT). Tag 52 diisi MCC dari jenis usaha merchant lewat master data, tag 59 dari nama tampilan QRIS outlet (maksimal 25 karakter), dan tag 60 dari label QRIS kota/kabupaten outlet di master data (maksimal 15 karakter) |
+| QR-02 | Tampilkan, unduh, dan bagikan QRIS statis *(v2.2)* | M | OWNER memilih outlet, lalu QR outlet itu tampil beserta nama outlet, nama tampilan QRIS, dan NMID outlet; bisa diunduh sebagai gambar dan dibagikan. Setiap outlet punya QR dan NMID yang berbeda (BC-48) |
 | QR-03 | QRIS dinamis per transaksi | M | Tag 54 berisi nominal, tag 62 berisi nomor referensi tagihan (partnerReferenceNo); berlaku 15 menit sejak dibuat dan dicatat sebagai validityPeriod (waktu kedaluwarsa absolut, ISO 8601); callback yang diterima setelah validityPeriod diverifikasi dengan inquiry, dan pembayaran menjadi SUCCESS jika paidTime tidak melewati validityPeriod atau NEEDS\_REVIEW jika lewat (QR-14); dipakai oleh Terima Pembayaran (QR-09) dan checkout POS (POS-04) |
-| QR-09 | Terima Pembayaran (QRIS dinamis dengan nominal diketik) | M | Pemilik mengetik nominal lewat keypad, QR dinamis tampil dengan hitung mundur 15 menit, layar berubah ke “Lunas” setelah callback valid; pemilik bisa membatalkan QR yang masih menunggu atau membuat QR baru setelah kedaluwarsa; tercatat di mutasi sebagai pembayaran tanpa order; OWNER boleh memiliki lebih dari satu QR Terima Pembayaran aktif, masing-masing dengan masa berlakunya sendiri |
+| QR-09 | Terima Pembayaran (QRIS dinamis dengan nominal diketik) *(v2.2)* | M | Pemilik memilih outlet aktif (otomatis jika hanya ada satu outlet aktif), lalu mengetik nominal lewat keypad; QR memakai NMID dan nama tampilan outlet itu dan pembayarannya tercatat pada outlet tersebut; QR dinamis tampil dengan hitung mundur 15 menit, layar berubah ke “Lunas” setelah callback valid; pemilik bisa membatalkan QR yang masih menunggu atau membuat QR baru setelah kedaluwarsa; tercatat di mutasi sebagai pembayaran tanpa order; OWNER boleh memiliki lebih dari satu QR Terima Pembayaran aktif, masing-masing dengan masa berlakunya sendiri |
 | HOME-02 | Menu POS di beranda mobile | M | Setelah modul POS aktif, beranda mobile menampilkan pintasan Kasir, Produk, dan Laporan Penjualan; sebelum aktif, tampil kartu ajakan aktivasi POS (FEAT-01) |
 | HOME-03 | Menu POS di navigasi mobile | M | Menu Produk, Stok, Akun Kasir, Transaksi, dan Laporan Penjualan tampil di navigasi utama aplikasi mobile hanya untuk OWNER pada merchant yang modul POS-nya aktif, setara dengan WEB-02 |
-| ANL-05 | Grafik uang masuk 7 hari di mobile | S | Aplikasi mobile menampilkan grafik uang masuk 7 hari terakhir; grafik 30 hari, jam ramai, dan rincian per sumber tetap di web (ANL-01, ANL-02, ANL-04) |
+| ANL-05 | Grafik uang masuk 7 hari di mobile | S | Aplikasi mobile menampilkan grafik uang masuk 7 hari terakhir, per outlet atau semua outlet (OUT-09); grafik 30 hari, jam ramai, dan rincian per sumber tetap di web (ANL-01, ANL-02, ANL-04) |
 | QR-08 | Estimasi potongan MDR | C | Menampilkan estimasi MDR dan dana bersih per pembayaran. Tarif diambil dari master data per skala usaha (mikro, kecil, menengah), yang diturunkan dari omzet per bulan di ONB-01 dan dikonfirmasi verifikator saat pengajuan disetujui, dan berlaku untuk seluruh nominal transaksi. Nilai awal mengikuti ketentuan BI sejak 1 Okt 2026: usaha mikro 0% sampai Rp500.000 dan 0,3% di atasnya; usaha kecil dan menengah 0% sampai Rp100.000 dan 0,7% di atasnya |
 
 ### 3.4 Mutasi pembayaran (mobile & web)
 
 | ID | Kebutuhan | Prioritas | Kriteria penerimaan |
 | --- | --- | --- | --- |
-| QR-10 | Daftar mutasi pembayaran | M | Daftar pembayaran QRIS masuk milik merchant dengan filter tanggal, sumber (QRIS statis, Terima Pembayaran, POS), dan status; paginasi 20 item; hanya OWNER; secara default hanya menampilkan pembayaran SUCCESS, sedangkan status PENDING, EXPIRED, CANCELLED, dan NEEDS\_REVIEW tersedia lewat filter |
-| QR-11 | Detail pembayaran | M | Menampilkan nominal, waktu, nomor referensi penyedia (referenceNo), nomor referensi tagihan (partnerReferenceNo) untuk QRIS dinamis, sumber, status, dan nomor order jika sumbernya POS |
+| QR-10 | Daftar mutasi pembayaran *(v2.2)* | M | Daftar pembayaran QRIS masuk milik merchant dengan filter outlet (OUT-09), tanggal, sumber (QRIS statis, Terima Pembayaran, POS), dan status; setiap baris menampilkan nama outlet; paginasi 20 item; hanya OWNER; secara default hanya menampilkan pembayaran SUCCESS, sedangkan status PENDING, EXPIRED, CANCELLED, dan NEEDS\_REVIEW tersedia lewat filter |
+| QR-11 | Detail pembayaran *(v2.2)* | M | Menampilkan outlet dan NMID-nya, nominal, waktu, nomor referensi penyedia (referenceNo), nomor referensi tagihan (partnerReferenceNo) untuk QRIS dinamis, sumber, status, dan nomor order jika sumbernya POS |
 
 ### 3.5 Notifikasi
 
@@ -139,9 +146,10 @@ KYC memeriksa identitas pemilik, sedangkan KYB memeriksa usahanya. Keduanya diis
 | --- | --- | --- | --- |
 | NOTIF-01 | Notifikasi perubahan status pengajuan | M | Terkirim lewat in-app dan email, serta push di mobile (NOTIF-02); berisi status baru dan alasan jika ada |
 | NOTIF-02 | Push notification mobile | S | Lewat Firebase Cloud Messaging ke perangkat OWNER; ketuk notifikasi membuka halaman terkait |
-| NOTIF-03 | Notifikasi pembayaran diterima | M | Layar Terima Pembayaran (mobile) dan layar checkout mode Kasir (mobile & web) berubah ke “Lunas” dalam ≤ 3 detik setelah callback valid; semua pembayaran QRIS (QRIS statis, Terima Pembayaran, dan checkout POS) juga memicu notifikasi ke OWNER |
+| NOTIF-03 | Notifikasi pembayaran diterima | M | Layar Terima Pembayaran (mobile) dan layar checkout mode Kasir (mobile & web) berubah ke “Lunas” dalam ≤ 3 detik setelah callback valid; semua pembayaran QRIS (QRIS statis, Terima Pembayaran, dan checkout POS) juga memicu notifikasi ke OWNER yang menyebut nama outlet penerima *(v2.2)* |
 | NOTIF-04 | Pusat notifikasi | S | Daftar notifikasi di mobile dan web dengan tanda sudah/belum dibaca dan aksi tandai semua dibaca |
-| NOTIF-06 | Laporan settlement berhasil | M | Setiap settlement berhasil (STL-02) mengirim email laporan ke email OWNER dan notifikasi in-app SETTLEMENT\_SUCCESS; email memuat periode, jumlah transaksi, total bruto, total MDR, dana bersih, rekening tujuan termasking, dan waktu pencairan; pengiriman email lewat penyedia email transaksional (Brevo) dan kegagalannya tidak membatalkan settlement |
+| NOTIF-06 | Laporan settlement berhasil *(v2.2)* | M | Setiap jadwal settlement (STL-01) yang menghasilkan minimal satu settlement berhasil (STL-02) mengirim **satu** email laporan ke email OWNER dan **satu** notifikasi in-app SETTLEMENT\_SUCCESS per merchant, berisi rincian per outlet: nama outlet, periode, jumlah transaksi, total bruto, total MDR, dana bersih, rekening tujuan termasking, dan waktu pencairan, ditambah total semua outlet; pengiriman email lewat penyedia email transaksional (Brevo) dan kegagalannya tidak membatalkan settlement |
+| NOTIF-07 | Email OTP dan pemberitahuan perubahan outlet | M | OTP perubahan outlet (OUT-07) dikirim ke email OWNER dengan ringkasan perubahan yang diminta (mis. “Ganti rekening outlet Kopi Senja Tebet ke ••8812”). Setelah perubahan diterapkan, OWNER menerima email pemberitahuan dan notifikasi in-app OUTLET\_CHANGED berisi jenis perubahan, outlet, dan waktu; rekening hanya ditampilkan termasking (BC-32) |
 | NOTIF-05 | Pengiriman asinkron dengan retry | M | Dikirim lewat queue; yang gagal dicoba ulang maksimal 3 kali tanpa memperlambat respons API |
 
 Daftar kejadian yang memicu notifikasi:
@@ -152,7 +160,9 @@ Daftar kejadian yang memicu notifikasi:
 | Pembayaran QRIS berhasil dari QRIS statis, Terima Pembayaran, atau checkout POS (NOTIF-03) | OWNER | Push, in-app | Setiap pembayaran |
 | Pembayaran checkout QRIS berhasil (NOTIF-03) | Pengguna yang membuka layar checkout | Layar mode Kasir | Setiap order QRIS |
 | Stok menipis (PRD-06) | OWNER | In-app | Sekali setiap kali stok turun melewati batas |
-| Settlement berhasil (NOTIF-06) | OWNER | In-app, email | Setiap settlement berhasil (maks. 5 kali sehari) |
+| Settlement berhasil (NOTIF-06) | OWNER | In-app, email | Satu ringkasan per jadwal settlement untuk semua outlet (maks. 5 kali sehari) |
+| OTP perubahan outlet (OUT-07, NOTIF-07) | OWNER | Email | Setiap permintaan tambah, ubah, ganti rekening, nonaktifkan, atau aktifkan outlet |
+| Perubahan outlet diterapkan (NOTIF-07) | OWNER | In-app, email | Setiap perubahan outlet yang berhasil dikonfirmasi |
 
 ### 3.6 Dashboard web: navigasi
 
@@ -160,19 +170,20 @@ Daftar kejadian yang memicu notifikasi:
 | --- | --- | --- | --- |
 | WEB-01 | Navigasi per menu | M | Setiap menu web, termasuk menu POS dan mode Kasir, punya alamat URL sendiri; setelah refresh, pengguna tetap di halaman yang sama |
 | WEB-02 | Menu POS di navigasi utama web | M | Menu Produk, Stok, Akun Kasir, Transaksi, dan Laporan Penjualan tampil di navigasi utama hanya untuk OWNER pada merchant yang modul POS-nya aktif; tidak ada switcher atau login ulang |
-| WEB-03 | Membuka mode Kasir | M | OWNER bisa membuka mode Kasir lewat menu atau pintasan “Kasir” di beranda dan navigasi, di mobile maupun web, lalu kembali ke beranda |
+| WEB-03 | Membuka mode Kasir *(v2.2)* | M | OWNER bisa membuka mode Kasir lewat menu atau pintasan “Kasir” di beranda dan navigasi, di mobile maupun web, lalu kembali ke beranda. Sebelum bertransaksi, OWNER memilih outlet aktif (otomatis jika hanya ada satu); semua order di sesi itu tercatat pada outlet terpilih dan outlet bisa diganti dari layar mode Kasir |
 | WEB-04 | Penolakan akses area | M | Membuka URL menu yang tidak diizinkan untuk role atau status POS pengguna diarahkan ke halaman awal role-nya; API yang terkait menolak dengan HTTP 403 |
-| WEB-05 | Profil usaha | S | Menampilkan data usaha, MID, NMID, kode merchant, dan rekening pencairan yang termasking; data tidak bisa diubah di final project |
+| WEB-05 | Profil usaha *(v2.2)* | S | Menampilkan data usaha, MID, kode merchant, dan ringkasan outlet (nama, NMID, rekening pencairan termasking) dengan tautan ke manajemen outlet (bagian 3.15); data usaha tidak bisa diubah di final project, sedangkan data outlet diubah lewat OUT-04 dan OUT-05 |
 
 ### 3.7 Dashboard Merchant: analitik dan QRIS
 
 | ID | Kebutuhan | Prioritas | Kriteria penerimaan |
 | --- | --- | --- | --- |
-| ANL-01 | Dashboard uang masuk | M | Total pembayaran QRIS berhasil untuk hari ini, 7 hari, dan 30 hari terakhir; jumlah transaksi; rata-rata nominal; grafik per hari; hanya OWNER |
-| ANL-02 | Jam ramai | S | Sebaran jumlah transaksi per jam dalam 7 hari terakhir |
-| ANL-04 | Rincian per sumber pembayaran | S | Total dan jumlah transaksi dipisah per sumber: QRIS statis, Terima Pembayaran, dan POS (khusus merchant yang mengaktifkan POS) |
-| QR-12 | Unduh QRIS statis siap cetak | M | Berkas PDF berisi QR, logo QRIS, nama merchant, dan NMID, siap dicetak dan ditempel di tempat usaha |
-| ANL-03 | Unduh rekap bulanan | C | Rekap uang masuk, ditambah penjualan jika POS aktif, bisa diunduh sebagai PDF atau CSV |
+| ANL-01 | Dashboard uang masuk *(v2.2)* | M | Total pembayaran QRIS berhasil untuk hari ini, 7 hari, dan 30 hari terakhir; jumlah transaksi; rata-rata nominal; grafik per hari; per outlet atau semua outlet (OUT-09); hanya OWNER |
+| ANL-02 | Jam ramai | S | Sebaran jumlah transaksi per jam dalam 7 hari terakhir, per outlet atau semua outlet |
+| ANL-04 | Rincian per sumber pembayaran | S | Total dan jumlah transaksi dipisah per sumber: QRIS statis, Terima Pembayaran, dan POS (khusus merchant yang mengaktifkan POS), per outlet atau semua outlet |
+| ANL-06 | Perbandingan antaroutlet | S | Saat “Semua outlet” dipilih, dashboard web menampilkan total uang masuk dan jumlah transaksi per outlet untuk periode terpilih, diurutkan dari terbesar; outlet nonaktif tetap tampil jika punya transaksi di periode itu |
+| QR-12 | Unduh QRIS statis siap cetak *(v2.2)* | M | Per outlet: berkas PDF berisi QR outlet, logo QRIS, nama tampilan QRIS outlet, nama outlet, dan NMID outlet, siap dicetak dan ditempel di outlet tersebut |
+| ANL-03 | Unduh rekap bulanan | C | Rekap uang masuk, ditambah penjualan jika POS aktif, per outlet atau semua outlet (dengan kolom outlet), bisa diunduh sebagai PDF atau CSV |
 
 Mutasi pembayaran di web mengikuti QR-10 dan QR-11 (bagian 3.4).
 
@@ -187,7 +198,7 @@ Mutasi pembayaran di web mengikuti QR-10 dan QR-11 (bagian 3.4).
 
 ### 3.9 POS: katalog dan stok (mobile & web)
 
-Semua kebutuhan di bagian 3.9–3.11 hanya untuk OWNER pada merchant yang modul POS-nya aktif. Kebutuhan ini tersedia di aplikasi mobile dan web, kecuali import CSV (PRD-09) yang hanya di web.
+Semua kebutuhan di bagian 3.9–3.11 hanya untuk OWNER pada merchant yang modul POS-nya aktif. Kebutuhan ini tersedia di aplikasi mobile dan web, kecuali import CSV (PRD-09) yang hanya di web. Kategori, produk, harga, dan stok berlaku bersama untuk seluruh outlet merchant (BC-51): penjualan dari outlet mana pun mengurangi stok yang sama, dan riwayat stok mencatat outlet asal order untuk tipe SALE, RELEASE, dan REFUND *(v2.2)*.
 
 | ID | Kebutuhan | Prioritas | Kriteria penerimaan |
 | --- | --- | --- | --- |
@@ -204,24 +215,25 @@ Semua kebutuhan di bagian 3.9–3.11 hanya untuk OWNER pada merchant yang modul 
 
 | ID | Kebutuhan | Prioritas | Kriteria penerimaan |
 | --- | --- | --- | --- |
-| AUTH-05 | Pemilik membuat akun kasir | M | Field: nama kasir, username, password awal; username dibuat sistem dengan format kodemerchant.nama (mis. k7q2.andi) dan unik secara global, OWNER hanya mengisi bagian nama (3–15 karakter huruf kecil dan angka); password mengikuti aturan AUTH-01 dan wajib diganti kasir saat login pertama; akun kasir hanya bisa dibuat jika modul POS aktif |
-| CSH-01 | Daftar akun kasir | M | Menampilkan nama, username, status (aktif/nonaktif), dan waktu login terakhir; OWNER bisa membuka riwayat login setiap kasir (waktu dan perangkat) |
+| AUTH-05 | Pemilik membuat akun kasir *(v2.2)* | M | Field: nama kasir, outlet penempatan (wajib, dipilih dari outlet aktif; CSH-04), username, password awal; username dibuat sistem dengan format kodemerchant.nama (mis. k7q2.andi) dan unik secara global, OWNER hanya mengisi bagian nama (3–15 karakter huruf kecil dan angka); password mengikuti aturan AUTH-01 dan wajib diganti kasir saat login pertama; akun kasir hanya bisa dibuat jika modul POS aktif |
+| CSH-01 | Daftar akun kasir *(v2.2)* | M | Menampilkan nama, username, outlet penempatan beserta kode outlet-nya, status (aktif/nonaktif), dan waktu login terakhir, dengan filter outlet; OWNER bisa membuka riwayat login setiap kasir (waktu dan perangkat) |
 | CSH-02 | Ubah data dan reset password kasir | S | Pemilik bisa mengubah nama kasir dan mengatur ulang password; username tidak bisa diubah; password hasil reset wajib diganti kasir saat login berikutnya |
 | CSH-03 | Nonaktifkan dan aktifkan kembali kasir | M | Kasir nonaktif tidak bisa login dan sesi yang sedang berjalan dicabut; riwayat transaksinya tetap tersimpan; username kasir tidak bisa dipakai ulang, termasuk setelah kasir dinonaktifkan |
+| CSH-04 | Penempatan kasir di outlet *(v2.2)* | M | Setiap kasir ditempatkan di tepat satu outlet aktif milik merchant yang sama. OWNER bisa memindahkan kasir ke outlet aktif lain dari halaman Akun Kasir tanpa OTP; pemindahan langsung mencabut sesi kasir di semua perangkat sehingga ia harus login ulang dengan kode outlet baru. Order QRIS PENDING yang dibuat kasir di outlet lama tetap milik outlet lama, dan hanya OWNER yang bisa membatalkan atau membukanya kembali (POS-05, POS-17). Riwayat transaksi kasir tetap mencatat outlet tempat setiap order dibuat |
 
 ### 3.11 POS: transaksi dan laporan penjualan (mobile & web)
 
 | ID | Kebutuhan | Prioritas | Kriteria penerimaan |
 | --- | --- | --- | --- |
-| POS-07 | Riwayat transaksi semua kasir | M | Filter tanggal, status, metode bayar, dan kasir; detail menampilkan item dengan harga saat transaksi, kasir, metode bayar, status, dan nomor referensi pembayaran |
+| POS-07 | Riwayat transaksi semua kasir *(v2.2)* | M | Filter outlet, tanggal, status, metode bayar, dan kasir; detail menampilkan outlet, item dengan harga saat transaksi, kasir, metode bayar, status, dan nomor referensi pembayaran |
 | POS-10 | Refund transaksi lunas | M | Hanya OWNER, dari mobile atau web; alasan wajib; status berubah ke REFUNDED; stok dikembalikan dan tercatat di riwayat stok dengan referensi order; untuk QRIS hanya berupa pencatatan, tanpa pengembalian dana sungguhan; refund order QRIS tidak mengubah status pembayarannya (tetap SUCCESS), dan mutasi serta analitik uang masuk tetap menghitungnya; refund hanya untuk seluruh order, paling lambat 7 hari kalender (WIB) setelah tanggal transaksi |
-| POS-08 | Laporan penjualan | M | Per hari atau rentang tanggal: penjualan kotor dan bersih, jumlah transaksi, rincian tunai dan QRIS, 5 produk terlaris; pembayaran QRIS di luar kasir (QRIS statis dan Terima Pembayaran) ditampilkan sebagai baris terpisah dan tidak dijumlahkan ke total penjualan. Laporan menampilkan penjualan kotor, refund, dan penjualan bersih (penjualan kotor, yaitu harga item sebelum diskon, dikurangi diskon dan refund). Order yang direfund tetap dihitung di penjualan kotor pada tanggal transaksinya, sedangkan refund dicatat sebagai baris terpisah pada tanggal refund. Rincian tunai dan QRIS serta 5 produk terlaris memakai angka bersih |
-| POS-12 | Rincian penjualan per kasir | S | Penjualan bersih, jumlah transaksi, dan total tunai per kasir untuk rentang tanggal terpilih, sebagai acuan pencocokan kas manual; OWNER yang bertransaksi di mode Kasir tampil sebagai baris tersendiri; refund tampil di baris OWNER karena OWNER yang melakukannya, dan angka kasir order asal tidak berubah |
+| POS-08 | Laporan penjualan *(v2.2)* | M | Per outlet atau semua outlet (OUT-09), per hari atau rentang tanggal; saat “Semua outlet” dipilih, ditambah rincian penjualan bersih dan jumlah transaksi per outlet; penjualan kotor dan bersih, jumlah transaksi, rincian tunai dan QRIS, 5 produk terlaris; pembayaran QRIS di luar kasir (QRIS statis dan Terima Pembayaran) ditampilkan sebagai baris terpisah dan tidak dijumlahkan ke total penjualan. Laporan menampilkan penjualan kotor, refund, dan penjualan bersih (penjualan kotor, yaitu harga item sebelum diskon, dikurangi diskon dan refund). Order yang direfund tetap dihitung di penjualan kotor pada tanggal transaksinya, sedangkan refund dicatat sebagai baris terpisah pada tanggal refund. Rincian tunai dan QRIS serta 5 produk terlaris memakai angka bersih |
+| POS-12 | Rincian penjualan per kasir *(v2.2)* | S | Penjualan bersih, jumlah transaksi, dan total tunai per kasir untuk rentang tanggal dan outlet terpilih (angka dihitung dari outlet tempat order dibuat, sehingga kasir yang dipindah bisa muncul di dua outlet), sebagai acuan pencocokan kas manual; OWNER yang bertransaksi di mode Kasir tampil sebagai baris tersendiri; refund tampil di baris OWNER karena OWNER yang melakukannya, dan angka kasir order asal tidak berubah |
 | POS-11 | Perkiraan laba kotor | C | Penjualan bersih dikurangi harga modal, dihitung hanya untuk produk yang harga modalnya diisi |
 
 ### 3.12 Mode Kasir (mobile & web)
 
-Dipakai CASHIER, dan OWNER lewat menu “Kasir”, di aplikasi mobile maupun web. Setiap transaksi mencatat siapa kasir yang membuatnya.
+Dipakai CASHIER, dan OWNER lewat menu “Kasir”, di aplikasi mobile maupun web. Setiap transaksi mencatat siapa kasir yang membuatnya dan di outlet mana order dibuat *(v2.2)*. Untuk CASHIER, outlet diambil dari penempatannya (CSH-04); untuk OWNER, dari outlet yang dipilih saat membuka mode Kasir (WEB-03). Checkout ditolak jika outlet nonaktif (BC-50). QR dinamis checkout memakai NMID dan nama tampilan outlet tersebut.
 
 | ID | Kebutuhan | Prioritas | Kriteria penerimaan |
 | --- | --- | --- | --- |
@@ -231,11 +243,11 @@ Dipakai CASHIER, dan OWNER lewat menu “Kasir”, di aplikasi mobile maupun web
 | POS-04 | Checkout QRIS | M | Membuat order PENDING dan QR dinamis yang bisa ditampilkan layar penuh agar mudah dipindai pembeli, dengan hitung mundur 15 menit; stok direservasi sampai lunas, dibatalkan, atau kedaluwarsa; jika beberapa checkout bersamaan memperebutkan stok yang sama, hanya checkout yang masih mendapat stok tersedia yang berhasil; yang lain ditolak dengan pesan stok tidak cukup yang menyebut produknya, dan keranjangnya tetap utuh. Stok tersedia adalah stok dikurangi reservasi order QRIS yang masih PENDING |
 | POS-14 | Cek status pembayaran manual | S | Tombol “Cek status” memanggil inquiry qr-mpm-query ke penyedia jika layar belum berubah, misalnya saat koneksi real-time terputus; jika hasilnya 00, status diperbarui seperti callback valid; berlaku juga di layar Terima Pembayaran (QR-09) |
 | POS-05 | Batalkan transaksi pending | M | Status menjadi CANCELLED dan stok yang direservasi dilepas; bisa dilakukan kasir pembuat order atau OWNER dan tercatat di riwayat order; order QRIS PENDING tidak bisa diubah ke tunai, kasir membatalkannya lalu checkout ulang dengan tunai |
-| POS-06 | Struk digital | M | Berisi nama merchant, nomor transaksi (format TRX-YYYYMMDD-NNNN, urutan direset setiap hari per merchant), nama kasir, item, total, metode bayar, uang diterima dan kembalian (tunai), waktu; bisa diunduh sebagai gambar/PDF dan dicetak lewat dialog cetak browser; di mobile, struk bisa dibagikan lewat menu bagikan perangkat |
+| POS-06 | Struk digital *(v2.2)* | M | Berisi nama merchant, nama dan alamat outlet, nomor transaksi (format TRX-YYYYMMDD-NNNN, urutan direset setiap hari per merchant), nama kasir, item, total, metode bayar, uang diterima dan kembalian (tunai), waktu; bisa diunduh sebagai gambar/PDF dan dicetak lewat dialog cetak browser; di mobile, struk bisa dibagikan lewat menu bagikan perangkat |
 | POS-13 | Riwayat transaksi milik sendiri | M | CASHIER hanya melihat transaksi yang ia buat, dengan filter tanggal dan status; bisa membuka ulang struk; tidak ada aksi refund |
 | POS-15 | Tampilan untuk layar kasir | S | Mode Kasir nyaman dipakai di ponsel dan tablet lewat aplikasi mobile, serta di desktop dan tablet lanskap dengan lebar layar mulai 1024 px lewat web |
 | POS-16 | Ganti kasir dengan cepat | S | Tombol logout selalu terlihat di mode Kasir; logout tetap bisa dilakukan saat ada order QRIS yang menunggu pembayaran, dan order itu tetap PENDING serta bisa dibuka lagi lewat POS-17 |
-| POS-17 | Buka kembali order QRIS PENDING | M | Order QRIS berstatus PENDING bisa dibuka lagi dari riwayat transaksi oleh kasir pembuatnya atau OWNER, dan QR ditampilkan ulang dengan sisa masa berlakunya; sesi yang berakhir (logout, aplikasi ditutup, atau login di perangkat lain) tidak membatalkan order |
+| POS-17 | Buka kembali order QRIS PENDING | M | Order QRIS berstatus PENDING bisa dibuka lagi dari riwayat transaksi oleh kasir pembuatnya (selama ia masih ditempatkan di outlet order itu, CSH-04) atau OWNER, dan QR ditampilkan ulang dengan sisa masa berlakunya; sesi yang berakhir (logout, aplikasi ditutup, atau login di perangkat lain) tidak membatalkan order |
 | POS-09 | Diskon per transaksi | C | Diskon nominal atau persen; tidak boleh membuat total negatif; order dengan total Rp0 setelah diskon hanya bisa diselesaikan lewat checkout tunai karena QRIS minimal Rp1 (BC-37) |
 
 ### 3.13 Sistem: penerimaan pembayaran
@@ -246,26 +258,43 @@ Callback pembayaran datang dari penyedia pembayaran QRIS. Pada final project, pe
 | --- | --- | --- | --- |
 | QR-05 | Webhook callback pembayaran | M | Callback mengikuti SNAP Bank Indonesia dalam dua langkah: (1) penyedia meminta access token B2B ke endpoint /access-token/b2b dengan tanda tangan SHA256withRSA atas clientId\|X-TIMESTAMP, dan token berlaku 15 menit; (2) penyedia mengirim notifikasi dengan header Authorization (Bearer token), X-TIMESTAMP, X-SIGNATURE, dan X-EXTERNAL-ID. X-SIGNATURE adalah HMAC-SHA512 dengan clientSecret atas HTTPMethod:path:accessToken:hex(SHA-256(body yang di-minify)):X-TIMESTAMP. Callback dengan token atau tanda tangan tidak valid ditolak. Idempotensi memakai X-EXTERNAL-ID, sehingga callback ganda tidak diproses ulang dan mendapat respons yang sama dengan yang pertama. Body memuat originalReferenceNo (referenceNo penyedia), originalPartnerReferenceNo (partnerReferenceNo, kosong untuk QRIS statis), latestTransactionStatus, transactionStatusDesc, amount (value dengan dua desimal dan currency IDR), serta additionalInfo berisi issuerName, issuerRrn, dan nmid (wajib untuk QRIS statis); nominal disimpan sebagai rupiah bilangan bulat (BC-15). Respons memakai responseCode SNAP: callback terlambat (QR-14), beda nominal (QR-13), gagal (QR-15), dan duplikat dijawab 2005200 setelah dicatat; 4005201 atau 4005202 hanya untuk format atau field wajib yang salah; 401 untuk token atau tanda tangan tidak valid; 5005200 atau 5005201 hanya untuk kegagalan internal agar penyedia mengirim ulang |
 | QR-13 | Pencocokan callback QRIS dinamis | M | Nominal di callback harus sama dengan nominal transaksi; callback dengan referensi tidak dikenal atau nominal berbeda tidak mengubah transaksi dan dicatat di log; callback dengan nominal berbeda untuk referensi yang dikenal juga tampil di mutasi OWNER dengan status NEEDS\_REVIEW |
-| QR-07 | Pembayaran ke QRIS statis | M | Callback valid dengan nominal bebas langsung tercatat SUCCESS di mutasi sebagai pembayaran tanpa order (sumber QRIS statis) dan memicu notifikasi ke OWNER |
+| QR-07 | Pembayaran ke QRIS statis *(v2.2)* | M | Callback valid dengan nominal bebas langsung tercatat SUCCESS di mutasi sebagai pembayaran tanpa order (sumber QRIS statis) pada **outlet** pemilik NMID di `additionalInfo.nmid`, dan memicu notifikasi ke OWNER. Pembayaran ke QRIS statis outlet nonaktif tetap dicatat SUCCESS dan ikut settlement (BC-50) |
 | QR-06 | Kedaluwarsa transaksi | M | Job terjadwal setiap menit memproses QRIS dinamis berstatus PENDING yang sudah melewati validityPeriod: sistem melakukan satu kali inquiry ke penyedia, lalu mengubahnya ke SUCCESS jika hasilnya 00 dengan paidTime tidak melewati validityPeriod, atau ke EXPIRED jika tidak; untuk order POS yang EXPIRED, stok yang direservasi dilepas |
 | QR-14 | Callback untuk transaksi yang sudah berakhir | S | Callback untuk transaksi EXPIRED atau CANCELLED tidak mengubah status maupun stok, dan dicatat sebagai pembayaran terlambat dan tampil di mutasi OWNER dengan status NEEDS\_REVIEW |
 | QR-15 | Callback pembayaran gagal | M | Callback berstatus gagal tidak mengubah status transaksi maupun stok; transaksi tetap PENDING sampai ada callback sukses atau kedaluwarsa (QR-06). Callback gagal dicatat di log dan tidak dihitung sebagai callback ganda menurut QR-05, sehingga callback sukses berikutnya dengan referensi yang sama tetap diproses. Untuk QRIS statis, callback gagal hanya dicatat di log |
 
 ### 3.14 Simulasi rekening wondr dan settlement
 
-Karena tidak ada uang sungguhan yang berpindah (BC-18), dana hasil pembayaran QRIS dicairkan ke **rekening simulasi wondr**. Rekening ini dibuat SUPER\_ADMIN di backoffice seolah-olah nasabah BNI sudah punya rekening tersebut. Rekening dipakai sebagai rekening pencairan merchant (ONB-12), menerima dana settlement (STL-02), dan bisa dilihat pemiliknya lewat halaman nasabah wondr di simulator QRIS (SIM-04).
+Karena tidak ada uang sungguhan yang berpindah (BC-18), dana hasil pembayaran QRIS dicairkan ke **rekening simulasi wondr**. Rekening ini dibuat SUPER\_ADMIN di backoffice seolah-olah nasabah BNI sudah punya rekening tersebut. Sejak v2.2, data diri (nama, NIK, alamat, nomor HP, login) melekat pada **nasabah**, dan satu nasabah bisa punya **beberapa rekening**. Rekening dipakai sebagai rekening pencairan outlet merchant (ONB-12, OUT-05), menerima dana settlement (STL-02), dan bisa dilihat pemiliknya lewat halaman nasabah wondr di simulator QRIS (SIM-04).
 
 | ID | Kebutuhan | Prioritas | Kriteria penerimaan |
 | --- | --- | --- | --- |
-| SIM-01 | Tambah akun dan rekening nasabah simulasi | M | Hanya SUPER\_ADMIN, lewat menu “Rekening Simulasi” di backoffice. Isian: nama nasabah (sekaligus nama pemegang rekening), username (unik global), password awal, nomor HP yang terdaftar di rekening (dipakai ONB-13; disarankan diisi), nomor rekening (10 digit angka, dibuat otomatis jika dikosongkan, unik), dan saldo awal opsional. Sistem membuat akun NASABAH yang wajib mengganti password saat login pertama |
-| SIM-02 | Daftar dan detail rekening simulasi | M | Daftar berpaginasi dengan pencarian nama atau username dan filter status; detail menampilkan saldo, status, merchant yang memakai rekening ini (jika ada), dan mutasi rekening |
-| SIM-03 | Kelola rekening simulasi | M | SUPER\_ADMIN bisa menonaktifkan dan mengaktifkan kembali rekening, mengubah nama nasabah selama rekening belum dipakai merchant, mengubah nomor HP terdaftar, dan mereset password nasabah. Rekening nonaktif tidak bisa dipakai di onboarding, tidak menerima settlement, dan pemiliknya tidak bisa login (sesi aktif dicabut). Rekening tidak bisa dihapus |
-| SIM-04 | Aplikasi nasabah wondr (simulasi) | M | Halaman di simulator QRIS. NASABAH login dengan username dan password, mengganti password jika diminta, lalu melihat nomor rekening, nama, saldo, dan mutasi (kredit settlement beserta merchant asal dan periode) dengan paginasi dan filter tanggal |
-| STL-01 | Jadwal settlement 5 kali sehari | M | Settlement berjalan otomatis 5 kali sehari pada pukul 08.00, 11.00, 14.00, 17.00, dan 20.00 WIB. Setiap settlement berisi transaksi sejak jadwal sebelumnya sampai jam jadwal tersebut (mis. settlement 11.00 berisi transaksi 08.00–11.00; settlement 08.00 berisi transaksi sejak 20.00 hari sebelumnya). Jadwal diatur lewat konfigurasi; job memeriksa setiap menit sehingga dana masuk paling lambat beberapa menit setelah jam jadwal. Jadwal yang terlewat (mis. server mati) diproses pada putaran job berikutnya tanpa menggandakan settlement |
-| STL-02 | Proses settlement | M | Satu settlement per merchant per siklus mencakup semua pembayaran QRIS SUCCESS yang belum pernah disettle sampai waktu proses, kecuali pembayaran yang order-nya sudah REFUNDED. Total bruto = jumlah nominal; MDR = jumlah MDR per pembayaran (QR-08); dana bersih = bruto − MDR. Dana bersih dikreditkan ke rekening simulasi merchant, dicatat sebagai mutasi rekening, dan setiap pembayaran ditandai sudah disettle, semuanya dalam satu transaksi database |
-| STL-03 | Settlement gagal | S | Jika rekening merchant tidak ada atau nonaktif, settlement dicatat FAILED beserta alasannya; pembayaran tetap belum disettle dan ikut di siklus berikutnya. Siklus tanpa pembayaran tidak membuat catatan settlement |
-| STL-04 | Riwayat pencairan dana untuk OWNER | M | Di mobile dan web, OWNER melihat daftar settlement (periode, jumlah transaksi, bruto, MDR, dana bersih, status, waktu) dan rinciannya, termasuk daftar pembayaran yang dicakup |
-| STL-05 | Settlement manual oleh SUPER\_ADMIN | S | Untuk demo, SUPER\_ADMIN bisa menjalankan settlement saat itu juga untuk satu merchant atau semua merchant tanpa menunggu jadwal berikutnya (mencakup transaksi sampai saat tombol ditekan), dan melihat daftar seluruh settlement |
+| SIM-01 | Tambah nasabah simulasi beserta rekening pertamanya *(v2.2)* | M | Hanya SUPER\_ADMIN, lewat menu “Rekening Simulasi” di backoffice. Isian data nasabah: nama nasabah (sekaligus nama pemegang semua rekeningnya), NIK (16 digit, unik per nasabah), alamat sesuai KTP, nomor HP terdaftar (dipakai ONB-13; disarankan diisi), username (unik global), dan password awal. Isian rekening pertama: nomor rekening (10 digit angka, dibuat otomatis jika dikosongkan, unik) dan saldo awal opsional. Sistem membuat akun NASABAH yang wajib mengganti password saat login pertama. Jika NIK sudah terdaftar, form diarahkan ke SIM-06 |
+| SIM-06 | Tambah rekening untuk nasabah yang sudah ada *(v2.2)* | M | Hanya SUPER\_ADMIN, dari halaman detail nasabah (tombol “Tambah rekening”). Isian: nomor rekening (10 digit angka, dibuat otomatis jika dikosongkan, unik) dan saldo awal opsional; nama pemegang mengikuti nama nasabah. Tidak ada batas jumlah rekening per nasabah. Rekening baru langsung aktif dan bisa dipilih OWNER yang NIK-nya sama dengan NIK nasabah sebagai rekening pencairan outlet (OUT-05) |
+| SIM-02 | Daftar dan detail nasabah serta rekening simulasi *(v2.2)* | M | Daftar nasabah berpaginasi dengan pencarian nama, username, atau nomor rekening dan filter status; detail nasabah menampilkan data diri (NIK termasking), status login, dan daftar rekeningnya. Detail rekening menampilkan saldo, status, merchant dan outlet yang memakai rekening ini (jika ada), dan mutasi rekening |
+| SIM-03 | Kelola nasabah dan rekening simulasi *(v2.2)* | M | Di level **nasabah**, SUPER\_ADMIN bisa menonaktifkan dan mengaktifkan kembali login nasabah (sesi aktif dicabut), mengubah nama selama belum ada rekeningnya yang dipakai merchant, mengubah nomor HP dan alamat, serta mereset password. Di level **rekening**, SUPER\_ADMIN bisa menonaktifkan dan mengaktifkan kembali rekening. Rekening nonaktif, atau rekening milik nasabah nonaktif, tidak bisa dipakai di onboarding maupun dipilih untuk outlet, dan settlement ke rekening itu dicatat FAILED (STL-03); menonaktifkan satu rekening tidak memblokir login nasabah. Nasabah dan rekening tidak bisa dihapus |
+| SIM-04 | Aplikasi nasabah wondr (simulasi) *(v2.2)* | M | Halaman di simulator QRIS. NASABAH login dengan username dan password, mengganti password jika diminta, lalu melihat daftar rekeningnya (nomor, saldo, status). Setelah memilih satu rekening, NASABAH melihat nama, saldo, dan mutasi (kredit settlement beserta merchant dan outlet asal serta periode) dengan paginasi dan filter tanggal |
+| STL-01 | Jadwal settlement 5 kali sehari *(v2.2)* | M | Settlement berjalan otomatis per **outlet** 5 kali sehari pada pukul 08.00, 11.00, 14.00, 17.00, dan 20.00 WIB. Setiap settlement berisi transaksi sejak jadwal sebelumnya sampai jam jadwal tersebut (mis. settlement 11.00 berisi transaksi 08.00–11.00; settlement 08.00 berisi transaksi sejak 20.00 hari sebelumnya). Jadwal diatur lewat konfigurasi; job memeriksa setiap menit sehingga dana masuk paling lambat beberapa menit setelah jam jadwal. Jadwal yang terlewat (mis. server mati) diproses pada putaran job berikutnya tanpa menggandakan settlement |
+| STL-02 | Proses settlement *(v2.2)* | M | Satu settlement per **outlet** per siklus mencakup semua pembayaran QRIS SUCCESS outlet itu yang belum pernah disettle sampai waktu proses, kecuali pembayaran yang order-nya sudah REFUNDED. Total bruto = jumlah nominal; MDR = jumlah MDR per pembayaran (QR-08); dana bersih = bruto − MDR. Dana bersih dikreditkan ke rekening pencairan yang **terpasang pada outlet saat settlement diproses** (BC-52), dicatat sebagai mutasi rekening, dan setiap pembayaran ditandai sudah disettle, semuanya dalam satu transaksi database. Settlement menyimpan salinan rekening tujuan (termasking di tampilan) sebagai riwayat. Outlet nonaktif tetap disettle. Outlet yang baru dibuat mulai dihitung sejak waktu dibuat |
+| STL-03 | Settlement gagal *(v2.2)* | S | Jika rekening outlet tidak ada, nonaktif, atau milik nasabah nonaktif, settlement outlet itu dicatat FAILED beserta alasannya; pembayaran tetap belum disettle dan ikut di siklus berikutnya (ke rekening yang terpasang saat itu). Outlet lain di merchant yang sama tetap diproses. Siklus tanpa pembayaran tidak membuat catatan settlement |
+| STL-04 | Riwayat pencairan dana untuk OWNER *(v2.2)* | M | Di mobile dan web, OWNER melihat daftar settlement per outlet atau semua outlet (outlet, periode, jumlah transaksi, bruto, MDR, dana bersih, rekening tujuan termasking, status, waktu) dan rinciannya, termasuk daftar pembayaran yang dicakup |
+| STL-05 | Settlement manual oleh SUPER\_ADMIN *(v2.2)* | S | Untuk demo, SUPER\_ADMIN bisa menjalankan settlement saat itu juga untuk semua outlet satu merchant atau semua merchant tanpa menunggu jadwal berikutnya (mencakup transaksi sampai saat tombol ditekan), dan melihat daftar seluruh settlement dengan filter merchant dan outlet |
+
+### 3.15 Manajemen outlet (mobile & web) *(v2.2)*
+
+Outlet adalah lokasi usaha milik satu merchant. Data usaha (nama usaha, jenis usaha/MCC, skala usaha/MDR, MID, kode merchant, status ACTIVE/SUSPENDED) tetap di level merchant. Data berikut melekat pada outlet: nama outlet, kode outlet, nama tampilan QRIS, alamat, kota/kabupaten, titik lokasi, NMID dan QRIS statis, rekening pencairan, status outlet (ACTIVE/INACTIVE), serta kasir yang ditempatkan. Semua kebutuhan di bagian ini hanya untuk OWNER pada merchant ACTIVE, di aplikasi mobile maupun web.
+
+| ID | Kebutuhan | Prioritas | Kriteria penerimaan |
+| --- | --- | --- | --- |
+| OUT-01 | Outlet utama otomatis | M | Saat pengajuan disetujui (QR-01), sistem membuat outlet pertama bertanda “Utama” dari data pengajuan: nama outlet = nama usaha, nama tampilan QRIS, alamat, kota/kabupaten, dan titik lokasi dari langkah (2) ONB-01, rekening pencairan dari langkah (3), kode outlet `<kode merchant>-01`, serta NMID dan QRIS statis. Merchant yang sudah ACTIVE sebelum v2.2 dimigrasikan dengan cara yang sama, memakai NMID, QRIS statis, dan rekening pencairan yang sudah ada sehingga QR yang sudah tercetak tetap berlaku |
+| OUT-02 | Daftar dan detail outlet | M | Daftar menampilkan nama outlet, kode outlet, alamat, NMID, rekening pencairan termasking, jumlah kasir, dan status; detail menambahkan kota, titik lokasi, QRIS statis (QR-02), dan daftar kasir yang ditempatkan |
+| OUT-03 | Tambah outlet | M | Isian: nama outlet (3–40 karakter, unik per merchant), nama tampilan QRIS (aturan ONB-02), alamat, kota/kabupaten (master data), titik lokasi di peta, dan rekening pencairan (OUT-05). Maksimal 10 outlet per merchant (BC-47). Permintaan dikonfirmasi dengan OTP email (OUT-07); setelah OTP valid, outlet dibuat berstatus ACTIVE dengan kode outlet berikutnya (mis. `k7q2-02`), NMID simulasi baru, dan QRIS statis sendiri dalam satu transaksi database. Outlet baru tidak ditinjau verifikator |
+| OUT-04 | Ubah data outlet | M | OWNER bisa mengubah nama outlet, nama tampilan QRIS, alamat, kota/kabupaten, dan titik lokasi; kode outlet dan NMID tidak bisa diubah. Perubahan dikonfirmasi dengan OTP email (OUT-07). Jika nama tampilan QRIS atau kota berubah, QRIS statis outlet dibuat ulang dengan NMID yang sama; aplikasi memperingatkan sebelum OTP diminta bahwa QR yang sudah tercetak tetap bisa dibayar (NMID sama) tetapi menampilkan nama atau kota lama di aplikasi pembayar, sehingga sebaiknya dicetak ulang (QR-12) |
+| OUT-05 | Pilih dan ganti rekening pencairan outlet | M | Pilihan rekening hanya berisi rekening simulasi aktif milik nasabah dengan NIK yang sama dengan NIK OWNER (BC-03) dan tidak dipakai merchant lain (BC-45), ditampilkan termasking dengan saldo disembunyikan. Beberapa outlet boleh memakai rekening yang sama. Mengganti rekening dikonfirmasi dengan OTP email (OUT-07) dan berlaku sejak dikonfirmasi: pembayaran outlet yang belum disettle ikut ke rekening baru pada settlement berikutnya (BC-52). Settlement yang sudah selesai tidak berubah |
+| OUT-06 | Nonaktifkan dan aktifkan kembali outlet | S | Dikonfirmasi dengan OTP email (OUT-07). Penonaktifan ditolak jika outlet masih punya QRIS dinamis atau order QRIS berstatus PENDING, atau jika outlet itu satu-satunya outlet aktif. Setelah nonaktif: QRIS dinamis dan checkout baru di outlet itu ditolak, kasir yang ditempatkan di sana tidak bisa login dan sesinya dicabut (akun kasir tetap aktif dan bisa dipindah, CSH-04), pembayaran ke QRIS statis-nya tetap dicatat (BC-50), dan data serta riwayatnya tetap tampil. Outlet tidak bisa dihapus |
+| OUT-07 | Verifikasi OTP email untuk perubahan outlet | M | Berlaku untuk tambah outlet (OUT-03), ubah data (OUT-04), ganti rekening (OUT-05), dan nonaktifkan atau aktifkan kembali (OUT-06). Alurnya dua langkah: OWNER mengirim perubahan, sistem menyimpannya sebagai perubahan tertunda dan mengirim OTP 6 digit ke email OWNER (NOTIF-07), lalu OWNER memasukkan OTP dan perubahan baru diterapkan. OTP berlaku 5 menit, kirim ulang maksimal 3 kali per 15 menit, dan hangus setelah 5 kali salah. OTP hanya berlaku untuk isi perubahan yang dimintakan (tidak bisa dipakai untuk perubahan lain) dan hanya sekali pakai. Perubahan tertunda hangus bersama OTP-nya; permintaan baru untuk outlet yang sama menggantikan permintaan lama. Konfirmasi ditolak jika data outlet sudah berubah sejak permintaan dibuat, dan OWNER harus mengajukan ulang |
+| OUT-08 | Riwayat perubahan outlet | S | Setiap perubahan yang diterapkan tercatat permanen (BC-33): jenis perubahan, nilai sebelum dan sesudah (rekening termasking), pelaku, waktu, dan bahwa perubahan telah diverifikasi OTP; tampil di detail outlet |
+| OUT-09 | Pemilih outlet di dashboard dan laporan | M | Beranda (HOME-01, ANL-05), mutasi (QR-10), analitik (ANL-01 sampai ANL-04, ANL-06), riwayat transaksi POS (POS-07), laporan penjualan (POS-08, POS-12), dan riwayat settlement (STL-04) punya pemilih outlet dengan pilihan “Semua outlet” (default) dan setiap outlet, termasuk outlet nonaktif. Angka “Semua outlet” sama dengan jumlah angka setiap outlet. Di web, pilihan outlet ikut tersimpan di URL (WEB-01) |
 
 ## 4. Business constraint
 
@@ -275,10 +304,10 @@ Aturan di bawah berlaku untuk semua requirement di bagian 3. Kalau ada kebutuhan
 
 | ID | Aturan |
 | --- | --- |
-| BC-01 | Satu pemilik memiliki satu merchant dan satu outlet |
+| BC-01 | Satu pemilik memiliki satu merchant, dan satu merchant bisa memiliki satu atau lebih outlet (maksimal BC-47) *(v2.2; sebelumnya satu outlet)* |
 | BC-02 | Yang dilayani hanya usaha perorangan (UMKM); badan usaha seperti CV atau PT di luar cakupan |
-| BC-03 | Rekening pencairan wajib rekening BNI atas nama pemilik usaha yang sama dengan nama di KTP. Pada final project, "rekening BNI" berarti rekening simulasi wondr yang terdaftar dan aktif (ONB-12), dan nama pemegangnya harus sama dengan nama pemilik rekening di pengajuan |
-| BC-04 | Fitur inti dan modul POS hanya bisa dipakai merchant berstatus ACTIVE. Status merchant hanya ACTIVE atau SUSPENDED; SUSPENDED hanya ditetapkan dari backoffice. Selama SUSPENDED, OWNER hanya bisa melihat data dan tidak bisa membuat QRIS dinamis baru, bertransaksi di mode Kasir, atau mengubah data; kasir tidak bisa login; pembayaran ke QRIS statis tetap tercatat |
+| BC-03 | Rekening pencairan wajib rekening BNI atas nama pemilik usaha yang sama dengan nama di KTP. Pada final project, "rekening BNI" berarti rekening simulasi wondr yang terdaftar dan aktif (ONB-12), dan nama pemegangnya harus sama dengan nama pemilik rekening di pengajuan. Berlaku juga untuk rekening pencairan setiap outlet: rekening harus milik nasabah dengan NIK yang sama dengan NIK OWNER *(v2.2)* |
+| BC-04 | Fitur inti dan modul POS hanya bisa dipakai merchant berstatus ACTIVE. Status merchant hanya ACTIVE atau SUSPENDED; SUSPENDED hanya ditetapkan dari backoffice dan berlaku untuk semua outlet. Selama SUSPENDED, OWNER hanya bisa melihat data dan tidak bisa membuat QRIS dinamis baru, bertransaksi di mode Kasir, atau mengubah data, termasuk data outlet; kasir tidak bisa login; pembayaran ke QRIS statis tetap tercatat |
 | BC-05 | Jenis merchant tidak disimpan sebagai tipe akun; sistem hanya memeriksa apakah modul POS aktif |
 
 ### 4.2 Onboarding
@@ -289,7 +318,7 @@ Aturan di bawah berlaku untuk semua requirement di bagian 3. Kalau ada kebutuhan
 | BC-07 | Setelah SUBMITTED, data dan berkas terkunci, kecuali yang ditandai verifikator saat NEED\_REVISION |
 | BC-08 | Satu NIK hanya boleh punya satu pengajuan berjalan; NIK yang ditolak baru boleh mengajukan lagi 30 hari setelah penolakan |
 | BC-09 | Keputusan pengajuan dibuat verifikator di backoffice terpisah; aplikasi merchant hanya menerima dan menampilkan hasilnya |
-| BC-10 | MID, NMID simulasi, kode merchant (4 karakter huruf kecil dan angka, unik), dan QRIS statis dibuat otomatis tepat satu kali, saat pengajuan disetujui |
+| BC-10 | MID dan kode merchant (4 karakter huruf kecil dan angka, unik) dibuat otomatis tepat satu kali, saat pengajuan disetujui. NMID simulasi dan QRIS statis dibuat tepat satu kali per outlet: untuk outlet utama saat pengajuan disetujui, untuk outlet lain saat outlet dibuat (OUT-03) *(v2.2)* |
 | BC-11 | Persetujuan syarat & ketentuan serta pengolahan data pribadi wajib diberikan sebelum pengajuan dikirim; persetujuan dicatat beserta waktu dan versi teksnya, mengacu pada UU No. 27 Tahun 2022 tentang Pelindungan Data Pribadi |
 
 ### 4.3 Pembayaran
@@ -304,9 +333,9 @@ Aturan di bawah berlaku untuk semua requirement di bagian 3. Kalau ada kebutuhan
 | BC-17 | Status pembayaran tanpa order: Terima Pembayaran PENDING → SUCCESS, EXPIRED, atau CANCELLED; pembayaran ke QRIS statis langsung SUCCESS |
 | BC-34 | Status order QRIS dan pembayarannya berubah bersamaan dalam satu transaksi database: pembayaran SUCCESS membuat order PAID, pembayaran EXPIRED membuat order EXPIRED, dan order CANCELLED membuat pembayarannya CANCELLED |
 | BC-18 | Tidak ada uang sungguhan yang berpindah; pembayaran diuji lewat simulator eksternal. Settlement dana disimulasikan: dana bersih dikreditkan ke saldo rekening simulasi wondr (bagian 3.14), bukan ke rekening sungguhan |
-| BC-42 | Settlement berjalan per merchant 5 kali sehari pada jadwal tetap WIB (STL-01). Satu pembayaran hanya bisa masuk ke satu settlement; settlement yang dijalankan ganda (job paralel atau tombol manual) tidak boleh mengkredit dana dua kali |
+| BC-42 | Settlement berjalan per outlet *(v2.2; sebelumnya per merchant)* 5 kali sehari pada jadwal tetap WIB (STL-01). Satu pembayaran hanya bisa masuk ke satu settlement; settlement yang dijalankan ganda (job paralel atau tombol manual) tidak boleh mengkredit dana dua kali |
 | BC-43 | Yang disettle hanya pembayaran QRIS berstatus SUCCESS. Pembayaran tunai, NEEDS\_REVIEW, dan pembayaran yang order-nya sudah REFUNDED sebelum settlement tidak ikut. Refund setelah pembayaran disettle tidak membalik settlement (di luar cakupan) |
-| BC-44 | Merchant SUSPENDED tidak disettle; pembayarannya ditahan dan ikut di siklus pertama setelah merchant ACTIVE kembali |
+| BC-44 | Merchant SUSPENDED tidak disettle di semua outlet-nya; pembayarannya ditahan dan ikut di siklus pertama setelah merchant ACTIVE kembali |
 | BC-36 | Setiap pembayaran menyimpan referenceNo dari penyedia pembayaran; pembayaran QRIS dinamis juga menyimpan partnerReferenceNo buatan sistem yang dimuat di tag 62. Kedua istilah mengikuti SNAP Bank Indonesia |
 | BC-37 | Nominal setiap transaksi QRIS minimal Rp1 dan maksimal Rp10.000.000, disimpan di master data; berlaku untuk Terima Pembayaran dan checkout POS |
 | BC-40 | Status pembayaran internal: PENDING, SUCCESS, EXPIRED, CANCELLED, dan NEEDS\_REVIEW. Kode latestTransactionStatus SNAP dipetakan: 00 menjadi SUCCESS; 06 tidak mengubah status (QR-15); kode lain hanya dicatat di log. Hanya pembayaran SUCCESS yang dihitung di beranda (HOME-01), analitik (ANL-01), tampilan default mutasi (QR-10), dan laporan penjualan (POS-08) |
@@ -327,8 +356,8 @@ Aturan di bawah berlaku untuk semua requirement di bagian 3. Kalau ada kebutuhan
 
 | ID | Aturan |
 | --- | --- |
-| BC-26 | Akun kasir hanya ada pada merchant yang mengaktifkan POS, dibuat dan dikelola OWNER, dengan username unik secara global yang dibuat sistem (AUTH-05) |
-| BC-27 | CASHIER bisa login di aplikasi mobile maupun web, di ponsel pribadi atau perangkat toko, dan hanya membuka mode Kasir serta riwayat transaksi yang ia buat sendiri |
+| BC-26 | Akun kasir hanya ada pada merchant yang mengaktifkan POS, dibuat dan dikelola OWNER, dengan username unik secara global yang dibuat sistem (AUTH-05), dan selalu ditempatkan di tepat satu outlet merchant tersebut (CSH-04) *(v2.2)* |
+| BC-27 | CASHIER bisa login di aplikasi mobile maupun web, di ponsel pribadi atau perangkat toko, hanya dengan kode outlet tempat ia ditempatkan (AUTH-08), dan hanya membuka mode Kasir outlet itu serta riwayat transaksi yang ia buat sendiri *(v2.2)* |
 | BC-28 | CASHIER tidak bisa mengubah harga, stok, atau data merchant, tidak bisa melakukan refund, dan tidak bisa melihat mutasi, analitik, maupun laporan penjualan |
 | BC-29 | Menu POS (katalog, stok, akun kasir, refund, dan laporan penjualan) hanya tersedia untuk OWNER |
 
@@ -337,15 +366,27 @@ Aturan di bawah berlaku untuk semua requirement di bagian 3. Kalau ada kebutuhan
 | ID | Aturan |
 | --- | --- |
 | BC-30 | Mutasi, analitik, dan laporan penjualan hanya bisa dilihat OWNER karena memuat omzet usaha |
-| BC-31 | Setiap pengguna hanya bisa mengakses data milik merchant-nya sendiri |
+| BC-31 | Setiap pengguna hanya bisa mengakses data milik merchant-nya sendiri. CASHIER juga hanya bisa bertransaksi di outlet tempat ia ditempatkan; outlet milik merchant lain dibalas tidak ditemukan *(v2.2)* |
 | BC-32 | Berkas KYC dan KYB disimpan privat dan hanya dibuka lewat URL bertanda tangan berumur 5 menit; NIK dan nomor rekening ditampilkan termasking (mis. 3201\*\*\*\*\*\*\*\*0001) |
 | BC-35 | NIK dan nomor rekening disimpan terenkripsi per kolom di database. Pengecekan NIK ganda (BC-08, ONB-07) memakai hash berkunci dari NIK, bukan NIK asli |
 | BC-33 | Riwayat status pengajuan, pergerakan stok, transaksi, dan refund tidak bisa diubah atau dihapus. Setiap catatan menyimpan pelaku (pengguna atau sistem), waktu, dan alasan jika ada |
 | BC-38 | Semua waktu disimpan dalam UTC; batas hari untuk beranda, analitik, mutasi, laporan penjualan, dan tanggal refund memakai WIB (Asia/Jakarta) |
 | BC-39 | Filter riwayat transaksi, mutasi, dan laporan mencakup paling jauh 6 bulan ke belakang; data yang lebih lama tetap tersimpan |
-| BC-45 | Satu rekening simulasi hanya bisa dipakai satu merchant. Saldo rekening simulasi hanya bertambah lewat settlement atau saldo awal yang diisi SUPER\_ADMIN, dan setiap perubahan saldo tercatat sebagai mutasi yang tidak bisa diubah atau dihapus (BC-33) |
+| BC-45 | Satu rekening simulasi hanya bisa dipakai satu merchant, tetapi boleh dipakai beberapa outlet dalam merchant yang sama. Satu nasabah (satu NIK) boleh punya beberapa rekening *(v2.2)*. Saldo rekening simulasi hanya bertambah lewat settlement atau saldo awal yang diisi SUPER\_ADMIN, dan setiap perubahan saldo tercatat sebagai mutasi yang tidak bisa diubah atau dihapus (BC-33) |
 | BC-46 | Nomor rekening simulasi disimpan terenkripsi dengan hash berkunci untuk pencarian dan cek keunikan (BC-35). Di aplikasi merchant dan email ditampilkan termasking (BC-32); NASABAH melihat nomor rekeningnya sendiri secara utuh |
 | BC-41 | Master data (jenis usaha ke MCC menurut ISO 18245, kota/kabupaten ke label QRIS, tarif MDR per skala usaha, dan batas nominal transaksi) diisi lewat seed saat deploy dan hanya diubah lewat migrasi. Setiap tarif punya tanggal mulai berlaku, sehingga estimasi MDR memakai tarif yang berlaku pada tanggal transaksi. Antarmuka pengelolaan master data di luar cakupan |
+
+### 4.7 Outlet *(v2.2)*
+
+| ID | Aturan |
+| --- | --- |
+| BC-47 | Satu merchant memiliki minimal satu outlet aktif dan maksimal 10 outlet (aktif maupun nonaktif). Outlet tidak bisa dihapus |
+| BC-48 | Setiap outlet punya kode outlet, NMID, dan QRIS statis sendiri yang unik secara global. Setiap pembayaran dan order tercatat pada tepat satu outlet: QRIS statis lewat NMID outlet, Terima Pembayaran lewat outlet yang dipilih OWNER, dan checkout POS lewat outlet kasir atau outlet yang dipilih OWNER |
+| BC-49 | Kode outlet berformat `<kode merchant>-<nomor urut 2 digit>` (mis. `k7q2-01`), dibuat sistem, dan tidak bisa diubah maupun dipakai ulang |
+| BC-50 | Status outlet hanya ACTIVE atau INACTIVE dan diatur OWNER (OUT-06), terpisah dari status merchant (BC-04). Outlet INACTIVE tidak bisa membuat QRIS dinamis, checkout POS, atau menerima login kasir, tetapi pembayaran ke QRIS statis-nya tetap tercatat dan disettle |
+| BC-51 | Kategori, produk, harga, dan stok berlaku bersama untuk seluruh outlet satu merchant; stok per outlet di luar cakupan |
+| BC-52 | Settlement mengkreditkan rekening yang terpasang pada outlet saat settlement diproses, bukan saat pembayaran terjadi. Penggantian rekening tidak mengubah settlement yang sudah selesai |
+| BC-53 | Menambah outlet, mengubah data outlet, mengganti rekening pencairan outlet, serta menonaktifkan atau mengaktifkan kembali outlet hanya berlaku setelah diverifikasi dengan OTP yang dikirim ke email OWNER (OUT-07). Menempatkan atau memindahkan kasir tidak memerlukan OTP |
 
 ## 5. Pertanyaan terbuka
 
@@ -417,3 +458,33 @@ Requirement terkait sudah ditulis memakai usulan di bawah. Kalau tim memilih lai
 - [x] Apakah verifikasi rekening dan nomor HP di langkah pertama pendaftaran mobile bisa memakai API?
 
   Diputuskan 15 Des 2026: ya. Rekening simulasi menyimpan nomor HP terdaftar (diisi SUPER\_ADMIN) dan ada endpoint publik pengecekan rekening + HP sebelum registrasi (ONB-13). OCR KTP dan liveness tetap simulasi (e-KYC produksi di luar cakupan).
+- [x] Apakah satu merchant boleh punya beberapa outlet, dengan dashboard dan laporan per outlet?
+
+  Diputuskan 15 Des 2026 (v2.2): ya. Multi-outlet masuk cakupan; BC-01 diubah, bagian 3.15 ditambahkan, dan semua layar angka OWNER punya pemilih outlet (OUT-09).
+- [x] Apakah QRIS statis dibuat per outlet?
+
+  Diputuskan 15 Des 2026 (v2.2): ya, setiap outlet punya NMID dan QRIS statis sendiri (BC-48); MID dan MCC tetap per merchant. Outlet yang sudah ada dimigrasikan sebagai outlet utama dengan NMID lama (OUT-01).
+- [x] Apakah penambahan dan perubahan outlet perlu verifikasi?
+
+  Diputuskan 15 Des 2026 (v2.2): ya, dengan OTP email ke OWNER untuk tambah, ubah, ganti rekening, dan nonaktif/aktifkan outlet (OUT-07, BC-53). Outlet tambahan tidak ditinjau verifikator karena KYB sudah dilakukan di level merchant.
+- [x] Apakah satu orang bisa punya beberapa rekening, dan apakah setiap outlet bisa memakai rekening berbeda?
+
+  Diputuskan 15 Des 2026 (v2.2): ya. Data diri pindah ke level nasabah dan SUPER\_ADMIN bisa menambah rekening ke nasabah yang sudah ada (SIM-06). OWNER memilih rekening per outlet dari rekening milik NIK-nya sendiri (OUT-05), dan settlement dijalankan per outlet (STL-02).
+- [x] Katalog dan stok dibuat per merchant atau per outlet?
+
+  Diputuskan 15 Des 2026 (v2.2, usulan default; bisa ditinjau ulang): per merchant, berlaku bersama untuk semua outlet (BC-51). Stok per outlet dan transfer stok di luar cakupan iterasi ini karena dampaknya besar ke reservasi stok, peringatan stok menipis, dan import CSV.
+- [x] Bagaimana kasir “login sesuai outlet”?
+
+  Diputuskan 15 Des 2026 (v2.2, usulan default; bisa ditinjau ulang): kasir ditempatkan di satu outlet (CSH-04) dan login dengan kode outlet + username + password (AUTH-08). Kode outlet yang tidak cocok ditolak dengan pesan umum agar tidak membocorkan penempatan kasir. Alternatif yang tidak dipilih: outlet ditentukan otomatis dari akun tanpa input kode.
+- [x] Nomor transaksi POS diurutkan per merchant atau per outlet?
+
+  Diputuskan 15 Des 2026 (v2.2, usulan default): tetap per merchant (POS-06), struk menambahkan nama dan alamat outlet.
+- [x] Apakah pembayaran ke QRIS statis outlet nonaktif tetap diterima?
+
+  Diputuskan 15 Des 2026 (v2.2, usulan default): ya, tetap dicatat SUCCESS dan disettle, mengikuti perlakuan merchant SUSPENDED di BC-04, karena dana pembeli sudah terdebit (BC-50).
+- [x] Jika rekening outlet diganti di tengah siklus, ke mana dana yang belum disettle?
+
+  Diputuskan 15 Des 2026 (v2.2): ke rekening yang terpasang saat settlement diproses (BC-52).
+- [x] Settlement per outlet memicu banyak email. Bagaimana laporannya?
+
+  Diputuskan 15 Des 2026 (v2.2): satu email dan satu notifikasi ringkasan per merchant per jadwal, berisi rincian per outlet (NOTIF-06).

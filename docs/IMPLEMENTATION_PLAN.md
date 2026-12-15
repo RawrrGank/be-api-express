@@ -279,7 +279,10 @@ Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (D
 | `PATCH /pos/cashiers/{id}` | Body + `outletId` (pindah outlet → cabut sesi, CSH-04) | Aditif |
 | `GET /pos/cashiers` | Query `outletId`; item + `outlet` | Aditif |
 | `GET /merchant` | + `outlets[]` ringkas; `nmid`/`bankAccountMasked` = outlet utama (deprecated) | Aditif |
-| `POST /backoffice/sim-accounts`, `POST /backoffice/sim-accounts/{id}/reset-password` | Deprecated → alias ke `/backoffice/nasabah*` | Deprecated |
+| `POST /backoffice/sim-accounts`, `POST /backoffice/sim-accounts/{id}/reset-password` | Deprecated → alias ke `/backoffice/nasabah*`. Body `POST /backoffice/nasabah` memakai field `SimAccountCreateRequest` yang sudah ada (`name, username, password, nik, address, phone?, accountNumber?, initialBalance?`); `POST …/{userId}/accounts` = `{ accountNumber?, initialBalance? }` | Deprecated |
+| `PATCH /backoffice/sim-accounts/{id}` | `SimAccountUpdateRequest` dipersempit menjadi `status` rekening saja; `status: INACTIVE` **tidak lagi** menonaktifkan login nasabah (SIM-03 v2.2). `name/phone/nik/address` pindah ke `PATCH /backoffice/nasabah/{userId}` | **Breaking** untuk fe-backoffice — rilis bersama |
+| `PATCH /pos/cashiers/{id}` (`CashierUpdateRequest`) | Saat ini `required: [name]` + `additionalProperties: false` → ubah ke `minProperties: 1` dengan `name?` dan `outletId?` | Aditif |
+| `SimAccountListItem`, `SimAccountAdmin`, `SimAccountMutation` | `merchant`/`merchantName` → + `usedBy[] { merchantName, outletName, outletCode }`; mutasi + `outletName` | Aditif |
 | `GET /wondr/account`, `GET /wondr/account/mutations` | Deprecated → rekening pertama nasabah | Deprecated |
 | `GET /backoffice/settlements`, `POST /backoffice/settlements/run` | Filter `outletId`; item + `outlet`; run tetap per merchant (semua outlet) | Aditif |
 

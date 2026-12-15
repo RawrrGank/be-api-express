@@ -616,7 +616,7 @@ paths:
     put:
       operationId: upsertMyApplication
       summary: Simpan draft pengajuan
-      description: Buat/perbarui draft per langkah (ONB-01). Terkunci setelah SUBMITTED kecuali field revisi (BC-07). `bankAccount.accountNumber` harus rekening simulasi wondr yang terdaftar & aktif (422 BANK_ACCOUNT_NOT_FOUND) dan belum dipakai merchant lain (409 BANK_ACCOUNT_ALREADY_LINKED) (ONB-12).
+      description: Buat/perbarui draft per langkah (ONB-01). Terkunci setelah SUBMITTED kecuali field revisi (BC-07). `bankAccount.accountNumber` harus rekening simulasi wondr yang terdaftar & aktif (422 BANK_ACCOUNT_NOT_FOUND) dan belum dipakai merchant lain (409 BANK_ACCOUNT_ALREADY_LINKED) (ONB-12). Saat nomor itu disimpan, `owner.name`, `bankAccount.accountHolderName`, serta `owner.nik` & `owner.address` (bila tercatat di rekening) diisi otomatis dari data nasabah dan menimpa isian manual di request yang sama. Saat ringkasan/submit/APPROVE, NIK pemilik wajib sama dengan NIK rekening (422 BANK_ACCOUNT_HOLDER_MISMATCH).
       tags:
         - Onboarding
       security:
@@ -1303,7 +1303,7 @@ paths:
       parameters:
         - name: q
           in: query
-          description: Cari nama nasabah, username, atau nomor rekening (persis).
+          description: Cari nama nasabah, username, nomor rekening (10 digit, persis), atau NIK (16 digit, persis).
           required: false
           schema:
             type: string
@@ -1427,7 +1427,7 @@ paths:
     patch:
       operationId: updateSimAccount
       summary: Ubah rekening simulasi
-      description: Ubah nama (hanya bila belum dipakai merchant) dan/atau status ACTIVE/INACTIVE (SIM-03). INACTIVE juga menonaktifkan login nasabah dan mencabut sesinya. Hanya SUPER_ADMIN.
+      description: Ubah nama/NIK (hanya bila belum dipakai merchant), alamat, nomor HP, dan/atau status ACTIVE/INACTIVE (SIM-03). INACTIVE juga menonaktifkan login nasabah dan mencabut sesinya. Hanya SUPER_ADMIN.
       tags:
         - Backoffice
       security:
@@ -4361,12 +4361,12 @@ components:
         - 409: CONFLICT, INVALID_STATUS_TRANSITION, EMAIL_ALREADY_USED, PHONE_ALREADY_USED, SKU_ALREADY_USED,
                CATEGORY_NAME_ALREADY_USED, CATEGORY_NOT_EMPTY, ACTIVE_APPLICATION_EXISTS, APPLICATION_INCOMPLETE,
                DOCUMENT_NOT_REVISABLE, DOCUMENTS_NOT_REVIEWED, INSUFFICIENT_STOCK, PRODUCT_INACTIVE, PRODUCT_IMAGE_LIMIT,
-               USERNAME_ALREADY_USED, ACCOUNT_NUMBER_ALREADY_USED, BANK_ACCOUNT_ALREADY_LINKED
+               USERNAME_ALREADY_USED, ACCOUNT_NUMBER_ALREADY_USED, NIK_ALREADY_USED, BANK_ACCOUNT_ALREADY_LINKED
         - 413: FILE_TOO_LARGE
         - 415: UNSUPPORTED_MEDIA_TYPE (Content-Type request), UNSUPPORTED_FILE_TYPE (jenis berkas unggahan)
         - 422: VALIDATION_ERROR (+ details per-field), OTP_INVALID, OTP_EXPIRED, CASH_INSUFFICIENT,
                BANK_ACCOUNT_NOT_FOUND (rekening simulasi tidak terdaftar/nonaktif, ONB-12),
-               BANK_ACCOUNT_HOLDER_MISMATCH (nama pemilik ≠ nama pemegang rekening simulasi, BC-03)
+               BANK_ACCOUNT_HOLDER_MISMATCH (nama/NIK pemilik ≠ data pemegang rekening simulasi, BC-03)
         - 429: RATE_LIMITED, OTP_RESEND_LIMIT, ACCOUNT_LOCKED (selalu dengan header Retry-After)
         - 500: INTERNAL_ERROR (pesan generik; detail hanya di log bersama requestId)
         - 502: UPSTREAM_ERROR (penyedia QRIS/SNAP membalas galat)
@@ -4403,6 +4403,7 @@ components:
         - PRODUCT_IMAGE_LIMIT
         - USERNAME_ALREADY_USED
         - ACCOUNT_NUMBER_ALREADY_USED
+        - NIK_ALREADY_USED
         - BANK_ACCOUNT_ALREADY_LINKED
         - FILE_TOO_LARGE
         - UNSUPPORTED_MEDIA_TYPE
@@ -4762,7 +4763,7 @@ components:
         - REJECTED
     ApplicationOwnerData:
       type: object
-      description: Data pemilik (NIK dimasking pada respons; BC-32).
+      description: Data pemilik (NIK dimasking pada respons; BC-32). Diisi otomatis dari rekening simulasi wondr saat `bankAccount.accountNumber` disimpan (ONB-12), sehingga klien tidak wajib mengirimnya.
       properties:
         name:
           type: string
@@ -5349,6 +5350,12 @@ components:
             - string
             - 'null'
           description: Nomor HP terdaftar di rekening (ONB-13).
+        nik:
+          type:
+            - string
+            - 'null'
+          description: NIK KTP nasabah, selalu termasking (BC-32). null = rekening lama tanpa data KTP.
+          example: 3201********0001
         balance:
           type: integer
         status:
@@ -5367,6 +5374,8 @@ components:
         - name
         - username
         - password
+        - nik
+        - address
       additionalProperties: false
       properties:
         name:
@@ -5391,6 +5400,15 @@ components:
           type: string
           pattern: ^08[0-9]{8,13}$
           description: Nomor HP yang terdaftar di rekening (format 08…), dicocokkan saat cek rekening sebelum registrasi (ONB-13). Disarankan diisi.
+        nik:
+          type: string
+          pattern: ^[0-9]{16}$
+          description: NIK KTP nasabah; unik antar-nasabah (409 NIK_ALREADY_USED). Saat OWNER menyimpan rekening ini di onboarding, nama, NIK, dan alamat pemilik diisi otomatis dari rekening (ONB-12).
+        address:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: Alamat sesuai KTP nasabah.
         initialBalance:
           type: integer
           minimum: 0
@@ -5447,6 +5465,17 @@ components:
             - string
             - 'null'
           description: Nomor HP terdaftar di rekening (ONB-13).
+        nik:
+          type:
+            - string
+            - 'null'
+          description: NIK KTP nasabah, selalu termasking (BC-32). null = rekening lama tanpa data KTP.
+          example: 3201********0001
+        address:
+          type:
+            - string
+            - 'null'
+          description: Alamat sesuai KTP nasabah (SIM-01).
         balance:
           type: integer
         status:
@@ -5482,6 +5511,15 @@ components:
           type: string
           pattern: ^08[0-9]{8,13}$
           description: Ubah nomor HP terdaftar (ONB-13).
+        nik:
+          type: string
+          pattern: ^[0-9]{16}$
+          description: Hanya bila rekening belum dipakai merchant (BC-03); unik (409 NIK_ALREADY_USED). Juga untuk melengkapi rekening lama.
+        address:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: Alamat sesuai KTP.
         status:
           $ref: '#/components/schemas/SimAccountStatus'
     SimAccountResetPasswordRequest:

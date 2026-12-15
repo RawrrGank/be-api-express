@@ -219,12 +219,13 @@ Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (D
 
 | Klien | Status | Rujukan |
 |---|---|---|
-| fe-backoffice | ✅ Menu Rekening Simulasi (termasuk nomor HP terdaftar) & Settlement (SUPER_ADMIN) | `fe-backoffice/src/pages/SimAccounts*.tsx`, `SettlementsPage.tsx` |
+| fe-backoffice | ✅ Menu Rekening Simulasi (termasuk nomor HP terdaftar, NIK & alamat KTP) & Settlement (SUPER_ADMIN) | `fe-backoffice/src/pages/SimAccounts*.tsx`, `SettlementsPage.tsx` |
 | fe-web | ⏳ Belum — layar Settlement masih mock | `fe-web/docs/HANDOFF-SETTLEMENT.md` |
 | fe-mobile | ⏳ Belum — tab Settlement mock, notifikasi `SETTLEMENT_SUCCESS`, galat ONB-12, cek rekening + HP pra-registrasi (ONB-13) | `fe-mobile/docs/settlement-handoff.md` |
 | wondr-qris-simulator | ⏳ Belum — halaman nasabah wondr + proxy berdaftar-putih | `wondr-qris-simulator/ITERATIONS.md` (Iterasi 6) |
 
 - **ONB-13 (15 Des 2026)**: migrasi `20261215200001__sim_accounts_phone.sql` menambah `sim_accounts.phone` (tidak unik, **bukan** `users.phone` karena `ux_users_phone` akan bentrok dengan HP OWNER saat registrasi). Respons cek minimal: nama pemegang termasking hanya bila VALID dan HP tidak terbukti beda. Seeder & backfill mengisi HP dari HP OWNER.
+- **Data KTP nasabah (15 Des 2026)**: migrasi `20261215300001__sim_accounts_kyc.sql` menambah `sim_accounts.nik_enc/nik_hash/address` (unik `ux_sim_accounts_nik`; nullable untuk rekening lama). `POST /backoffice/sim-accounts` kini **wajib** `nik` + `address` (409 `NIK_ALREADY_USED`); PATCH bisa melengkapi rekening lama, NIK terkunci bila rekening sudah dipakai merchant. `nik_hash` memakai `nikHash()` yang sama dengan `applications.owner_nik_hash`, jadi saat OWNER menyimpan `bankAccount.accountNumber` di `PUT /onboarding/application`, BE **mengisi otomatis** `owner.name`, `bankAccount.accountHolderName`, `owner.nik`, `owner.address` dari rekening (menimpa isian manual di request yang sama; BC-08 dicek pada NIK hasil salinan). Ringkasan/submit/APPROVE menolak NIK pemilik ≠ NIK rekening (422 `BANK_ACCOUNT_HOLDER_MISMATCH`, field `owner.nik`). Klien mobile tidak wajib lagi mengirim data pemilik. Seeder & backfill ikut mengisi NIK/alamat (backfill: dari pengajuan APPROVED pemilik).
 - **Migrasi data lama**: merchant yang sudah ada tidak punya rekening simulasi → jalankan `npm run sim:backfill -- --apply` setelah `npm run migrate` (dry-run tanpa `--apply`). Pengajuan SUBMITTED/IN_REVIEW dengan rekening tak terdaftar akan ditolak saat APPROVE (422) → verifikator minta revisi field `bankAccount.accountNumber`.
 - **DoD**: ✅ lint kontrak; ✅ unit `tests/unit/settlement.test.js` (22); ✅ integrasi `tests/integration/settlement.test.js` (21) — RBAC, nasabah, ONB-12, ONB-13, idempotensi paralel, jadwal 5x sehari, FAILED, SUSPENDED, isolasi 404, email & notifikasi.
 

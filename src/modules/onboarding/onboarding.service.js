@@ -76,6 +76,18 @@ const FIELD_PRESENT = {
   'bankAccount.accountHolderName': (a) => a.accountHolderName,
 };
 
+/**
+ * Data pemilik dari rekening simulasi wondr (SIM-01, ONB-12): nama pemegang → nama pemilik & nama pemilik rekening
+ * (BC-03 otomatis cocok), NIK & alamat KTP bila tercatat. NIK disalin terenkripsi apa adanya (kunci & hash sama).
+ * Data bank menimpa isian manual pada request yang sama — sumber KYC yang dipercaya.
+ */
+const ownerColumnsFromAccount = (account) => ({
+  owner_name: account.holderName,
+  account_holder_name: account.holderName,
+  ...(account.nikHash ? { owner_nik_enc: account.nikEnc, owner_nik_hash: account.nikHash } : {}),
+  ...(account.address ? { owner_address: account.address } : {}),
+});
+
 /** { owner: { name } } → [{ path: 'owner.name', value }] */
 const flattenBody = (body) =>
   Object.entries(body).flatMap(([section, fields]) =>
@@ -220,14 +232,16 @@ export const upsertMyApplication = async (authUser, body) => {
   }
   if (details.length) throw AppError.validation(details);
 
-  if (values['owner.nik']) await assertNikAvailable(nikHash(values['owner.nik']), app.id);
   // ONB-12: nomor rekening harus rekening simulasi wondr yang terdaftar, aktif, dan belum dipakai merchant lain.
-  // Kecocokan nama dicek saat ringkasan/submit (nama bisa diisi sebelum/sesudah nomor).
-  if (values['bankAccount.accountNumber']) {
-    await resolveSettlementAccount({ accountNumber: values['bankAccount.accountNumber'] });
-  }
+  // Data pemilik (nama, NIK, alamat) lalu diisi otomatis dari rekening itu, jadi OWNER tidak perlu mengetik ulang.
+  // Kecocokan nama/NIK tetap dicek saat ringkasan/submit (isian manual bisa menyusul sesudah nomor).
+  const fromAccount = values['bankAccount.accountNumber']
+    ? ownerColumnsFromAccount(await resolveSettlementAccount({ accountNumber: values['bankAccount.accountNumber'] }))
+    : {};
+  const newNikHash = fromAccount.owner_nik_hash ?? (values['owner.nik'] ? nikHash(values['owner.nik']) : null);
+  if (newNikHash) await assertNikAvailable(newNikHash, app.id);
 
-  const columns = Object.assign({}, ...entries.map((e) => FIELD_TO_COLUMNS[e.path](e.value)));
+  const columns = Object.assign({}, ...entries.map((e) => FIELD_TO_COLUMNS[e.path](e.value)), fromAccount);
   if (entries.length) await repo.updateApplicationData(app.id, columns);
   else await repo.touchApplication(app.id);
 
@@ -235,12 +249,16 @@ export const upsertMyApplication = async (authUser, body) => {
 };
 
 /**
- * ONB-12: cek rekening pencairan ke rekening simulasi wondr (terdaftar, aktif, belum dipakai, nama sama).
+ * ONB-12: cek rekening pencairan ke rekening simulasi wondr (terdaftar, aktif, belum dipakai, nama & NIK sama).
  * `conn`+`forUpdate` dipakai di dalam transaksi APPROVE. Melempar AppError BANK_ACCOUNT_*.
  */
 export const assertSettlementAccount = (app, conn, opts) =>
   resolveSettlementAccount(
-    { accountNumber: decryptField(app.bankAccountEnc), holderName: app.accountHolderName ?? '' },
+    {
+      accountNumber: decryptField(app.bankAccountEnc),
+      holderName: app.accountHolderName ?? '',
+      ownerNikHash: app.ownerNikHash ?? undefined, // NIK kosong → dilaporkan ringkasan sebagai "belum diisi"
+    },
     conn,
     opts,
   );

@@ -191,6 +191,9 @@ try {
         accountNoHash: accountNoHash(accountNumber),
         holderName: args.name,
         phone, // HP OWNER = HP terdaftar di rekening (ONB-13)
+        nikEnc: encryptField(nik), // data KTP nasabah = data pemilik pengajuan (SIM-01)
+        nikHash: nikHash(nik),
+        address: 'Jl. Merdeka No. 1, Jakarta Pusat',
         balance: 0,
         createdBy: SYSTEM_ACTOR,
       },

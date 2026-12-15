@@ -9,6 +9,11 @@ const name = () => z.string().trim().min(1, 'Nama wajib diisi').max(100, 'Nama m
 // Sama dengan aturan nomor HP registrasi OWNER (AUTH-01), agar pencocokan ONB-13 sebanding.
 export const phoneRule = () => z.string().regex(/^08[0-9]{8,13}$/, 'Nomor HP harus diawali 08 dan berisi 10–15 digit');
 
+// Data KTP nasabah (SIM-01): disalin otomatis ke data pemilik saat onboarding memakai rekening ini (ONB-12).
+const nikRule = () => z.string().regex(/^[0-9]{16}$/, 'NIK harus 16 digit angka');
+const addressRule = () =>
+  z.string().trim().min(1, 'Alamat wajib diisi').max(500, 'Alamat maksimal 500 karakter');
+
 export const dateRangeQuery = paginationQuery
   .extend({
     dateFrom: z.iso.date('Format tanggal harus YYYY-MM-DD').optional(),
@@ -34,6 +39,8 @@ export const createSimAccountBody = z.strictObject({
   password: passwordRule(),
   accountNumber: z.string().regex(/^[0-9]{10}$/, 'Nomor rekening harus 10 digit angka').optional(),
   phone: phoneRule().optional(),
+  nik: nikRule(),
+  address: addressRule(),
   initialBalance: z
     .number({ error: 'Saldo awal wajib berupa angka' })
     .int('Saldo awal harus rupiah bulat')
@@ -46,10 +53,12 @@ export const updateSimAccountBody = z
   .strictObject({
     name: name().optional(),
     phone: phoneRule().optional(),
+    nik: nikRule().optional(),
+    address: addressRule().optional(),
     status: z.enum(Object.values(SimAccountStatus)).optional(),
   })
-  .refine((b) => b.name !== undefined || b.phone !== undefined || b.status !== undefined, {
-    message: 'Isi minimal satu field (name, phone, atau status)',
+  .refine((b) => Object.values(b).some((v) => v !== undefined), {
+    message: 'Isi minimal satu field (name, phone, nik, address, atau status)',
   });
 
 export const resetSimAccountPasswordBody = z.strictObject({

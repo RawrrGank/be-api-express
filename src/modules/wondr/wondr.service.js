@@ -7,7 +7,7 @@ import { AppError } from '../../utils/app-error.js';
 import { wibDateRange } from '../../utils/datetime.js';
 import { toOffset } from '../../utils/pagination.js';
 import { hashPassword } from '../../utils/password.js';
-import { accountNoHash, encryptField } from '../../utils/sensitive.js';
+import { accountNoHash, encryptField, nikHash } from '../../utils/sensitive.js';
 import { isUniqueViolation } from '../../utils/sql.js';
 import * as authService from '../auth/auth.service.js';
 import { normalizeName } from '../onboarding/onboarding.constants.js';
@@ -22,6 +22,7 @@ import * as repo from './wondr.repository.js';
 const notFound = () => AppError.notFound('Rekening simulasi tidak ditemukan');
 const usernameTaken = () => AppError.conflict(ErrorCode.USERNAME_ALREADY_USED, 'Username sudah dipakai');
 const accountNumberTaken = () => AppError.conflict(ErrorCode.ACCOUNT_NUMBER_ALREADY_USED, 'Nomor rekening sudah terdaftar');
+const nikTaken = () => AppError.conflict(ErrorCode.NIK_ALREADY_USED, 'NIK sudah terdaftar pada nasabah lain');
 
 /** Nomor rekening simulasi 10 digit (digit pertama bukan 0). */
 export const generateAccountNumber = () =>
@@ -31,10 +32,18 @@ const MAX_GENERATE_ATTEMPTS = 5;
 
 // ---------------- Admin (SUPER_ADMIN) ----------------
 
-/** POST /backoffice/sim-accounts (SIM-01): akun NASABAH + rekening (+ mutasi saldo awal) dalam satu transaksi. */
-export const createAccount = async (actorId, { name, username, password, accountNumber, phone, initialBalance = 0 }) => {
+/**
+ * POST /backoffice/sim-accounts (SIM-01): akun NASABAH + rekening (+ mutasi saldo awal) dalam satu transaksi.
+ * NIK & alamat KTP disimpan agar onboarding OWNER terisi otomatis dari rekening ini (ONB-12).
+ */
+export const createAccount = async (
+  actorId,
+  { name, username, password, accountNumber, phone, nik, address, initialBalance = 0 },
+) => {
+  const hashedNik = nikHash(nik);
   if (await repo.usernameExists(username)) throw usernameTaken();
   if (accountNumber && (await repo.accountHashExists(accountNoHash(accountNumber)))) throw accountNumberTaken();
+  if (await repo.nikHashExists(hashedNik)) throw nikTaken();
 
   const passwordHash = await hashPassword(password);
   for (let attempt = 1; ; attempt += 1) {
@@ -52,6 +61,9 @@ export const createAccount = async (actorId, { name, username, password, account
             accountNoHash: accountNoHash(number),
             holderName: name,
             phone: phone ?? null,
+            nikEnc: encryptField(nik),
+            nikHash: hashedNik,
+            address,
             balance: initialBalance,
             createdBy: actorId,
           },
@@ -74,6 +86,7 @@ export const createAccount = async (actorId, { name, username, password, account
       return toSimAccountAdmin(await repo.findAccountById(accountId));
     } catch (err) {
       if (isUniqueViolation(err, 'UX_USERS_USERNAME')) throw usernameTaken();
+      if (isUniqueViolation(err, 'UX_SIM_ACCOUNTS_NIK')) throw nikTaken();
       if (isUniqueViolation(err, 'UX_SIM_ACCOUNTS_HASH')) {
         if (!accountNumber && attempt < MAX_GENERATE_ATTEMPTS) continue; // tabrakan nomor acak → ulangi
         throw accountNumberTaken();
@@ -83,10 +96,14 @@ export const createAccount = async (actorId, { name, username, password, account
   }
 };
 
-/** GET /backoffice/sim-accounts (SIM-02). `q` angka 10 digit juga dicocokkan ke nomor rekening (lewat hash). */
+/**
+ * GET /backoffice/sim-accounts (SIM-02). `q` angka 10 digit juga dicocokkan ke nomor rekening, 16 digit ke NIK
+ * (keduanya lewat hash).
+ */
 export const listAccounts = async ({ q, status, page, size }) => {
   const qHash = q && /^[0-9]{10}$/.test(q) ? accountNoHash(q) : null;
-  const { items, total } = await repo.listAccounts({ q, qHash, status, ...toOffset({ page, size }) });
+  const qNikHash = q && /^[0-9]{16}$/.test(q) ? nikHash(q) : null;
+  const { items, total } = await repo.listAccounts({ q, qHash, qNikHash, status, ...toOffset({ page, size }) });
   return { items: items.map(toSimAccountListItem), pageInfo: { page, size, total } };
 };
 
@@ -99,25 +116,40 @@ const requireAccount = async (accountId, conn, opts) => {
 export const getAccount = async (accountId) => toSimAccountAdmin(await requireAccount(accountId));
 
 /**
- * PATCH /backoffice/sim-accounts/{id} (SIM-03). Nama hanya bisa diubah selama belum dipakai merchant
- * (nama pemegang = nama pemilik rekening merchant, BC-03). INACTIVE → login nasabah dinonaktifkan & sesinya dicabut.
+ * PATCH /backoffice/sim-accounts/{id} (SIM-03). Nama & NIK hanya bisa diubah selama belum dipakai merchant
+ * (identitas pemegang = identitas pemilik merchant, BC-03). INACTIVE → login nasabah dinonaktifkan & sesinya dicabut.
  */
-export const updateAccount = async (accountId, { name, phone, status }) => {
+export const updateAccount = async (accountId, { name, phone, nik, address, status }) => {
+  const hashedNik = nik === undefined ? undefined : nikHash(nik);
   const account = await withTransaction(async (conn) => {
     const current = await requireAccount(accountId, conn, { forUpdate: true });
     const renaming = name !== undefined && name !== current.holderName;
-    if (renaming && current.merchantId) {
+    const changingNik = hashedNik !== undefined && hashedNik !== current.nikHash;
+    if ((renaming || changingNik) && current.merchantId) {
       throw AppError.conflict(
         ErrorCode.CONFLICT,
-        'Nama tidak bisa diubah karena rekening sudah dipakai merchant sebagai rekening pencairan (BC-03)',
+        `${renaming ? 'Nama' : 'NIK'} tidak bisa diubah karena rekening sudah dipakai merchant sebagai rekening pencairan (BC-03)`,
       );
     }
+    if (changingNik && (await repo.nikHashExists(hashedNik, accountId, conn))) throw nikTaken();
     const statusChanged = status !== undefined && status !== current.status;
-    await repo.updateAccount(
-      accountId,
-      { holderName: renaming ? name : undefined, phone, status: statusChanged ? status : undefined },
-      conn,
-    );
+    try {
+      await repo.updateAccount(
+        accountId,
+        {
+          holderName: renaming ? name : undefined,
+          phone,
+          nikEnc: changingNik ? encryptField(nik) : undefined,
+          nikHash: changingNik ? hashedNik : undefined,
+          address,
+          status: statusChanged ? status : undefined,
+        },
+        conn,
+      );
+    } catch (err) {
+      if (isUniqueViolation(err, 'UX_SIM_ACCOUNTS_NIK')) throw nikTaken();
+      throw err;
+    }
     await repo.updateNasabahUser(
       current.userId,
       {
@@ -200,11 +232,15 @@ export const checkBankAccount = async ({ accountNumber, phone }) => {
 
 /**
  * Pastikan nomor rekening adalah rekening simulasi yang terdaftar, ACTIVE, dan belum dipakai merchant lain.
- * `holderName` diisi → nama pemegang wajib sama (BC-03). `conn`+`forUpdate` dipakai saat APPROVE (QR-01)
- * agar rekening tidak berubah/ditautkan merchant lain di tengah transaksi.
+ * `holderName` diisi → nama pemegang wajib sama (BC-03). `ownerNikHash` diisi & rekening punya NIK → NIK wajib sama.
+ * `conn`+`forUpdate` dipakai saat APPROVE (QR-01) agar rekening tidak berubah/ditautkan merchant lain di tengah transaksi.
  * @returns {Promise<object>} baris rekening
  */
-export const resolveSettlementAccount = async ({ accountNumber, holderName }, conn, { forUpdate = false } = {}) => {
+export const resolveSettlementAccount = async (
+  { accountNumber, holderName, ownerNikHash },
+  conn,
+  { forUpdate = false } = {},
+) => {
   const account = accountNumber ? await repo.findAccountByHash(accountNoHash(accountNumber), conn, { forUpdate }) : null;
   if (!account || account.status !== SimAccountStatus.ACTIVE) {
     throw AppError.validation(
@@ -235,6 +271,19 @@ export const resolveSettlementAccount = async ({ accountNumber, holderName }, co
         },
       ],
       'Nama pemilik rekening tidak sama dengan nama pemegang rekening di wondr (BC-03)',
+      ErrorCode.BANK_ACCOUNT_HOLDER_MISMATCH,
+    );
+  }
+  if (ownerNikHash !== undefined && account.nikHash && ownerNikHash !== account.nikHash) {
+    throw AppError.validation(
+      [
+        {
+          field: 'owner.nik',
+          code: FieldErrorCode.INVALID_VALUE,
+          message: 'NIK pemilik tidak sama dengan NIK pemegang rekening di wondr',
+        },
+      ],
+      'NIK pemilik tidak sama dengan NIK pemegang rekening di wondr (BC-03)',
       ErrorCode.BANK_ACCOUNT_HOLDER_MISMATCH,
     );
   }

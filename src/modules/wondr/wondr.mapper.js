@@ -1,5 +1,5 @@
 import { toJakartaIso } from '../../utils/datetime.js';
-import { decryptField } from '../../utils/sensitive.js';
+import { decryptField, maskEncrypted } from '../../utils/sensitive.js';
 
 const iso = (v) => (v ? toJakartaIso(v) : null);
 
@@ -20,6 +20,7 @@ export const toSimAccountListItem = (a) => ({
   holderName: a.holderName,
   username: a.username,
   phone: a.phone ?? null,
+  nik: a.nikEnc ? maskEncrypted(a.nikEnc) : null,
   balance: a.balance,
   status: a.status,
   merchantName: a.merchantName ?? null,
@@ -34,6 +35,8 @@ export const toSimAccountAdmin = (a) => ({
   holderName: a.holderName,
   username: a.username,
   phone: a.phone ?? null,
+  nik: a.nikEnc ? maskEncrypted(a.nikEnc) : null, // selalu termasking (BC-32)
+  address: a.address ?? null,
   balance: a.balance,
   status: a.status,
   mustChangePassword: a.mustChangePassword,

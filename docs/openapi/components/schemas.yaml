@@ -242,12 +242,12 @@ ErrorCode:
     - 409: CONFLICT, INVALID_STATUS_TRANSITION, EMAIL_ALREADY_USED, PHONE_ALREADY_USED, SKU_ALREADY_USED,
            CATEGORY_NAME_ALREADY_USED, CATEGORY_NOT_EMPTY, ACTIVE_APPLICATION_EXISTS, APPLICATION_INCOMPLETE,
            DOCUMENT_NOT_REVISABLE, DOCUMENTS_NOT_REVIEWED, INSUFFICIENT_STOCK, PRODUCT_INACTIVE, PRODUCT_IMAGE_LIMIT,
-           USERNAME_ALREADY_USED, ACCOUNT_NUMBER_ALREADY_USED, BANK_ACCOUNT_ALREADY_LINKED
+           USERNAME_ALREADY_USED, ACCOUNT_NUMBER_ALREADY_USED, NIK_ALREADY_USED, BANK_ACCOUNT_ALREADY_LINKED
     - 413: FILE_TOO_LARGE
     - 415: UNSUPPORTED_MEDIA_TYPE (Content-Type request), UNSUPPORTED_FILE_TYPE (jenis berkas unggahan)
     - 422: VALIDATION_ERROR (+ details per-field), OTP_INVALID, OTP_EXPIRED, CASH_INSUFFICIENT,
            BANK_ACCOUNT_NOT_FOUND (rekening simulasi tidak terdaftar/nonaktif, ONB-12),
-           BANK_ACCOUNT_HOLDER_MISMATCH (nama pemilik ≠ nama pemegang rekening simulasi, BC-03)
+           BANK_ACCOUNT_HOLDER_MISMATCH (nama/NIK pemilik ≠ data pemegang rekening simulasi, BC-03)
     - 429: RATE_LIMITED, OTP_RESEND_LIMIT, ACCOUNT_LOCKED (selalu dengan header Retry-After)
     - 500: INTERNAL_ERROR (pesan generik; detail hanya di log bersama requestId)
     - 502: UPSTREAM_ERROR (penyedia QRIS/SNAP membalas galat)
@@ -284,6 +284,7 @@ ErrorCode:
     - PRODUCT_IMAGE_LIMIT
     - USERNAME_ALREADY_USED
     - ACCOUNT_NUMBER_ALREADY_USED
+    - NIK_ALREADY_USED
     - BANK_ACCOUNT_ALREADY_LINKED
     - FILE_TOO_LARGE
     - UNSUPPORTED_MEDIA_TYPE
@@ -454,7 +455,9 @@ GeoPoint:
 
 ApplicationOwnerData:
   type: object
-  description: Data pemilik (NIK dimasking pada respons; BC-32).
+  description: >-
+    Data pemilik (NIK dimasking pada respons; BC-32). Diisi otomatis dari rekening simulasi wondr saat
+    `bankAccount.accountNumber` disimpan (ONB-12), sehingga klien tidak wajib mengirimnya.
   properties:
     name: { type: string, example: Budi Santoso }
     nik: { type: string, description: 16 digit (ONB-02). Request=penuh; respons=termasking., example: '3201********0001' }
@@ -1312,6 +1315,7 @@ SimAccountListItem:
     holderName: { type: string }
     username: { type: string }
     phone: { type: [string, 'null'], description: Nomor HP terdaftar di rekening (ONB-13). }
+    nik: { type: [string, 'null'], description: 'NIK KTP nasabah, selalu termasking (BC-32). null = rekening lama tanpa data KTP.', example: '3201********0001' }
     balance: { type: integer }
     status: { $ref: '#/SimAccountStatus' }
     merchantName: { type: [string, 'null'], description: Nama usaha merchant yang memakai rekening ini. }
@@ -1328,6 +1332,8 @@ SimAccountAdmin:
     holderName: { type: string }
     username: { type: string }
     phone: { type: [string, 'null'], description: Nomor HP terdaftar di rekening (ONB-13). }
+    nik: { type: [string, 'null'], description: 'NIK KTP nasabah, selalu termasking (BC-32). null = rekening lama tanpa data KTP.', example: '3201********0001' }
+    address: { type: [string, 'null'], description: Alamat sesuai KTP nasabah (SIM-01). }
     balance: { type: integer }
     status: { $ref: '#/SimAccountStatus' }
     mustChangePassword: { type: boolean }
@@ -1341,7 +1347,7 @@ SimAccountAdmin:
 
 SimAccountCreateRequest:
   type: object
-  required: [name, username, password]
+  required: [name, username, password, nik, address]
   additionalProperties: false
   properties:
     name: { type: string, minLength: 1, maxLength: 100, description: Nama nasabah sekaligus nama pemegang rekening (BC-03). }
@@ -1352,6 +1358,13 @@ SimAccountCreateRequest:
     password: { type: string, minLength: 8, maxLength: 128, description: 'Password awal; huruf + angka. Wajib diganti saat login pertama.' }
     accountNumber: { type: string, pattern: '^[0-9]{10}$', description: 'Opsional; 10 digit. Kosong = dibuat otomatis.' }
     phone: { type: string, pattern: '^08[0-9]{8,13}$', description: 'Nomor HP yang terdaftar di rekening (format 08…), dicocokkan saat cek rekening sebelum registrasi (ONB-13). Disarankan diisi.' }
+    nik:
+      type: string
+      pattern: '^[0-9]{16}$'
+      description: >-
+        NIK KTP nasabah; unik antar-nasabah (409 NIK_ALREADY_USED). Saat OWNER menyimpan rekening ini di onboarding,
+        nama, NIK, dan alamat pemilik diisi otomatis dari rekening (ONB-12).
+    address: { type: string, minLength: 1, maxLength: 500, description: Alamat sesuai KTP nasabah. }
     initialBalance: { type: integer, minimum: 0, maximum: 1000000000000, default: 0, description: 'Saldo awal (dicatat sebagai mutasi OPENING_BALANCE).' }
 
 SimAccountUpdateRequest:
@@ -1361,6 +1374,8 @@ SimAccountUpdateRequest:
   properties:
     name: { type: string, minLength: 1, maxLength: 100, description: Hanya bila rekening belum dipakai merchant (SIM-03). }
     phone: { type: string, pattern: '^08[0-9]{8,13}$', description: Ubah nomor HP terdaftar (ONB-13). }
+    nik: { type: string, pattern: '^[0-9]{16}$', description: 'Hanya bila rekening belum dipakai merchant (BC-03); unik (409 NIK_ALREADY_USED). Juga untuk melengkapi rekening lama.' }
+    address: { type: string, minLength: 1, maxLength: 500, description: Alamat sesuai KTP. }
     status: { $ref: '#/SimAccountStatus' }
 
 SimAccountResetPasswordRequest:

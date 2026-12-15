@@ -3,19 +3,19 @@
 > Rencana implementasi backend yang menurunkan kontrak [`docs/openapi.yaml`](./openapi.yaml) (SSOT).
 > Dua dimensi: **milestone** (urutan/dependensi) + **track kepemilikan** (tim 2–3 orang).
 
-## Status Implementasi (per 2026-12-11)
+## Status Implementasi (per 2026-12-15)
 
 | Milestone | Status | Catatan |
 |---|---|---|
 | M0 — Fondasi | ✅ Selesai | Oracle/Redis/R2, middleware auth, util uang/WIB/crypto/QRIS, semua migrasi |
 | M1 — Auth & Identitas | ✅ Selesai | Register→OTP→login owner+kasir, refresh, logout, password reset, lockout, single-session kasir |
-| M2 — Onboarding & Verifikasi | ✅ Selesai | State machine ONB-06, KYC/KYB docs R2, backoffice review+keputusan, APPROVE atomic |
+| M2 — Onboarding & Verifikasi | ✅ Selesai | State machine ONB-06, KYC/KYB docs R2, backoffice review+keputusan, APPROVE atomic. Diperluas di M8: validasi rekening pencairan ke rekening simulasi (ONB-12) + cek rekening & HP pra-registrasi (ONB-13) |
 | M3 — Pembayaran & QRIS | ✅ Selesai | QRIS statis+dinamis, webhook SNAP HMAC/RSA, idempotensi, job expiry, Terima Pembayaran |
 | M4 — POS inti | ✅ Selesai | Katalog, stok+history, low-stock, images, CSV import, kasir full CRUD |
 | M5 — Transaksi POS | ✅ Selesai | 11/11 endpoint; discount contract DiscountInput fixed; cart validate, receipt, reports semua selesai |
 | M6 — Analitik & Notifikasi | ✅ Selesai | 4 endpoint analitik + 3 endpoint notifikasi + hooks NOTIF-01/05 (semua 7 tipe notifikasi punya emitter). Test hijau lokal (256/256, Oracle+Redis) & CI. 1 keputusan desain + 1 assertion retry ditangguhkan (bukan blocker — lihat "M6 — Status pengujian") |
 | M7 — Backoffice & Admin | ✅ Selesai | Reference module: 7 endpoint, semua mounted di /reference |
-| M8 — Simulasi rekening wondr & Settlement | ✅ Selesai (BE) | PRD 3.14: 15 endpoint baru, peran NASABAH, settlement 5x sehari (08/11/14/17/20 WIB) + manual, ONB-12, email Brevo (NOTIF-06). Test hijau lokal (299/299). Lihat "M8 — Detail" |
+| M8 — Simulasi rekening wondr & Settlement | ✅ Selesai (BE) | PRD 3.14: 15 endpoint baru, peran NASABAH, settlement 5x sehari (08/11/14/17/20 WIB) + manual, ONB-12, ONB-13, email Brevo (NOTIF-06). Test hijau lokal (299/299). Lihat bagian M8 di §5 |
 
 ### M5 — Detail endpoint
 
@@ -71,6 +71,8 @@ Catatan teknis M5:
 | Auth | JWT access 15m (HS256) + refresh opaque di tabel `SESSIONS`; Redis untuk OTP/rate-limit/lockout/idempotensi webhook |
 | Storage | Cloudflare R2 signed URL 5 menit (berkas KYC/KYB privat) |
 | Versioning | URI `/api/v1`, aditif-only dalam v1; breaking → `/api/v2` |
+| Email | Email transaksional lewat **Brevo** HTTP API (`lib/mailer.js`), fire-and-forget setelah commit; test memakai outbox in-memory |
+| Settlement | Simulasi: dana bersih dikreditkan ke rekening simulasi wondr (PRD 3.14), **5 kali sehari** pada jadwal tetap WIB 08/11/14/17/20 + tombol manual SUPER_ADMIN |
 
 ### Rekonsiliasi enum (diterapkan di M0 pada `constants/enums.js`)
 - `PaymentStatus` → `{PENDING,SUCCESS,EXPIRED,CANCELLED,NEEDS_REVIEW}` (buang `FAILED`).
@@ -93,7 +95,7 @@ Catatan teknis M5:
 | Pendukung | `NOTIFICATIONS`, `REF_BUSINESS_TYPES`, `REF_CITIES`, `REF_MDR_TARIFFS`, `REF_NOMINAL_LIMITS` |
 | Simulasi rekening & settlement (M8) | `SIM_ACCOUNTS` (FK `USERS` NASABAH), `SIM_ACCOUNT_MUTATIONS` (append-only), `SETTLEMENTS`; `MERCHANTS.settlement_account_id → SIM_ACCOUNTS` (unik), `MERCHANTS.settlement_last_run_at`, `PAYMENTS.settlement_id → SETTLEMENTS` |
 
-Integritas kunci: kolom terenkripsi `USERS/APPLICATIONS.nik`, `MERCHANTS.rekening` + kolom **hash berkunci** `nik_hash` untuk dedup (BC-35); FK `ORDERS.payment_id→PAYMENTS`, `PAYMENTS.merchant_id→MERCHANTS`, `ORDER_ITEMS.order_id→ORDERS`; history tables append-only (BC-33).
+Integritas kunci: kolom terenkripsi `USERS/APPLICATIONS.nik`, `MERCHANTS.rekening`, `SIM_ACCOUNTS.account_no_enc` + kolom **hash berkunci** `nik_hash`/`account_no_hash` untuk dedup & pencarian (BC-35/46); FK `ORDERS.payment_id→PAYMENTS`, `PAYMENTS.merchant_id→MERCHANTS`, `ORDER_ITEMS.order_id→ORDERS`; history tables append-only (BC-33).
 
 ---
 
@@ -115,9 +117,9 @@ Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (D
 
 ### M2 — Onboarding & Verifikasi `[A]`
 - **Tujuan**: siklus pengajuan sampai APPROVED.
-- **Komponen**: `/onboarding/application` (GET/PUT), `/summary`, `/submit`, berkas (upload/delete/signed-url ke R2); sisi verifikator `/backoffice/applications*` (list/detail/claim/review berkas/decision), `/backoffice/merchants*` (list, status). **APPROVE → transaksi QR-01**: merchant ACTIVE + kode/MID/NMID + QRIS statis.
+- **Komponen**: `/onboarding/application` (GET/PUT), `/summary`, `/submit`, berkas (upload/delete/signed-url ke R2); sisi verifikator `/backoffice/applications*` (list/detail/claim/review berkas/decision), `/backoffice/merchants*` (list, status). **APPROVE → transaksi QR-01**: merchant ACTIVE + kode/MID/NMID + QRIS statis + `settlement_account_id` (rekening simulasi, ONB-12 dicek ulang dengan rekening dikunci). Cek rekening + HP pra-registrasi (ONB-13) dan validasi ONB-12 dikerjakan di M8.
 - **Dependensi**: M1 (auth); util QRIS statis (M0).
-- **DoD**: state machine ONB-06 ditegakkan (transisi sah/tak sah); data terkunci pasca-SUBMITTED; dedup NIK (BC-08); uji APPROVE menghasilkan merchant+QRIS dalam 1 transaksi (atomic, rollback saat gagal).
+- **DoD**: state machine ONB-06 ditegakkan (transisi sah/tak sah); data terkunci pasca-SUBMITTED; dedup NIK (BC-08); uji APPROVE menghasilkan merchant+QRIS+tautan rekening pencairan dalam 1 transaksi (atomic, rollback saat gagal).
 
 ### M3 — Pembayaran & QRIS `[B]`
 - **Tujuan**: inti uang.
@@ -178,6 +180,11 @@ Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (D
 - **Assertion jumlah retry NOTIF-05 (3×)** — perilaku fire-and-forget (error ditelan, pemanggil tidak gagal) sudah diuji di `notifications.test.js`. Menegaskan *tepat 3× percobaan* butuh `mock.module` (`node:test`) yang pada Node 24 hanya aktif dengan flag `--experimental-test-module-mocks`. **Keputusan QA: tidak mengaktifkan flag global** (noise warning di 256 test) demi menguji detail implementasi 5 baris; properti keamanannya sudah tercakup. Revisit bila retry diberi backoff nyata.
 - **Keputusan: penjualan tunai POS tidak memicu `PAYMENT_RECEIVED`** — `createCashForOrder` tidak meng-emit `payment.succeeded` (hanya alur QRIS/webhook). Dianggap wajar (kasir sendiri yang input), **dikonfirmasi sebagai keputusan desain**, bukan bug.
 
+### M7 — Backoffice & Admin `[A]`
+- **Komponen**: `/reference/*` baca (semua) + manage SUPER_ADMIN (`business-types`, `cities`, `mdr-tariffs`); suspend/unsuspend sudah di M2.
+- **Dependensi**: M0 (tabel reference).
+- **DoD**: MDR by tanggal berlaku (QR-08/BC-41); otorisasi SUPER_ADMIN diuji.
+
 ### M8 — Simulasi rekening wondr & Settlement `[A+B]` ✅ Selesai (BE)
 
 - **Tujuan**: dana hasil QRIS "dicairkan" ke rekening simulasi wondr yang dibuat SUPER_ADMIN; OWNER melihat riwayat pencairan + email laporan; nasabah melihat saldo/mutasi di simulator (PRD 3.14).
@@ -193,6 +200,14 @@ Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (D
 | `GET /backoffice/settlements`, `POST /backoffice/settlements/run` | SUPER_ADMIN |
 | `GET /settlements`, `GET /settlements/upcoming`, `GET /settlements/{id}` | OWNER |
 
+- **Alur onboarding → settlement (terbaru)**:
+  1. SUPER_ADMIN membuat akun NASABAH + rekening simulasi (+ nomor HP terdaftar) di fe-backoffice (SIM-01).
+  2. Mobile langkah 1 pendaftaran: `POST /onboarding/bank-account/check` dengan nomor rekening + HP (ONB-13, publik) → `VALID` / `NOT_FOUND` / `ALREADY_LINKED` + `phoneMatches`.
+  3. Register → OTP → login OWNER (M1, urutan OTP mengikuti keputusan PM).
+  4. `PUT /onboarding/application`: nomor rekening dicek terdaftar, aktif, belum dipakai merchant (ONB-12); `GET …/summary` memuat masalah `bankAccount.*`.
+  5. `POST …/submit`: ONB-12 penuh, termasuk nama pemilik rekening = nama pemegang rekening simulasi (BC-03).
+  6. Verifikator APPROVE: ONB-12 diulang di dalam transaksi (rekening dikunci), merchant ACTIVE + `settlement_account_id` terisi.
+  7. Pembayaran QRIS SUCCESS → settlement pada jadwal berikutnya → kredit saldo rekening simulasi + mutasi, notifikasi `SETTLEMENT_SUCCESS` + email ke OWNER; nasabah melihat mutasi di simulator (SIM-04).
 - **Komponen**: modul `wondr` (rekening + nasabah), modul `settlement` (+ `settlement.mail.js`), `jobs/settlement.job.js` (cek tiap `SETTLEMENT_JOB_INTERVAL_SEC` = 60 detik, jadwal `SETTLEMENT_WINDOWS_WIB`; batas pembayaran otomatis = jam jadwal terakhir, manual = saat ditekan), `lib/mailer.js` → Brevo, migrasi `20261215100001__sim_accounts_settlement.sql` (runner migrasi kini mendukung blok PL/SQL yang ditutup `/`), script `npm run sim:backfill` untuk merchant lama, seeder demo ikut membuat rekening simulasi.
 - **Catatan teknis**:
   - **Anti kredit ganda (BC-42)**: per merchant satu transaksi; baris merchant `FOR UPDATE SKIP LOCKED` (instance/tombol lain → dilewati), pembayaran `FOR UPDATE` + `settlement_id IS NULL`, jumlah baris tertandai harus = jumlah pembayaran (jika tidak → rollback), unik `sim_account_mutations.settlement_id`.
@@ -213,11 +228,6 @@ Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (D
 - **Migrasi data lama**: merchant yang sudah ada tidak punya rekening simulasi → jalankan `npm run sim:backfill -- --apply` setelah `npm run migrate` (dry-run tanpa `--apply`). Pengajuan SUBMITTED/IN_REVIEW dengan rekening tak terdaftar akan ditolak saat APPROVE (422) → verifikator minta revisi field `bankAccount.accountNumber`.
 - **DoD**: ✅ lint kontrak; ✅ unit `tests/unit/settlement.test.js` (22); ✅ integrasi `tests/integration/settlement.test.js` (21) — RBAC, nasabah, ONB-12, ONB-13, idempotensi paralel, jadwal 5x sehari, FAILED, SUSPENDED, isolasi 404, email & notifikasi.
 
-### M7 — Backoffice & Admin `[A]`
-- **Komponen**: `/reference/*` baca (semua) + manage SUPER_ADMIN (`business-types`, `cities`, `mdr-tariffs`); suspend/unsuspend sudah di M2.
-- **Dependensi**: M0 (tabel reference).
-- **DoD**: MDR by tanggal berlaku (QR-08/BC-41); otorisasi SUPER_ADMIN diuji.
-
 ---
 
 ## 6. Pembagian Tim & Paralelisasi (3 track, ciut ke 2)
@@ -227,14 +237,14 @@ Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (D
 ### Track → modul & tabel
 | Track | Modul (`src/modules/`) | Tabel |
 |---|---|---|
-| **A — Identitas & Lifecycle** | `auth, onboarding, merchant, backoffice, reference` | USERS, SESSIONS, LOGIN_HISTORY, APPLICATIONS(+history,+documents), MERCHANTS(+history), REF_* |
-| **B — Uang** | `qris, payments, webhook, analytics` | QRIS_STATIC, PAYMENTS, WEBHOOK_LOG |
+| **A — Identitas & Lifecycle** | `auth, onboarding, merchant, backoffice, reference, wondr` | USERS, SESSIONS, LOGIN_HISTORY, APPLICATIONS(+history,+documents), MERCHANTS(+history), REF_*, SIM_ACCOUNTS(+mutations) |
+| **B — Uang** | `qris, payments, webhook, analytics, settlement` | QRIS_STATIC, PAYMENTS, WEBHOOK_LOG, SETTLEMENTS |
 | **C — POS** | `pos-feature, catalog, stock, cashier, orders, notifications` | CATEGORIES, PRODUCTS(+images), STOCK_HISTORY, CASHIERS, ORDERS(+items), NOTIFICATIONS |
 
 **Ciut ke 2 orang**: Dev1 = A+B, Dev2 = C+M6.
 
 ### Critical path
-`M0` → paralel (A:`M1`→`M2` · B:`M3` · C:`M4`) → `M5` (konvergensi: order = pembayaran × POS) → `M6` → `M7`.
+`M0` → paralel (A:`M1`→`M2` · B:`M3` · C:`M4`) → `M5` (konvergensi: order = pembayaran × POS) → `M6` → `M7` → `M8` (butuh onboarding M2 + pembayaran M3 + notifikasi M6).
 
 ### Bentrok file (verdict: nyaris nol)
 - **Nol**: `src/modules/<domain>/**`, `docs/openapi/**` path per owner, test per modul.
@@ -252,6 +262,7 @@ Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (D
 | 5 | `cashier` riwayat login (C) → `LOGIN_HISTORY` (A) | Baca via repo/view disepakati; skema LOGIN_HISTORY dibekukan M1 |
 | 6 | `analytics`/laporan (B/C) baca PAYMENTS↔ORDERS | M6 setelah M3 & M5 stabil |
 | 7 | Guard bersama `req.user{userId,role,merchantId}` | Dibuat M0, read-only semua |
+| 8 | `onboarding`/`backoffice` APPROVE (A) → rekening simulasi `wondr` (A) → `settlement` (B) membaca PAYMENTS | `onboardingService.assertSettlementAccount` dipakai di upsert/submit/APPROVE; settlement hanya membaca `merchants.settlement_account_id` |
 
 ### DAG task (contoh backbone; tiap task punya `Depends on`/`Blocks`)
 | Task | Depends on | Blocks |
@@ -264,6 +275,8 @@ Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (D
 | `catalog`+`stock` (C) | pos-feature | **checkout (C)** |
 | `checkout-QRIS` (C) | catalog+stock+cashier, **payments.create (B)** | refund, laporan |
 | `analytics`/laporan | PAYMENTS (B) + ORDERS (C) | — |
+| `sim-accounts` + `bank-account/check` (A) | USERS (NASABAH), migrasi M8 | ONB-12 di onboarding & APPROVE |
+| `settlement` job (B) | PAYMENTS (B), `sim-accounts` (A), notifikasi (C), mailer | riwayat settlement OWNER (mobile/web) |
 
 ### Konvensi kerja
 - Branch kecil per modul; PR lewat **gate CI** (lihat `docs/TESTING_STRATEGY.md`).
@@ -275,3 +288,4 @@ Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (D
 2. Fan-out: A `M1→M2`, B `M3` (prioritaskan `payments.createForOrder` + QRIS statis util), C `M4`.
 3. C `M5` setelah B menyerahkan interface pembayaran.
 4. `M6` lalu `M7` saat data & modul stabil.
+5. `M8` (rekening simulasi → ONB-12/13 → settlement + email), lalu klien: fe-backoffice ✅, fe-web, fe-mobile, simulator (lihat "Status klien" di M8).

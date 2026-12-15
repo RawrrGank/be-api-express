@@ -2132,7 +2132,7 @@ paths:
     get:
       operationId: listCategories
       summary: Daftar kategori
-      description: Daftar semua kategori produk milik merchant (PRD-01).
+      description: Daftar semua kategori produk milik merchant (PRD-01). OWNER & CASHIER (kasir baca saja untuk transaksi).
       tags:
         - POS - Catalog
       security:
@@ -2291,7 +2291,7 @@ paths:
     get:
       operationId: listProducts
       summary: Daftar produk
-      description: Cari nama/SKU; filter kategori & status; paginasi 20 (PRD-07).
+      description: Cari nama/SKU; filter kategori & status; paginasi 20 (PRD-07). OWNER & CASHIER (kasir baca saja untuk transaksi).
       tags:
         - POS - Catalog
       security:
@@ -2440,7 +2440,7 @@ paths:
     get:
       operationId: getProduct
       summary: Detail produk
-      description: Detail produk termasuk stok, batas stok minimum, dan foto (PRD-02).
+      description: Detail produk termasuk stok, batas stok minimum, dan foto (PRD-02). OWNER & CASHIER (kasir baca saja).
       tags:
         - POS - Catalog
       security:

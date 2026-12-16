@@ -10,8 +10,8 @@ import { AppError } from '../utils/app-error.js';
  * Terbitkan access token JWT (HS256, TTL dari env; AUTH-03).
  * `sid` = id baris SESSIONS; dipakai untuk mencabut access token sebelum kedaluwarsa (logout, AUTH-08).
  */
-export const signAccessToken = ({ userId, role, merchantId = null, sessionId = null }) =>
-  jwt.sign({ role, merchantId, ...(sessionId && { sid: sessionId }) }, env.jwt.accessSecret, {
+export const signAccessToken = ({ userId, role, merchantId = null, outletId = null, sessionId = null }) =>
+  jwt.sign({ role, merchantId, ...(role === Role.CASHIER && { outletId }), ...(sessionId && { sid: sessionId }) }, env.jwt.accessSecret, {
     algorithm: 'HS256',
     subject: userId,
     expiresIn: env.jwt.accessTtl,
@@ -51,6 +51,7 @@ export const authenticate = async (req, res, next) => {
     userId: claims.sub,
     role: claims.role,
     merchantId: claims.merchantId ?? null,
+    outletId: claims.outletId ?? null,
     sessionId: claims.sid ?? null,
   };
   next();
@@ -99,4 +100,48 @@ export const requirePosActive = async (req, res, next) => {
   if (rows[0].POS_ACTIVE !== 1) throw AppError.forbidden('Modul POS tidak aktif', ErrorCode.FORBIDDEN);
   req.merchant = { status: rows[0].STATUS, posActive: true };
   next();
+};
+
+/** Kasir hanya dapat memakai POS dari outlet penempatan pada JWT yang masih aktif. */
+export const requireOutletActive = async (req, res, next) => {
+  if (req.user?.role !== Role.CASHIER) return next();
+  if (!req.user.outletId || !req.user.merchantId) {
+    throw AppError.forbidden('Outlet kasir tidak aktif', ErrorCode.OUTLET_INACTIVE);
+  }
+  const { rows } = await query(
+    `SELECT status FROM outlets WHERE id = :outletId AND merchant_id = :merchantId`,
+    { outletId: req.user.outletId, merchantId: req.user.merchantId },
+  );
+  if (!rows.length || rows[0].STATUS !== 'ACTIVE') {
+    throw AppError.forbidden('Outlet kasir tidak aktif', ErrorCode.OUTLET_INACTIVE);
+  }
+  next();
+};
+
+/** Pilih outlet untuk transaksi baru; klaim CASHIER selalu menang atas outletId dari request. */
+export const resolveOutletId = async (
+  user,
+  requestedOutletId = null,
+  conn = null,
+  { requireActive = true } = {},
+) => {
+  if (!user?.merchantId) throw AppError.forbidden('Merchant belum aktif', ErrorCode.MERCHANT_SUSPENDED);
+  let outletId = user.role === Role.CASHIER ? user.outletId : requestedOutletId;
+  if (!outletId) {
+    const { rows } = await (conn ?? { execute: query }).execute(
+      'SELECT id FROM outlets WHERE merchant_id = :merchantId AND is_primary = 1',
+      { merchantId: user.merchantId },
+    );
+    outletId = rows[0]?.ID ?? null;
+  }
+  if (!outletId) throw AppError.notFound('Outlet utama merchant tidak ditemukan', ErrorCode.OUTLET_NOT_FOUND);
+  const { rows } = await (conn ?? { execute: query }).execute(
+    `SELECT id, status FROM outlets WHERE id = :outletId AND merchant_id = :merchantId${conn ? ' FOR UPDATE' : ''}`,
+    { outletId, merchantId: user.merchantId },
+  );
+  if (!rows.length) throw AppError.notFound('Outlet tidak ditemukan', ErrorCode.OUTLET_NOT_FOUND);
+  if (requireActive && rows[0].STATUS !== 'ACTIVE') {
+    throw AppError.conflict(ErrorCode.OUTLET_INACTIVE, 'Outlet tidak aktif untuk transaksi baru');
+  }
+  return rows[0].ID;
 };

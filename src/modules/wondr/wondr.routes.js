@@ -7,8 +7,13 @@ import {
   createSimAccountBody,
   dateRangeQuery,
   listSimAccountsQuery,
+  nasabahAccountCreateBody,
+  nasabahListQuery,
+  nasabahParams,
+  nasabahUpdateBody,
   resetSimAccountPasswordBody,
   updateSimAccountBody,
+  wondrAccountParams,
 } from './wondr.schema.js';
 
 /** Aplikasi nasabah wondr simulasi (SIM-04), di-mount pada /api/v1/wondr. Hanya NASABAH. */
@@ -16,6 +21,13 @@ const router = Router();
 router.use(authenticate, requireRole(Role.NASABAH));
 router.get('/account', controller.getMyAccount);
 router.get('/account/mutations', validate({ query: dateRangeQuery }), controller.listMyMutations);
+router.get('/accounts', controller.listMyAccounts);
+router.get('/accounts/:accountId', validate({ params: wondrAccountParams }), controller.getMyAccountById);
+router.get(
+  '/accounts/:accountId/mutations',
+  validate({ params: wondrAccountParams, query: dateRangeQuery }),
+  controller.listMyAccountMutations,
+);
 export default router;
 
 /**
@@ -30,3 +42,25 @@ adminRouter.get('/:accountId', controller.getAccount);
 adminRouter.patch('/:accountId', validate({ body: updateSimAccountBody }), controller.updateAccount);
 adminRouter.post('/:accountId/reset-password', validate({ body: resetSimAccountPasswordBody }), controller.resetPassword);
 adminRouter.get('/:accountId/mutations', validate({ query: dateRangeQuery }), controller.listAccountMutations);
+
+/** Kelola identitas nasabah dan rekening jamak (SIM-01..06), dipasang pada /backoffice/nasabah. */
+export const nasabahAdminRouter = Router();
+nasabahAdminRouter.use(requireRole(Role.SUPER_ADMIN));
+nasabahAdminRouter.get('/', validate({ query: nasabahListQuery }), controller.listNasabah);
+nasabahAdminRouter.post('/', validate({ body: createSimAccountBody }), controller.createNasabah);
+nasabahAdminRouter.get('/:userId', validate({ params: nasabahParams }), controller.getNasabah);
+nasabahAdminRouter.patch(
+  '/:userId',
+  validate({ params: nasabahParams, body: nasabahUpdateBody }),
+  controller.updateNasabah,
+);
+nasabahAdminRouter.post(
+  '/:userId/accounts',
+  validate({ params: nasabahParams, body: nasabahAccountCreateBody }),
+  controller.createNasabahAccount,
+);
+nasabahAdminRouter.post(
+  '/:userId/reset-password',
+  validate({ params: nasabahParams, body: resetSimAccountPasswordBody }),
+  controller.resetNasabahPassword,
+);

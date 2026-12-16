@@ -1,5 +1,6 @@
 import { jakartaStartOfDay, toJakartaIso } from '../../utils/datetime.js';
 import { buildRecapPdf } from '../../utils/recap-pdf.js';
+import { resolveOutletId } from '../../middlewares/auth.js';
 import * as merchantRepo from '../merchant/merchant.repository.js';
 import * as repo from './analytics.repository.js';
 
@@ -9,13 +10,18 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const daysAgo = (now, n) => new Date(jakartaStartOfDay(now).getTime() - n * DAY_MS);
 
 /** GET /analytics/revenue — dashboard: hari ini / 7 hari / 30 hari + rincian harian 7 hari. */
-export const getRevenueDashboard = async (user) => {
+const ownedOutletId = async (user, outletId) =>
+  outletId ? resolveOutletId(user, outletId, null, { requireActive: false }) : null;
+
+export const getRevenueDashboard = async (user, { outletId: requestedOutletId } = {}) => {
   const now = new Date();
+  const outletId = await ownedOutletId(user, requestedOutletId);
   // Jendela "N hari" = hari ini + (N-1) hari sebelumnya, konsisten dengan grafik 7 bar (hari-6..hari ini).
   const { agg, daily } = await repo.getRevenueSummary(user.merchantId, {
     today0: jakartaStartOfDay(now),
     since7: daysAgo(now, 6),
     since30: daysAgo(now, 29),
+    outletId,
   });
   // Isi hari-hari tanpa transaksi dengan nol agar grafik lengkap 7 hari
   const dailyMap = new Map(daily.map((d) => [d.date, d]));
@@ -37,39 +43,66 @@ export const getRevenueDashboard = async (user) => {
 };
 
 /** GET /analytics/busy-hours — distribusi jam WIB transaksi 7 hari terakhir. */
-export const getBusyHours = async (user) => {
+export const getBusyHours = async (user, { outletId: requestedOutletId } = {}) => {
+  const outletId = await ownedOutletId(user, requestedOutletId);
   const since7 = daysAgo(new Date(), 7);
-  const rows = await repo.getBusyHoursData(user.merchantId, since7);
+  const rows = await repo.getBusyHoursData(user.merchantId, since7, outletId);
   const hourMap = new Map(rows.map((r) => [r.hour, r.count]));
   const hours = Array.from({ length: 24 }, (_, h) => ({ hour: h, count: hourMap.get(h) ?? 0 }));
   return { hours };
 };
 
 /** GET /analytics/by-source — rincian per sumber dalam rentang tanggal. */
-export const getRevenueBySource = async (user, { dateFrom, dateTo }) => {
+export const getRevenueBySource = async (user, { dateFrom, dateTo, outletId: requestedOutletId }) => {
   const now = new Date();
+  const outletId = await ownedOutletId(user, requestedOutletId);
   const fromIso = dateFrom ? new Date(`${dateFrom}T00:00:00+07:00`).toISOString() : daysAgo(now, 30).toISOString();
   const toIso = dateTo ? new Date(new Date(`${dateTo}T00:00:00+07:00`).getTime() + DAY_MS).toISOString() : new Date().toISOString();
-  return repo.getSourceBreakdown(user.merchantId, fromIso, toIso);
+  return repo.getSourceBreakdown(user.merchantId, fromIso, toIso, outletId);
+};
+
+export const getRevenueByOutlet = async (user, { dateFrom, dateTo }) => {
+  const now = new Date();
+  const fromIso = dateFrom ? new Date(`${dateFrom}T00:00:00+07:00`).toISOString() : daysAgo(now, 29).toISOString();
+  const toIso = dateTo ? new Date(new Date(`${dateTo}T00:00:00+07:00`).getTime() + DAY_MS).toISOString() : now.toISOString();
+  return repo.getRevenueByOutlet(user.merchantId, fromIso, toIso);
 };
 
 /** GET /analytics/revenue/export — rekap bulanan sebagai PDF atau CSV. */
-export const exportRevenue = async (user, { month, format }) => {
+export const exportRevenue = async (user, { month, format, outletId: requestedOutletId }) => {
+  const outletId = await ownedOutletId(user, requestedOutletId);
   const [year, mo] = month.split('-').map(Number);
   const monthStart = new Date(`${month}-01T00:00:00+07:00`).toISOString();
   const monthEnd = new Date(new Date(monthStart).getTime() + daysInMonth(year, mo) * DAY_MS).toISOString();
   const monthLabel = new Date(`${month}-15T00:00:00Z`).toLocaleString('id-ID', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 
   const merchant = await merchantRepo.findMerchantById(user.merchantId);
-  const { daily, bySource, posOrders } = await repo.getMonthlyRecap(user.merchantId, { monthStart, monthEnd });
+  const [{ daily, bySource, posOrders, byOutlet }, outlet] = await Promise.all([
+    repo.getMonthlyRecap(user.merchantId, { monthStart, monthEnd, outletId }),
+    outletId ? repo.findOutletRef(user.merchantId, outletId) : null,
+  ]);
+  const outletLabel = outlet ? `${outlet.code} - ${outlet.name}` : null;
 
   if (format === 'csv') {
-    return { contentType: 'text/csv', fileName: `rekap-${month}.csv`, buffer: buildCsv(monthLabel, daily, bySource, posOrders) };
+    return {
+      contentType: 'text/csv',
+      fileName: `rekap-${month}.csv`,
+      buffer: buildCsv(monthLabel, daily, bySource, posOrders, { byOutlet, outletLabel }),
+    };
   }
   return {
     contentType: 'application/pdf',
     fileName: `rekap-${month}.pdf`,
-    buffer: buildRecapPdf({ merchantName: merchant?.businessName ?? '', month, monthLabel, daily, bySource, posOrders }),
+    buffer: buildRecapPdf({
+      merchantName: merchant?.businessName ?? '',
+      month,
+      monthLabel,
+      daily,
+      bySource,
+      posOrders,
+      byOutlet,
+      outletLabel,
+    }),
   };
 };
 
@@ -77,9 +110,10 @@ const daysInMonth = (year, month) => new Date(year, month, 0).getDate();
 
 const rupiah = (n) => `Rp ${Number(n).toLocaleString('id-ID')}`;
 
-const buildCsv = (monthLabel, daily, bySource, posOrders) => {
+const buildCsv = (monthLabel, daily, bySource, posOrders, { byOutlet = null, outletLabel = null } = {}) => {
   const lines = [
     `Rekap Revenue,${monthLabel}`,
+    ...(outletLabel ? [`Outlet,${outletLabel}`] : []),
     '',
     'Total Penerimaan,' + rupiah(daily.reduce((s, d) => s + d.total, 0)),
     'Jumlah Transaksi,' + daily.reduce((s, d) => s + d.count, 0),
@@ -94,6 +128,12 @@ const buildCsv = (monthLabel, daily, bySource, posOrders) => {
     lines.push('', 'Ringkasan Order POS', 'Metode,Total,Order');
     for (const [method, v] of Object.entries(posOrders)) {
       lines.push(`${method},${rupiah(v.total)},${v.count}`);
+    }
+  }
+  if (byOutlet) {
+    lines.push('', 'Rincian Per Outlet', 'Kode,Nama,Total,Transaksi');
+    for (const row of byOutlet) {
+      lines.push(`${row.outlet.code},${row.outlet.name},${rupiah(row.total)},${row.count}`);
     }
   }
   lines.push('', 'Rincian Harian', 'Tanggal,Total,Transaksi');

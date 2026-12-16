@@ -152,12 +152,11 @@ export const createDynamicQris = async (authUser, { amount, note, outletId }) =>
  * Antarmuka untuk checkout QRIS POS (M5, POS-04). Dipanggil DI DALAM transaksi order (conn), setelah order dibuat.
  * @returns {Promise<{paymentId, status, qrString, validityPeriod, partnerReferenceNo}>}
  */
-export const createForOrder = async (conn, { merchantId, orderId, amount, createdBy }) => {
-  const merchant = await qrisRepo.findMerchantQrisById(merchantId, conn);
+export const createForOrder = async (conn, { merchantId, outletId, orderId, amount, createdBy }) => {
+  const merchant = await qrisRepo.findOutletQrisForMerchant(merchantId, outletId, conn);
   if (!merchant) throw AppError.notFound('QRIS merchant belum tersedia');
   await assertAmountWithinLimits(amount);
-  // Checkout POS memakai outlet utama di Tahap 4; per-outlet kasir menyusul di Tahap 5.
-  const id = await insertDynamicPayment({ merchant, outletId: merchant.outletId, amount, source: PaymentSource.POS, orderId, createdBy }, conn);
+  const id = await insertDynamicPayment({ merchant, outletId, amount, source: PaymentSource.POS, orderId, createdBy }, conn);
   const payment = await repo.findPaymentById(id, conn);
   return { ...toOrderPayment(payment), partnerReferenceNo: payment.partnerReferenceNo };
 };
@@ -166,12 +165,13 @@ export const createForOrder = async (conn, { merchantId, orderId, amount, create
  * Antarmuka untuk checkout tunai POS (M5, POS-03): catatan pembayaran CASH langsung SUCCESS (BC-12);
  * tidak muncul di mutasi QRIS maupun analitik (filter method = QRIS).
  */
-export const createCashForOrder = async (conn, { merchantId, orderId, amount, createdBy }) => {
+export const createCashForOrder = async (conn, { merchantId, outletId, orderId, amount, createdBy }) => {
   const id = randomUUID();
   await repo.insertPayment(
     {
       id,
       merchantId,
+      outletId,
       orderId,
       source: PaymentSource.POS,
       method: PaymentMethod.CASH,

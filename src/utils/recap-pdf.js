@@ -21,7 +21,7 @@ const text = (t, x, y, size, bold = false) =>
 const line = (x1, y1, x2, y2) => `0.8 0.8 0.8 RG 0.5 w ${x1} ${y1} m ${x2} ${y2} l S`;
 
 /** @returns {Buffer} */
-export const buildRecapPdf = ({ merchantName, month, monthLabel, daily, bySource, posOrders }) => {
+export const buildRecapPdf = ({ merchantName, month, monthLabel, daily, bySource, posOrders, byOutlet = null, outletLabel = null }) => {
   const ops = [];
   let y = H - MARGIN - 30;
 
@@ -37,6 +37,10 @@ export const buildRecapPdf = ({ merchantName, month, monthLabel, daily, bySource
   y -= 20;
   ops.push(text(`Bulan: ${month}`, MARGIN, y, 10));
   y -= 25;
+  if (outletLabel) {
+    ops.push(text(`Outlet: ${outletLabel}`, MARGIN, y, 10));
+    y -= 20;
+  }
 
   // Total revenue
   const totalRevenue = daily.reduce((s, d) => s + d.total, 0);
@@ -69,6 +73,17 @@ export const buildRecapPdf = ({ merchantName, month, monthLabel, daily, bySource
     for (const [method, v] of Object.entries(posOrders)) {
       ops.push(text(`${method} : ${rupiah(v.total)} (${v.count} order)`, MARGIN, y, 10));
       y -= 15;
+    }
+    y -= 10;
+  }
+
+  if (byOutlet?.length) {
+    ops.push(text('Rincian Per Outlet', MARGIN, y, 11, true));
+    y -= 16;
+    for (const row of byOutlet) {
+      if (y < MARGIN + 20) break;
+      ops.push(text(`${row.outlet.code} - ${row.outlet.name}: ${rupiah(row.total)} (${row.count} trx)`, MARGIN, y, 9));
+      y -= 13;
     }
     y -= 10;
   }

@@ -52,7 +52,8 @@ export const getStockHistory = async (req, res) => {
 };
 export const listLowStock = async (req, res) => ok(res, await posService.listLowStock(req.user));
 
-export const listCashiers = async (req, res) => ok(res, await posService.listCashiers(req.user));
+export const listCashiers = async (req, res) =>
+  ok(res, await posService.listCashiers(req.user, req.validated.query));
 export const createCashier = async (req, res) => {
   const result = await posService.createCashier(req.user, req.validated.body);
   return created(res, result, `${req.baseUrl}/cashiers/${result.cashier.id}`);

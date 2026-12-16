@@ -14,6 +14,7 @@ const schema = z.object({
   JWT_ACCESS_TTL: z.coerce.number().int().positive().default(900),
   JWT_REFRESH_TTL: z.coerce.number().int().positive().default(604800),
   JWT_CASHIER_REFRESH_TTL: z.coerce.number().int().positive().default(43200),
+  CASHIER_LOGIN_REQUIRE_OUTLET: z.enum(['true', 'false']).default('false'),
 
   // Enkripsi kolom sensitif (NIK, rekening) & hash dedup (BC-32/35) — 32 byte (hex 64 / base64)
   ENCRYPTION_KEY: z.string().optional(),
@@ -127,6 +128,9 @@ export const env = {
     accessTtl: e.JWT_ACCESS_TTL,
     refreshTtl: e.JWT_REFRESH_TTL,
     cashierRefreshTtl: e.JWT_CASHIER_REFRESH_TTL,
+  },
+  auth: {
+    requireCashierOutlet: e.CASHIER_LOGIN_REQUIRE_OUTLET === 'true',
   },
   security: {
     encryptionKey: e.ENCRYPTION_KEY,

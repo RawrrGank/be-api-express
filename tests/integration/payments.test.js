@@ -197,7 +197,8 @@ describe('M3 Pembayaran & QRIS (integrasi)', { skip: !infraReady && 'Oracle/Redi
       assert.equal(tags['54'], '25000');
       assert.deepEqual(parseTlv(tags['62']), { '01': qr.partnerReferenceNo });
       const minutes = (Date.parse(qr.validityPeriod) - Date.now()) / 60000;
-      assert.ok(minutes > 14.9 && minutes <= 15, `validityPeriod ${minutes} menit`);
+      // Waktu pembuatan terjadi setelah request dimulai; beri toleransi kecil untuk latensi respons.
+      assert.ok(minutes > 14.9 && minutes <= 15.1, `validityPeriod ${minutes} menit`);
       assert.match(qr.validityPeriod, /\+07:00$/);
     });
 
@@ -411,11 +412,24 @@ describe('M3 Pembayaran & QRIS (integrasi)', { skip: !infraReady && 'Oracle/Redi
       const orderId = randomUUID();
       const payment = await withTransaction(async (conn) => {
         await conn.execute(
-          `INSERT INTO orders (id, merchant_id, cashier_user_id, order_number, status, method, gross_total, net_total)
-           VALUES (:id, :m, :u, :num, 'PENDING', 'QRIS', :amt, :amt)`,
-          { id: orderId, m: owner.merchantId, u: owner.id, num: `TRX-${runId}-${randomInt(1e6)}`, amt: amount },
+          `INSERT INTO orders (id, merchant_id, outlet_id, cashier_user_id, order_number, status, method, gross_total, net_total)
+           VALUES (:id, :m, :outletId, :u, :num, 'PENDING', 'QRIS', :amt, :amt)`,
+          {
+            id: orderId,
+            m: owner.merchantId,
+            outletId: owner.outletId,
+            u: owner.id,
+            num: `TRX-${runId}-${randomInt(1e6)}`,
+            amt: amount,
+          },
         );
-        const p = await paymentsService.createForOrder(conn, { merchantId: owner.merchantId, orderId, amount, createdBy: owner.id });
+        const p = await paymentsService.createForOrder(conn, {
+          merchantId: owner.merchantId,
+          outletId: owner.outletId,
+          orderId,
+          amount,
+          createdBy: owner.id,
+        });
         await conn.execute('UPDATE orders SET payment_id = :p WHERE id = :id', { p: p.paymentId, id: orderId });
         return p;
       });

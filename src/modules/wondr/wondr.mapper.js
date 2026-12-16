@@ -16,6 +16,7 @@ export const toSimAccount = (a) => ({
 /** components.schemas.SimAccountListItem */
 export const toSimAccountListItem = (a) => ({
   id: a.id,
+  userId: a.userId,
   accountNumber: decryptField(a.accountNoEnc),
   holderName: a.holderName,
   username: a.username,
@@ -24,6 +25,7 @@ export const toSimAccountListItem = (a) => ({
   balance: a.balance,
   status: a.status,
   merchantName: a.merchantName ?? null,
+  usedBy: a.usedBy ?? [],
   createdAt: iso(a.createdAt),
 });
 
@@ -43,6 +45,7 @@ export const toSimAccountAdmin = (a) => ({
   merchant: a.merchantId
     ? { id: a.merchantId, businessName: a.merchantName, merchantCode: a.merchantCode ?? null, status: a.merchantStatus }
     : null,
+  usedBy: a.usedBy ?? [],
   lastLoginAt: iso(a.lastLoginAt),
   createdAt: iso(a.createdAt),
   updatedAt: iso(a.updatedAt),
@@ -57,7 +60,43 @@ export const toSimMutation = (m) => ({
   description: m.description ?? null,
   settlementId: m.settlementId ?? null,
   merchantName: m.merchantName ?? null,
+  outletName: m.outletName ?? null,
+  periodStart: iso(m.periodStart),
+  periodEnd: iso(m.periodEnd),
   createdAt: iso(m.createdAt),
+});
+
+export const toNasabahListItem = (user) => ({
+  userId: user.userId,
+  name: user.name,
+  username: user.username,
+  nik: user.nikEnc ? maskEncrypted(user.nikEnc) : null,
+  phone: user.phone ?? null,
+  isActive: user.isActive,
+  accountCount: user.accountCount,
+  createdAt: iso(user.createdAt),
+});
+
+export const toNasabah = (user, accounts) => ({
+  userId: user.userId,
+  name: user.name,
+  username: user.username,
+  nik: user.nikEnc ? maskEncrypted(user.nikEnc) : null,
+  address: user.address ?? null,
+  phone: user.phone ?? null,
+  isActive: user.isActive,
+  mustChangePassword: user.mustChangePassword,
+  lastLoginAt: iso(user.lastLoginAt),
+  accounts: accounts.map((a) => ({
+    id: a.id,
+    accountNumber: decryptField(a.accountNoEnc),
+    balance: a.balance,
+    status: a.status,
+    usedBy: a.usedBy ?? [],
+    createdAt: iso(a.createdAt),
+  })),
+  createdAt: iso(user.createdAt),
+  updatedAt: iso(user.updatedAt),
 });
 
 /** "Rina Lestari" → "RI*** LE*****" (2 huruf awal tiap kata, sisanya *), untuk respons publik ONB-13. */

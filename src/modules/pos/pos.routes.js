@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { Role } from '../../constants/enums.js';
-import { authenticate, requireMerchantActive, requirePosActive, requireRole } from '../../middlewares/auth.js';
+import { authenticate, requireMerchantActive, requireOutletActive, requirePosActive, requireRole } from '../../middlewares/auth.js';
 import { singleFileUpload } from '../../middlewares/upload.js';
 import { validate } from '../../middlewares/validate.js';
 import * as controller from './pos.controller.js';
@@ -28,12 +28,13 @@ import {
   stockAdjustBody,
   categoryIdParams,
   cashierIdParams,
+  cashierListQuery,
 } from './pos.schema.js';
 
 const router = Router();
 
 // authenticate + requireMerchantActive berlaku untuk semua route
-router.use(authenticate, requireMerchantActive);
+router.use(authenticate, requireMerchantActive, requireOutletActive);
 
 // === Orders — OWNER + CASHIER ===
 router.post('/cart/validate', requireRole(Role.OWNER, Role.CASHIER), requirePosActive, validate({ body: cartValidateBody }), controller.validateCart);
@@ -107,7 +108,7 @@ router.get(
 );
 router.get('/stock/low', controller.listLowStock);
 
-router.get('/cashiers', controller.listCashiers);
+router.get('/cashiers', validate({ query: cashierListQuery }), controller.listCashiers);
 router.post('/cashiers', validate({ body: cashierCreateBody }), controller.createCashier);
 router.get('/cashiers/:cashierId', validate({ params: cashierIdParams }), controller.getCashier);
 router.patch(

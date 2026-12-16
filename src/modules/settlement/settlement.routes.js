@@ -3,7 +3,12 @@ import { Role } from '../../constants/enums.js';
 import { authenticate, requireRole } from '../../middlewares/auth.js';
 import { validate } from '../../middlewares/validate.js';
 import * as controller from './settlement.controller.js';
-import { listAllSettlementsQuery, listMySettlementsQuery, runSettlementBody } from './settlement.schema.js';
+import {
+  listAllSettlementsQuery,
+  listMySettlementsQuery,
+  runSettlementBody,
+  upcomingSettlementQuery,
+} from './settlement.schema.js';
 
 /**
  * Riwayat pencairan dana OWNER (STL-04), di-mount pada /api/v1/settlements.
@@ -12,7 +17,7 @@ import { listAllSettlementsQuery, listMySettlementsQuery, runSettlementBody } fr
 const router = Router();
 router.use(authenticate, requireRole(Role.OWNER));
 router.get('/', validate({ query: listMySettlementsQuery }), controller.listMine);
-router.get('/upcoming', controller.getUpcoming);
+router.get('/upcoming', validate({ query: upcomingSettlementQuery }), controller.getUpcoming);
 router.get('/:settlementId', controller.getMine);
 export default router;
 

@@ -176,13 +176,11 @@ describe('rekening simulasi — skema & util (SIM-01/03, BC-46)', () => {
     for (const body of bad) assert.equal(wondrSchema.createSimAccountBody.safeParse(body).success, false, JSON.stringify(body));
   });
 
-  it('updateSimAccountBody wajib minimal satu field; status hanya ACTIVE/INACTIVE', () => {
+  it('updateSimAccountBody hanya mengubah status rekening; profil dikelola di endpoint nasabah', () => {
     assert.equal(wondrSchema.updateSimAccountBody.safeParse({}).success, false);
     assert.equal(wondrSchema.updateSimAccountBody.safeParse({ status: 'CLOSED' }).success, false);
     assert.equal(wondrSchema.updateSimAccountBody.safeParse({ status: 'INACTIVE' }).success, true);
-    assert.equal(wondrSchema.updateSimAccountBody.safeParse({ nik: '3201234567890001' }).success, true);
-    assert.equal(wondrSchema.updateSimAccountBody.safeParse({ address: 'Jl. Baru' }).success, true);
-    assert.equal(wondrSchema.updateSimAccountBody.safeParse({ nik: '12' }).success, false);
+    assert.equal(wondrSchema.updateSimAccountBody.safeParse({ status: 'ACTIVE', nik: '3201234567890001' }).success, false);
   });
 
   it('runSettlementBody: merchantId opsional UUID; listMySettlementsQuery menolak dateTo < dateFrom', () => {
@@ -204,7 +202,9 @@ describe('cek rekening pra-registrasi (ONB-13)', () => {
     const base = { name: 'Budi', username: 'budi', password: 'rahasia123', nik: '3201234567890001', address: 'Jl. Merdeka 1' };
     assert.equal(wondrSchema.createSimAccountBody.safeParse({ ...base, phone: '081234567890' }).success, true);
     assert.equal(wondrSchema.createSimAccountBody.safeParse({ ...base, phone: '12' }).success, false);
-    assert.equal(wondrSchema.updateSimAccountBody.safeParse({ phone: '081234567890' }).success, true);
+    assert.equal(wondrSchema.nasabahUpdateBody.safeParse({ phone: '081234567890' }).success, true);
+    assert.equal(wondrSchema.nasabahUpdateBody.safeParse({ phone: '12' }).success, false);
+    assert.equal(wondrSchema.updateSimAccountBody.safeParse({ status: 'ACTIVE', phone: '081234567890' }).success, false);
   });
 });
 

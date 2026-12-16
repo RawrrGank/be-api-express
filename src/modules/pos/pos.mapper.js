@@ -59,6 +59,9 @@ export const toCashier = (cashier) => ({
   active: cashier.active,
   lastLoginAt: iso(cashier.lastLoginAt),
   createdAt: iso(cashier.createdAt),
+  outlet: cashier.outletId
+    ? { id: cashier.outletId, code: cashier.outletCode, name: cashier.outletName, status: cashier.outletStatus }
+    : null,
 });
 
 export const toCashierLoginHistoryItem = (item) => ({
@@ -85,6 +88,9 @@ export const toOrder = ({ order, items }) => ({
   orderNumber: order.orderNumber,
   cashierId: order.cashierUserId ?? null,
   cashierName: order.cashierName ?? null,
+  outlet: order.outletId
+    ? { id: order.outletId, code: order.outletCode, name: order.outletName }
+    : null,
   status: order.status,
   method: order.method,
   grossTotal: Number(order.grossTotal),
@@ -117,4 +123,5 @@ export const toOrderListItem = (item) => ({
   netTotal: Number(item.netTotal),
   cashierName: item.cashierName ?? null,
   createdAt: iso(item.createdAt),
+  outlet: item.outletId ? { id: item.outletId, code: item.outletCode, name: item.outletName } : null,
 });

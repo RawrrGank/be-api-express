@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { env } from '../../config/env.js';
 import { OtpPurpose } from '../../constants/enums.js';
 
 // Skema request modul auth, mengikuti components.schemas (B1 Auth) di docs/openapi/components/schemas.yaml.
@@ -45,9 +46,19 @@ export const loginBody = z.strictObject({
 export const cashierLoginBody = z.strictObject({
   username: z.string().trim().toLowerCase().min(1, 'Username wajib diisi').max(50),
   password: z.string().min(1, 'Password wajib diisi').max(128),
+  outletCode: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(/^[a-z0-9]{4}-[0-9]{2}$/, 'Kode outlet tidak valid')
+    .optional()
+    .refine((value) => !env.auth.requireCashierOutlet || Boolean(value), 'Kode outlet wajib diisi'),
 });
 
-export const nasabahLoginBody = cashierLoginBody;
+export const nasabahLoginBody = z.strictObject({
+  username: z.string().trim().toLowerCase().min(1, 'Username wajib diisi').max(50),
+  password: z.string().min(1, 'Password wajib diisi').max(128),
+});
 
 export const refreshBody = z.strictObject({
   refreshToken: z.string().min(1, 'Refresh token wajib diisi').max(200),

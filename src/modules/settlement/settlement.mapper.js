@@ -19,6 +19,7 @@ export const toSettlementListItem = (s) => ({
   accountHolderName: s.accountHolderName ?? null,
   failureReason: s.failureReason ?? null,
   createdAt: iso(s.createdAt),
+  outlet: s.outlet ?? null,
 });
 
 /** components.schemas.Settlement */

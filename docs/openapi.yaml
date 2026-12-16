@@ -1685,7 +1685,9 @@ paths:
       summary: Tambah akun & rekening nasabah simulasi (deprecated)
       deprecated: true
       description: >-
-        DEPRECATED (M9) — alias `POST /backoffice/nasabah` (body & respons sama). Jika NIK sudah terdaftar → 409 NIK_ALREADY_USED;
+        DEPRECATED (M9) — gunakan `POST /backoffice/nasabah` untuk membuat nasabah dan rekening pertama.
+        Body permintaan tetap sama; respons mempertahankan bentuk rekening lama untuk kompatibilitas klien.
+        Jika NIK sudah terdaftar → 409 NIK_ALREADY_USED;
         tambahkan rekening lewat `POST /backoffice/nasabah/{userId}/accounts` (SIM-06).
         Membuat akun NASABAH + rekening simulasi seolah-olah nasabah sudah punya rekening BNI (SIM-01). Nomor rekening
         dibuat otomatis bila kosong. Saldo awal > 0 dicatat sebagai mutasi OPENING_BALANCE. Hanya SUPER_ADMIN.

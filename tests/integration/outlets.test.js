@@ -1,9 +1,9 @@
-// Uji integrasi M9 multi-outlet — endpoint baca (OUT-02/05/08). Oracle + Redis nyata.
-// Tahap 3b (mesin perubahan-OTP) akan menambah blok test POST/DELETE /outlets/changes di file ini.
+// Uji integrasi M9 multi-outlet — endpoint baca, perubahan-OTP, dan login kasir per outlet.
 import { randomInt, randomUUID } from 'node:crypto';
 
 const h = await import('../helpers/integration.js');
 const { api, cleanupUsers, closeInfra, createSimAccount, createUser, initInfra, query, randomNik, uniq } = h;
+const { hashPassword } = await import('../../src/utils/password.js');
 
 const { default: assert } = await import('node:assert/strict');
 const { after, describe, it } = await import('node:test');
@@ -270,5 +270,48 @@ describe('M9 multi-outlet — endpoint baca (integrasi)', { skip: !infraReady &&
     const res = await api(m.token).post(`/outlets/changes/${req.body.data.changeId}/confirm`).send({ otp });
     assert.equal(res.status, 409);
     assert.equal(res.body.error.code, 'OUTLET_CHANGE_CONFLICT');
+  });
+
+  // ---------------- Login kasir dengan outletCode (M9: AUTH-08, CSH-04) ----------------
+
+  /** Kasir ditempatkan di outlet tertentu (outlet_id di-set lewat SQL, tanpa OTP). */
+  const createCashierForOutlet = async (merchantId, outletId) => {
+    const cashierId = randomUUID();
+    const username = `csh${uniq()}`.toLowerCase();
+    await query(
+      `INSERT INTO users (id, merchant_id, outlet_id, role, name, username, password_hash, is_verified, is_active, must_change_password)
+       VALUES (:id, :merchantId, :outletId, 'CASHIER', 'Kasir Uji', :username, :hash, 1, 1, 0)`,
+      { id: cashierId, merchantId, outletId, username, hash: await hashPassword('kasir12345') },
+    );
+    createdUserIds.add(cashierId);
+    return { username, password: 'kasir12345' };
+  };
+
+  it('M9: login kasir outletCode benar → 200, user.outletId terisi (CSH-04)', async () => {
+    const m = await approvedMerchantWithOutlet();
+    await query('UPDATE merchants SET pos_active = 1 WHERE id = :id', { id: m.merchantId });
+    const c = await createCashierForOutlet(m.merchantId, m.outletId);
+    const res = await api().post('/auth/cashier/login').send({ username: c.username, password: c.password, outletCode: `${m.code}-01` });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.data.user.outletId, m.outletId);
+  });
+
+  it('M9: login kasir outletCode salah → 401 INVALID_CREDENTIALS + dihitung lockout (AUTH-08)', async () => {
+    const m = await approvedMerchantWithOutlet();
+    await query('UPDATE merchants SET pos_active = 1 WHERE id = :id', { id: m.merchantId });
+    const c = await createCashierForOutlet(m.merchantId, m.outletId);
+    const wrong = await api().post('/auth/cashier/login').send({ username: c.username, password: c.password, outletCode: 'wxyz-99' });
+    assert.equal(wrong.status, 401);
+    assert.equal(wrong.body.error.code, 'INVALID_CREDENTIALS');
+  });
+
+  it('M9: login kasir outlet INACTIVE → 403 OUTLET_INACTIVE (CSH-04)', async () => {
+    const m = await approvedMerchantWithOutlet();
+    await query('UPDATE merchants SET pos_active = 1 WHERE id = :id', { id: m.merchantId });
+    await query("UPDATE outlets SET status = 'INACTIVE' WHERE id = :id", { id: m.outletId });
+    const c = await createCashierForOutlet(m.merchantId, m.outletId);
+    const res = await api().post('/auth/cashier/login').send({ username: c.username, password: c.password, outletCode: `${m.code}-01` });
+    assert.equal(res.status, 403);
+    assert.equal(res.body.error.code, 'OUTLET_INACTIVE');
   });
 });

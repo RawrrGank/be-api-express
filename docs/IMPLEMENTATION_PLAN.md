@@ -16,7 +16,7 @@
 | M6 — Analitik & Notifikasi | ✅ Selesai | 4 endpoint analitik + 3 endpoint notifikasi + hooks NOTIF-01/05 (semua 7 tipe notifikasi punya emitter). Test hijau lokal (256/256, Oracle+Redis) & CI. 1 keputusan desain + 1 assertion retry ditangguhkan (bukan blocker — lihat "M6 — Status pengujian") |
 | M7 — Backoffice & Admin | ✅ Selesai | Reference module: 7 endpoint, semua mounted di /reference |
 | M8 — Simulasi rekening wondr & Settlement | ✅ Selesai (BE) | PRD 3.14: 15 endpoint baru, peran NASABAH, settlement 5x sehari (08/11/14/17/20 WIB) + manual, ONB-12, ONB-13, email Brevo (NOTIF-06). Test hijau lokal (299/299). Lihat bagian M8 di §5 |
-| M9 — Multi-outlet & nasabah multi-rekening | 🚧 Kontrak selesai (16 Des 2026), implementasi belum | PRD v2.2 §3.15 + revisi 3.14: outlet (NMID/QRIS/rekening per outlet), OTP email untuk perubahan outlet, filter per outlet, kasir per outlet + login kode outlet, nasabah → banyak rekening, settlement per outlet. Kontrak OpenAPI terbit (18 operation baru, 122 total, lint bersih); Prism mock siap untuk FE. Berikutnya: migrasi + backfill. Lihat bagian M9 di §5 |
+| M9 — Multi-outlet & nasabah multi-rekening | ✅ Backend selesai & diverifikasi; rollout data & klien pending | PRD v2.2 §3.15 + revisi 3.14: outlet, OTP email, filter/isolasi, kasir per outlet (termasuk bug login-kasir diperbaiki 16 Des), nasabah multi-rekening, dan settlement per outlet. Migrasi aditif dan backfill tersedia; jalankan backfill + aktifkan `CASHIER_LOGIN_REQUIRE_OUTLET` saat klien siap. Lihat bagian M9 di §5 |
 
 ### M5 — Detail endpoint
 
@@ -232,7 +232,17 @@ Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (D
 - **Migrasi data lama**: merchant yang sudah ada tidak punya rekening simulasi → jalankan `npm run sim:backfill -- --apply` setelah `npm run migrate` (dry-run tanpa `--apply`). Pengajuan SUBMITTED/IN_REVIEW dengan rekening tak terdaftar akan ditolak saat APPROVE (422) → verifikator minta revisi field `bankAccount.accountNumber`.
 - **DoD**: ✅ lint kontrak; ✅ unit `tests/unit/settlement.test.js` (22); ✅ integrasi `tests/integration/settlement.test.js` (21) — RBAC, nasabah, ONB-12, ONB-13, idempotensi paralel, jadwal 5x sehari, FAILED, SUSPENDED, isolasi 404, email & notifikasi.
 
-### M9 — Multi-outlet & nasabah multi-rekening `[A+B+C]` 🚧 Kontrak selesai
+### M9 — Multi-outlet & nasabah multi-rekening `[A+B+C]` ✅ Backend implemented
+
+- **Status implementasi backend** (diperbarui 16 Des 2026):
+  - ✅ Modul outlet dan perubahan OTP; login kasir/POS terikat outlet; routing QRIS, pembayaran, analytics, laporan POS, dan settlement menggunakan konteks outlet.
+  - ✅ Profil nasabah terpisah dari rekening, API multi-rekening, serta alias endpoint rekening lama yang mempertahankan bentuk respons legacy.
+  - ✅ Migrasi aditif, backfill outlet dry-run/apply, tes integrasi backfill, dan tes regresi lintas-domain tersedia.
+  - ✅ **Bug kritis login kasir diperbaiki**: `outletCode` di schema dikonversi ke huruf kecil (`.toLowerCase()`) agar cocok dengan kode outlet yang disimpan huruf kecil (`k7q2-01`). Sebelumnya `.toUpperCase()` membuat setiap perbandingan selalu gagal. Regex Zod diperketat ke `^[a-z0-9]{4}-[0-9]{2}$` sesuai kontrak. Tes regresi unit + integrasi (kode benar/salah/outlet INACTIVE) ditambahkan ke `auth.test.js` dan `outlets.test.js`.
+  - ✅ **Kontrak diperbarui**: `SimAccountStatus` di `schemas.yaml` diperbaiki — deskripsi "nasabah tidak bisa login" dihapus (SIM-03 v2.2 melepas gate itu); `findSimAccountStatus` (dead export) dihapus dari `auth.repository.js`.
+  - ✅ Verifikasi lokal terakhir: `npm test` (seluruh suite), `npm run lint`, dan `npm run lint:api` lulus.
+  - ⏳ Belum diterapkan ke data produksi/shared: jalankan dry-run `npm run outlet:backfill`, periksa semua merchant yang diblokir, lalu jalankan `npm run outlet:backfill -- --apply` saat cutover yang disetujui. Migrasi constraint final (`outlet_id NOT NULL`) belum dibuat; tambahkan dan terapkan hanya setelah backfill target diverifikasi.
+  - ⏳ Handoff dan rilis klien tetap terpisah dari repository backend. `CASHIER_LOGIN_REQUIRE_OUTLET` masih `false` secara default untuk masa transisi; aktifkan setelah klien mengirim `outletCode`.
 
 - **Tujuan**: PRD v2.2 — merchant punya beberapa outlet; NMID/QRIS statis/rekening pencairan/kasir per outlet; dashboard, mutasi, laporan, dan settlement bisa difilter per outlet; setiap perubahan outlet dikonfirmasi OTP email; satu nasabah simulasi punya banyak rekening.
 - **Keputusan (15 Des 2026)** — rinci di PRD §5:
@@ -320,7 +330,7 @@ Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (D
 | fe-backoffice | Menu Rekening Simulasi → Nasabah (detail + banyak rekening, tambah rekening), filter outlet di Settlement | `fe-backoffice/docs/HANDOFF-NASABAH-MULTI-REKENING.md` |
 | wondr-qris-simulator | Pemilih rekening di halaman nasabah (Iterasi 6/7); QR statis per outlet tetap via NMID | `wondr-qris-simulator/ITERATIONS.md` (Iterasi 7) |
 
-- **DoD**: kontrak lulus `lint:api` & di-bundle; migrasi up/down + backfill dry-run/apply teruji di data seed; unit: generator kode outlet & NMID, hash payload perubahan, ringkasan settlement per outlet, digest email; integrasi `tests/integration/outlets.test.js` + perluasan `settlement`, `auth`, `pos`, `analytics` (lihat `docs/TESTING_STRATEGY.md` baris M9); seluruh test lama tetap hijau dengan merchant satu outlet.
+- **DoD implementasi backend**: kontrak lulus `lint:api`; migrasi aditif dan backfill dry-run/apply teruji pada data uji; unit mencakup generator, payload perubahan, settlement per outlet, dan digest; integrasi mencakup outlet, nasabah, auth/POS, pembayaran, analytics, dan settlement; seluruh suite lama tetap hijau untuk merchant satu outlet. **Gate rilis data**: jalankan backfill di lingkungan target, selesaikan merchant yang diblokir, verifikasi hasil, lalu rilis constraint `outlet_id NOT NULL` terpisah dan koordinasikan klien.
 
 ---
 

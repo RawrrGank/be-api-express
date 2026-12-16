@@ -11,7 +11,15 @@ import { accountNoHash, encryptField, nikHash } from '../../utils/sensitive.js';
 import { isUniqueViolation } from '../../utils/sql.js';
 import * as authService from '../auth/auth.service.js';
 import { normalizeName } from '../onboarding/onboarding.constants.js';
-import { maskHolderName, toSimAccount, toSimAccountAdmin, toSimAccountListItem, toSimMutation } from './wondr.mapper.js';
+import {
+  maskHolderName,
+  toNasabah,
+  toNasabahListItem,
+  toSimAccount,
+  toSimAccountAdmin,
+  toSimAccountListItem,
+  toSimMutation,
+} from './wondr.mapper.js';
 import * as repo from './wondr.repository.js';
 
 /**
@@ -43,7 +51,7 @@ export const createAccount = async (
   const hashedNik = nikHash(nik);
   if (await repo.usernameExists(username)) throw usernameTaken();
   if (accountNumber && (await repo.accountHashExists(accountNoHash(accountNumber)))) throw accountNumberTaken();
-  if (await repo.nikHashExists(hashedNik)) throw nikTaken();
+  if (await repo.profileNikHashExists(hashedNik)) throw nikTaken();
 
   const passwordHash = await hashPassword(password);
   for (let attempt = 1; ; attempt += 1) {
@@ -111,7 +119,14 @@ export const listAccounts = async ({ q, status, page, size }) => {
   const qHash = q && /^[0-9]{10}$/.test(q) ? accountNoHash(q) : null;
   const qNikHash = q && /^[0-9]{16}$/.test(q) ? nikHash(q) : null;
   const { items, total } = await repo.listAccounts({ q, qHash, qNikHash, status, ...toOffset({ page, size }) });
-  return { items: items.map(toSimAccountListItem), pageInfo: { page, size, total } };
+  const usage = await repo.listAccountOutletUsages(items.map((item) => item.id));
+  const itemsWithUsage = items.map((item) => ({
+    ...item,
+    usedBy: usage
+      .filter((u) => u.accountId === item.id)
+      .map(({ merchantName, outletName, outletCode }) => ({ merchantName, outletName, outletCode })),
+  }));
+  return { items: itemsWithUsage.map(toSimAccountListItem), pageInfo: { page, size, total } };
 };
 
 const requireAccount = async (accountId, conn, opts) => {
@@ -123,55 +138,14 @@ const requireAccount = async (accountId, conn, opts) => {
 export const getAccount = async (accountId) => toSimAccountAdmin(await requireAccount(accountId));
 
 /**
- * PATCH /backoffice/sim-accounts/{id} (SIM-03). Nama & NIK hanya bisa diubah selama belum dipakai merchant
- * (identitas pemegang = identitas pemilik merchant, BC-03). INACTIVE → login nasabah dinonaktifkan & sesinya dicabut.
+ * PATCH /backoffice/sim-accounts/{id} (SIM-03, deprecated): account status stays separate from nasabah login status.
  */
-export const updateAccount = async (accountId, { name, phone, nik, address, status }) => {
-  const hashedNik = nik === undefined ? undefined : nikHash(nik);
-  const account = await withTransaction(async (conn) => {
+export const updateAccount = async (accountId, { status }) => {
+  await withTransaction(async (conn) => {
     const current = await requireAccount(accountId, conn, { forUpdate: true });
-    const renaming = name !== undefined && name !== current.holderName;
-    const changingNik = hashedNik !== undefined && hashedNik !== current.nikHash;
-    if ((renaming || changingNik) && current.merchantId) {
-      throw AppError.conflict(
-        ErrorCode.CONFLICT,
-        `${renaming ? 'Nama' : 'NIK'} tidak bisa diubah karena rekening sudah dipakai merchant sebagai rekening pencairan (BC-03)`,
-      );
-    }
-    if (changingNik && (await repo.nikHashExists(hashedNik, accountId, conn))) throw nikTaken();
-    const statusChanged = status !== undefined && status !== current.status;
-    try {
-      await repo.updateAccount(
-        accountId,
-        {
-          holderName: renaming ? name : undefined,
-          phone,
-          nikEnc: changingNik ? encryptField(nik) : undefined,
-          nikHash: changingNik ? hashedNik : undefined,
-          address,
-          status: statusChanged ? status : undefined,
-        },
-        conn,
-      );
-    } catch (err) {
-      if (isUniqueViolation(err, 'UX_SIM_ACCOUNTS_NIK')) throw nikTaken();
-      throw err;
-    }
-    await repo.updateNasabahUser(
-      current.userId,
-      {
-        name: renaming ? name : undefined,
-        isActive: statusChanged ? status === SimAccountStatus.ACTIVE : undefined,
-      },
-      conn,
-    );
-    return current;
+    if (status !== current.status) await repo.updateAccount(accountId, { status }, conn);
   });
-
-  if (status === SimAccountStatus.INACTIVE && account.status !== SimAccountStatus.INACTIVE) {
-    await authService.revokeAllSessions(account.userId, RevokeReason.ACCOUNT_DISABLED);
-  }
-  return toSimAccountAdmin(await repo.findAccountById(accountId));
+  return toSimAccountAdmin(await withAccountUsages(await repo.findAccountById(accountId)));
 };
 
 /** POST /backoffice/sim-accounts/{id}/reset-password (SIM-03): wajib ganti saat login berikutnya; sesi dicabut. */
@@ -194,7 +168,7 @@ export const listAccountMutations = async (accountId, { dateFrom, dateTo, page, 
 // ---------------- Nasabah (SIM-04) ----------------
 
 const requireMyAccount = async (authUser) => {
-  const account = await repo.findAccountByUserId(authUser.userId);
+  const account = (await repo.listAccountsForUser(authUser.userId))[0];
   if (!account) throw notFound();
   return account;
 };
@@ -207,6 +181,175 @@ export const listMyMutations = async (authUser, { dateFrom, dateTo, page, size }
   const account = await requireMyAccount(authUser);
   const { items, total } = await repo.listMutations({
     accountId: account.id,
+    ...wibDateRange({ dateFrom, dateTo }),
+    ...toOffset({ page, size }),
+  });
+  return { items: items.map(toSimMutation), pageInfo: { page, size, total } };
+};
+
+// ---------------- Nasabah multi-rekening (M9 / SIM-01..06) ----------------
+
+const withAccountUsages = async (account) => {
+  if (!account) return account;
+  const usage = await repo.listAccountOutletUsages([account.id]);
+  return {
+    ...account,
+    usedBy: usage.map(({ merchantName, outletName, outletCode }) => ({ merchantName, outletName, outletCode })),
+  };
+};
+
+const nasabahAccounts = async (userId) => {
+  const accounts = await repo.listAccountsForUser(userId);
+  const usage = await repo.listAccountOutletUsages(accounts.map((account) => account.id));
+  return accounts.map((account) => ({
+    ...account,
+    usedBy: usage
+      .filter((item) => item.accountId === account.id)
+      .map(({ merchantName, outletName, outletCode }) => ({ merchantName, outletName, outletCode })),
+  }));
+};
+
+export const listNasabah = async ({ q, isActive, page, size }) => {
+  const qHash = q && /^[0-9]{10}$/.test(q) ? accountNoHash(q) : null;
+  const qNikHash = q && /^[0-9]{16}$/.test(q) ? nikHash(q) : null;
+  const { items, total } = await repo.listNasabah({ q, qHash, qNikHash, isActive, ...toOffset({ page, size }) });
+  return { items: items.map(toNasabahListItem), pageInfo: { page, size, total } };
+};
+
+export const getNasabah = async (userId) => {
+  const user = await repo.findNasabahById(userId);
+  if (!user) throw notFound();
+  return toNasabah(user, await nasabahAccounts(userId));
+};
+
+export const createNasabah = async (actorId, payload) => {
+  const account = await createAccount(actorId, payload);
+  return getNasabah(account.userId);
+};
+
+export const updateNasabah = async (userId, payload) => {
+  let wasActive = false;
+  let deactivate = false;
+  await withTransaction(async (conn) => {
+    const user = await repo.findNasabahById(userId, conn, { forUpdate: true });
+    if (!user) throw notFound();
+    await repo.ensureNasabahProfile(userId, conn);
+    const current = await repo.findNasabahById(userId, conn);
+    wasActive = current.isActive;
+
+    const nameChanged = payload.name !== undefined && payload.name !== current.name;
+    const nextNikHash = payload.nik === undefined ? undefined : nikHash(payload.nik);
+    const nikChanged = nextNikHash !== undefined && nextNikHash !== current.nikHash;
+    if ((nameChanged || nikChanged) && (await repo.accountUsesOutlet(userId, conn))) {
+      throw AppError.conflict(
+        ErrorCode.CONFLICT,
+        'Nama atau NIK tidak bisa diubah karena rekening nasabah sedang dipakai outlet (BC-03)',
+      );
+    }
+    if (nikChanged && (await repo.profileNikHashExists(nextNikHash, userId, conn))) throw nikTaken();
+
+    try {
+      await repo.updateNasabahProfile(
+        userId,
+        {
+          nikEnc: nikChanged ? encryptField(payload.nik) : undefined,
+          nikHash: nikChanged ? nextNikHash : undefined,
+          address: payload.address,
+          phone: payload.phone,
+        },
+        conn,
+      );
+    } catch (err) {
+      if (isUniqueViolation(err, 'UX_NASABAH_PROFILES_NIK')) throw nikTaken();
+      throw err;
+    }
+    if (nameChanged) {
+      await repo.updateNasabahUser(userId, { name: payload.name }, conn);
+      await repo.updateAccountHolderNames(userId, payload.name, conn);
+    }
+    if (payload.isActive !== undefined && payload.isActive !== current.isActive) {
+      await repo.updateNasabahUser(userId, { isActive: payload.isActive }, conn);
+      deactivate = wasActive && !payload.isActive;
+    }
+  });
+  if (deactivate) await authService.revokeAllSessions(userId, RevokeReason.ACCOUNT_DISABLED);
+  return getNasabah(userId);
+};
+
+export const createNasabahAccount = async (actorId, userId, { accountNumber, initialBalance = 0 }) => {
+  let accountId;
+  for (let attempt = 1; ; attempt += 1) {
+    const number = accountNumber ?? generateAccountNumber();
+    accountId = randomUUID();
+    try {
+      await withTransaction(async (conn) => {
+        const user = await repo.findNasabahById(userId, conn, { forUpdate: true });
+        if (!user) throw notFound();
+        const { rows } = await conn.execute(
+          `SELECT nik_enc, nik_hash, address, phone FROM nasabah_profiles WHERE user_id = :userId`,
+          { userId },
+        );
+        const profile = rows[0] ?? {};
+        await repo.insertAccount(
+          {
+            id: accountId,
+            userId,
+            accountNoEnc: encryptField(number),
+            accountNoHash: accountNoHash(number),
+            holderName: user.name,
+            phone: profile.PHONE ?? null,
+            nikEnc: profile.NIK_ENC ?? null,
+            nikHash: profile.NIK_HASH ?? null,
+            address: profile.ADDRESS ?? null,
+            balance: initialBalance,
+            createdBy: actorId,
+          },
+          conn,
+        );
+        if (initialBalance > 0) {
+          await repo.insertMutation(
+            {
+              id: randomUUID(),
+              accountId,
+              type: SimMutationType.OPENING_BALANCE,
+              amount: initialBalance,
+              balanceAfter: initialBalance,
+              description: 'Saldo awal rekening simulasi',
+            },
+            conn,
+          );
+        }
+      });
+      return toSimAccountAdmin(await withAccountUsages(await repo.findAccountById(accountId)));
+    } catch (err) {
+      if (isUniqueViolation(err, 'UX_SIM_ACCOUNTS_HASH')) {
+        if (!accountNumber && attempt < MAX_GENERATE_ATTEMPTS) continue;
+        throw accountNumberTaken();
+      }
+      throw err;
+    }
+  }
+};
+
+export const resetNasabahPassword = async (userId, { newPassword }) => {
+  if (!(await repo.findNasabahById(userId))) throw notFound();
+  await authService.setPasswordByAdmin(userId, await hashPassword(newPassword));
+};
+
+export const listMyAccounts = async (authUser) => (await repo.listAccountsForUser(authUser.userId)).map(toSimAccount);
+
+export const getMyAccountById = async (authUser, accountId) => {
+  const account = await repo.findAccountByUserAndId(authUser.userId, accountId);
+  if (!account) throw notFound();
+  return toSimAccount(account);
+};
+
+export const listMyAccountMutations = async (authUser, accountId, query) => {
+  const account = await repo.findAccountByUserAndId(authUser.userId, accountId);
+  if (!account) throw notFound();
+  const { dateFrom, dateTo, page, size } = query;
+  const { items, total } = await repo.listMutations({
+    accountId,
     ...wibDateRange({ dateFrom, dateTo }),
     ...toOffset({ page, size }),
   });

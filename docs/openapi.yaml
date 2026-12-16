@@ -33,8 +33,9 @@ info:
     - Skema default seluruh endpoint: **bearerAuth** (JWT access, HS256, TTL 15 menit).
     - Refresh token opaque disimpan server-side (revocable); detail alur di domain `Auth` (B1).
     - Peran: OWNER, CASHIER (merchant), VERIFIER, SUPER_ADMIN (backoffice), dan NASABAH (rekening simulasi wondr,
-      hanya `/wondr/*`; dibuat SUPER_ADMIN lewat `/backoffice/sim-accounts`). Otorisasi per-endpoint
+      hanya `/wondr/*`; dibuat SUPER_ADMIN lewat `/backoffice/nasabah`). Otorisasi per-endpoint
       dinyatakan di tiap operasi. Isolasi data per `merchantId` (BC-31): akses lintas-merchant dibalas 404.
+      Sejak M9 kasir juga terikat ke satu outlet (`outletId` di token, CSH-04).
     - Webhook SNAP (B2) memakai skema keamanan sendiri (bukan bearerAuth).
 
     ## Versioning & kompatibilitas mundur
@@ -47,6 +48,8 @@ info:
     - Paginasi: query `page` (≥1, default 1) & `size` (1–100, default 20).
     - Filter tanggal: `dateFrom`/`dateTo` ISO 8601; batas hari dihitung **WIB** (BC-38); rentang riwayat maks **6 bulan** (BC-39).
     - Uang: bilangan bulat rupiah; pembulatan setengah-ke-atas (BC-15).
+    - Multi-outlet (M9): endpoint angka/daftar OWNER menerima query `outletId` opsional (kosong = semua outlet; OUT-09) dan
+      item membawa `outlet { id, code, name }`. Untuk merchant satu outlet perilakunya sama dengan sebelum M9.
   contact:
     name: Tim Backend wondr Merchant
     url: https://github.com/RawrrGank/be-api-express
@@ -76,7 +79,7 @@ tags:
   - name: Auth
     description: Registrasi, OTP, login OWNER/CASHIER, refresh, logout, reset & ganti password, profil.
   - name: Backoffice
-    description: Verifikator & super admin — review pengajuan/berkas, keputusan, suspend, master data, rekening simulasi & settlement (SUPER_ADMIN).
+    description: Verifikator & super admin — review pengajuan/berkas, keputusan, suspend, master data, nasabah & rekening simulasi, settlement (SUPER_ADMIN).
   - name: Health
     description: Liveness/readiness check (publik, tanpa envelope).
   - name: Merchant
@@ -85,6 +88,8 @@ tags:
     description: Pusat notifikasi (daftar, tandai dibaca).
   - name: Onboarding
     description: Pengajuan KYC/KYB multi-langkah, unggah berkas, submit, status, revisi (OWNER).
+  - name: Outlets
+    description: Manajemen outlet multi-outlet — daftar, detail, riwayat, rekening pencairan, perubahan dengan OTP email (OWNER, M9).
   - name: Payments
     description: Mutasi pembayaran, detail, inquiry manual.
   - name: POS - Cashier
@@ -106,7 +111,7 @@ tags:
   - name: Webhook
     description: Callback SNAP BI (inbound dari penyedia/simulator) — skema keamanan khusus.
   - name: Wondr
-    description: Aplikasi nasabah wondr simulasi — rekening & mutasi milik NASABAH (dipakai simulator QRIS).
+    description: Aplikasi nasabah wondr simulasi — daftar rekening & mutasi milik NASABAH (dipakai simulator QRIS).
 
 # Semua endpoint ditulis inline di sini, dikelompokkan per domain (urutan alur bisnis;
 # daftar `tags` di atas diurutkan alfabetis sesuai aturan lint Apidog).
@@ -278,7 +283,12 @@ paths:
     post:
       operationId: loginCashier
       summary: Login CASHIER
-      description: Login kasir dengan username + password (tanpa OTP). Ditolak bila kasir nonaktif atau POS nonaktif; 1 sesi saja, login lain mengakhiri sesi sebelumnya (AUTH-08).
+      description: >-
+        Login kasir dengan kode outlet + username + password, tanpa OTP (AUTH-08 v2.2). Kode outlet harus sama dengan outlet
+        penempatan kasir; bila salah → 401 INVALID_CREDENTIALS umum ("Kode outlet, username, atau password salah") dan
+        dihitung gagal login (AUTH-06). Ditolak bila kasir nonaktif (403 ACCOUNT_INACTIVE), outlet nonaktif (403 OUTLET_INACTIVE),
+        atau POS nonaktif. 1 sesi saja, login lain mengakhiri sesi sebelumnya. `user.outlet` berisi outlet sesi ini.
+        BREAKING: `outletCode` wajib (masa transisi dikendalikan flag server `CASHIER_LOGIN_REQUIRE_OUTLET`).
       tags: [Auth]
       security: []
       requestBody:
@@ -756,7 +766,7 @@ paths:
     get:
       operationId: getMerchantProfile
       summary: Profil bisnis merchant
-      description: Data bisnis, MID/NMID/kode merchant, nomor rekening termasking, status (WEB-05, read-only). 404 sebelum merchant ACTIVE.
+      description: Data bisnis, MID/kode merchant, status, dan ringkasan semua outlet (NMID & rekening termasking per outlet) (WEB-05 v2.2, read-only). `nmid`/`bankAccountMasked` level merchant DEPRECATED (= outlet utama). 404 sebelum merchant ACTIVE.
       tags: [Merchant]
       security:
         - bearerAuth: []
@@ -775,6 +785,326 @@ paths:
                       data: { $ref: './openapi/components/schemas.yaml#/Merchant' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+
+  # ================= Outlets (M9, OWNER — PRD v2.2 §3.15) =================
+  /outlets:
+    get:
+      operationId: listOutlets
+      summary: Daftar outlet
+      description: >-
+        Semua outlet merchant (maks 10, BC-47), outlet utama lebih dulu: nama, kode, alamat, NMID, rekening pencairan
+        termasking, jumlah kasir, status (OUT-02). Sumber pemilih outlet (OUT-09). Tanpa paginasi. Hanya OWNER.
+      tags: [Outlets]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: status
+          in: query
+          description: "Filter status outlet. Kosong = aktif & nonaktif."
+          required: false
+          schema: { $ref: './openapi/components/schemas.yaml#/OutletStatus' }
+      responses:
+        '200':
+          description: Daftar outlet.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        maxItems: 10
+                        items: { $ref: './openapi/components/schemas.yaml#/OutletListItem' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+
+  /outlets/eligible-accounts:
+    get:
+      operationId: listEligibleSettlementAccounts
+      summary: Rekening yang bisa dipilih untuk outlet
+      description: >-
+        Rekening simulasi ACTIVE milik nasabah aktif dengan NIK sama dengan NIK OWNER dan belum dipakai merchant lain (OUT-05).
+        Termasking, tanpa saldo. Beberapa outlet boleh memakai rekening yang sama (`usedByOutlets`). Hanya OWNER.
+      tags: [Outlets]
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Daftar rekening.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: './openapi/components/schemas.yaml#/EligibleSettlementAccount' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+
+  /outlets/{outletId}:
+    get:
+      operationId: getOutlet
+      summary: Detail outlet
+      description: Data outlet + kota, titik lokasi, QRIS statis, dan kasir yang ditempatkan (OUT-02). Outlet merchant lain → 404 OUTLET_NOT_FOUND. Hanya OWNER.
+      tags: [Outlets]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: outletId
+          in: path
+          description: "ID outlet (UUID)."
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Detail outlet.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/Outlet' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+
+  /outlets/{outletId}/history:
+    get:
+      operationId: listOutletHistory
+      summary: Riwayat perubahan outlet
+      description: Perubahan yang sudah diterapkan, terbaru dulu, append-only (OUT-08, BC-33). Rekening termasking. Hanya OWNER.
+      tags: [Outlets]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: outletId
+          in: path
+          description: "ID outlet (UUID)."
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: './openapi/components/parameters.yaml#/PageParam'
+        - $ref: './openapi/components/parameters.yaml#/SizeParam'
+      responses:
+        '200':
+          description: Daftar berpaginasi.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/PaginatedEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: './openapi/components/schemas.yaml#/OutletChangeHistoryItem' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+
+  /outlets/changes:
+    post:
+      operationId: requestOutletChange
+      summary: Minta perubahan outlet (kirim OTP)
+      description: >-
+        Langkah 1 dari 2 (OUT-07, BC-53). Body `{ type, outletId?, data? }` — CREATE (data lengkap, OUT-03), UPDATE (field
+        yang berubah, OUT-04), CHANGE_ACCOUNT (`{ settlementAccountId }`, OUT-05), DEACTIVATE/ACTIVATE (tanpa data, OUT-06).
+        Validasi penuh dijalankan SEBELUM OTP dikirim; galat (OUTLET_NAME_ALREADY_USED, OUTLET_LIMIT_REACHED,
+        BANK_ACCOUNT_NOT_OWNED, BANK_ACCOUNT_NOT_FOUND, BANK_ACCOUNT_ALREADY_LINKED, LAST_ACTIVE_OUTLET,
+        OUTLET_HAS_PENDING_PAYMENTS) tampil di form. Sukses → perubahan tertunda disimpan 5 menit dan OTP 6 digit dikirim ke
+        email OWNER beserta ringkasan (NOTIF-07). Data outlet BELUM berubah. Permintaan baru untuk outlet yang sama (atau
+        CREATE baru) menggantikan permintaan lama. Hanya OWNER, merchant ACTIVE.
+      tags: [Outlets]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/OutletChangeRequest' }
+            examples:
+              create:
+                summary: Tambah outlet
+                value:
+                  type: CREATE
+                  data:
+                    name: Kopi Senja Kemang
+                    displayNameQris: KOPI SENJA KEMANG
+                    address: Jl. Kemang Raya 10
+                    cityCode: '3174'
+                    location: { lat: -6.26, lng: 106.81 }
+                    settlementAccountId: 3f6c1e0a-8b2d-4c1e-9a77-2d4b5e6f7a81
+              changeAccount:
+                summary: Ganti rekening pencairan
+                value:
+                  type: CHANGE_ACCOUNT
+                  outletId: 0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0
+                  data: { settlementAccountId: 3f6c1e0a-8b2d-4c1e-9a77-2d4b5e6f7a81 }
+              deactivate:
+                summary: Nonaktifkan outlet
+                value:
+                  type: DEACTIVATE
+                  outletId: 0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0
+      responses:
+        '202':
+          description: Perubahan tertunda dibuat; OTP dikirim ke email OWNER.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/OutletChangePending' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '429': { $ref: './openapi/components/responses.yaml#/TooManyRequests' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+
+  /outlets/changes/{changeId}:
+    delete:
+      operationId: cancelOutletChange
+      summary: Batalkan perubahan outlet
+      description: Membatalkan perubahan tertunda; OTP-nya ikut hangus (OUT-07). Sudah kedaluwarsa/tidak ada → 404 OUTLET_CHANGE_NOT_FOUND. Hanya OWNER.
+      tags: [Outlets]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: changeId
+          in: path
+          description: "ID perubahan tertunda (dari respons 202)."
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '204':
+          description: Dibatalkan.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+
+  /outlets/changes/{changeId}/resend-otp:
+    post:
+      operationId: resendOutletChangeOtp
+      summary: Kirim ulang OTP perubahan outlet
+      description: >-
+        OTP baru untuk perubahan yang sama; OTP lama tidak berlaku dan masa berlaku diperpanjang 5 menit (`expiresAt` baru).
+        Maks 3 kali per 15 menit → 429 OTP_RESEND_LIMIT + Retry-After (aturan AUTH-02). Hanya OWNER.
+      tags: [Outlets]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: changeId
+          in: path
+          description: "ID perubahan tertunda."
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '202':
+          description: OTP dikirim ulang.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/OutletChangePending' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '429': { $ref: './openapi/components/responses.yaml#/TooManyRequests' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+
+  /outlets/changes/{changeId}/confirm:
+    post:
+      operationId: confirmOutletChange
+      summary: Konfirmasi perubahan outlet dengan OTP
+      description: >-
+        Langkah 2 dari 2 (OUT-07). OTP benar → perubahan diterapkan dalam satu transaksi, dicatat di riwayat (OUT-08), lalu
+        email pemberitahuan + notifikasi OUTLET_CHANGED dikirim (NOTIF-07). CREATE → 201 + Location (kode outlet berikutnya,
+        NMID & QRIS statis baru); jenis lain → 200. Galat: 422 OTP_INVALID (5 kali salah → perubahan hangus) / OTP_EXPIRED;
+        404 OUTLET_CHANGE_NOT_FOUND (kedaluwarsa, dibatalkan, atau diganti permintaan lain → minta ulang);
+        409 OUTLET_CHANGE_CONFLICT (data outlet berubah sejak permintaan → muat ulang form) atau galat validasi yang
+        muncul belakangan (mis. OUTLET_HAS_PENDING_PAYMENTS). OTP sekali pakai. Hanya OWNER.
+      tags: [Outlets]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: changeId
+          in: path
+          description: "ID perubahan tertunda."
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/OutletChangeConfirmRequest' }
+      responses:
+        '200':
+          description: Perubahan diterapkan (UPDATE, CHANGE_ACCOUNT, DEACTIVATE, ACTIVATE); outlet terbaru.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/Outlet' }
+        '201':
+          description: Outlet baru dibuat (CREATE).
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+            Location: { $ref: './openapi/components/headers.yaml#/Location' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/Outlet' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '429': { $ref: './openapi/components/responses.yaml#/TooManyRequests' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   # ================= Backoffice — verifikasi (B1, VERIFIER/SUPER_ADMIN) =================
@@ -1084,6 +1414,231 @@ paths:
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   # ---------------- Backoffice: rekening simulasi wondr & settlement (SUPER_ADMIN, PRD 3.14) ----------------
+  /backoffice/nasabah:
+    get:
+      operationId: listNasabah
+      summary: Daftar nasabah simulasi
+      description: Daftar nasabah berpaginasi; cari nama, username, nomor rekening (10 digit, persis), atau NIK (16 digit, persis); filter status login (SIM-02 v2.2). Hanya SUPER_ADMIN.
+      tags: [Backoffice]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: q
+          in: query
+          description: "Cari nama, username, nomor rekening (persis), atau NIK (persis)."
+          required: false
+          schema: { type: string, maxLength: 100 }
+        - name: isActive
+          in: query
+          description: "Filter status login nasabah."
+          required: false
+          schema: { type: boolean }
+        - $ref: './openapi/components/parameters.yaml#/PageParam'
+        - $ref: './openapi/components/parameters.yaml#/SizeParam'
+      responses:
+        '200':
+          description: Daftar berpaginasi.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/PaginatedEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: './openapi/components/schemas.yaml#/NasabahListItem' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+
+    post:
+      operationId: createNasabah
+      summary: Tambah nasabah beserta rekening pertamanya
+      description: >-
+        Membuat akun NASABAH (wajib ganti password saat login pertama) + rekening pertama (SIM-01 v2.2). Nomor rekening
+        dibuat otomatis bila kosong; saldo awal > 0 dicatat sebagai mutasi OPENING_BALANCE. NIK sudah terdaftar →
+        409 NIK_ALREADY_USED (arahkan ke tambah rekening, SIM-06). Hanya SUPER_ADMIN.
+      tags: [Backoffice]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/SimAccountCreateRequest' }
+      responses:
+        '201':
+          description: Nasabah & rekening pertama dibuat.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+            Location: { $ref: './openapi/components/headers.yaml#/Location' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/Nasabah' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+
+  /backoffice/nasabah/{userId}:
+    get:
+      operationId: getNasabah
+      summary: Detail nasabah
+      description: Data diri (NIK termasking), status login, dan daftar rekening beserta outlet pemakainya (SIM-02 v2.2). Hanya SUPER_ADMIN.
+      tags: [Backoffice]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: userId
+          in: path
+          description: "ID akun NASABAH (UUID)."
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Detail nasabah.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/Nasabah' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+
+    patch:
+      operationId: updateNasabah
+      summary: Ubah data / status login nasabah
+      description: >-
+        Ubah nama (hanya bila belum ada rekeningnya yang dipakai merchant), nomor HP, alamat, NIK (data lama), dan/atau
+        status login (SIM-03 v2.2). isActive=false menolak login & mencabut sesi nasabah, tanpa menonaktifkan rekening.
+        Hanya SUPER_ADMIN.
+      tags: [Backoffice]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: userId
+          in: path
+          description: "ID akun NASABAH (UUID)."
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/NasabahUpdateRequest' }
+      responses:
+        '200':
+          description: Nasabah diperbarui.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/Nasabah' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+
+  /backoffice/nasabah/{userId}/accounts:
+    post:
+      operationId: createNasabahAccount
+      summary: Tambah rekening untuk nasabah
+      description: >-
+        Rekening baru untuk nasabah yang sudah ada (SIM-06): langsung ACTIVE, nama pemegang = nama nasabah, tanpa batas
+        jumlah. Bisa dipilih OWNER ber-NIK sama sebagai rekening outlet (OUT-05). Hanya SUPER_ADMIN.
+      tags: [Backoffice]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: userId
+          in: path
+          description: "ID akun NASABAH (UUID)."
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/NasabahAccountCreateRequest' }
+      responses:
+        '201':
+          description: Rekening dibuat.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+            Location: { $ref: './openapi/components/headers.yaml#/Location' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/SimAccountAdmin' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+
+  /backoffice/nasabah/{userId}/reset-password:
+    post:
+      operationId: resetNasabahPassword
+      summary: Reset password nasabah
+      description: Set password baru; nasabah wajib menggantinya saat login berikutnya dan semua sesinya dicabut (SIM-03). Hanya SUPER_ADMIN.
+      tags: [Backoffice]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: userId
+          in: path
+          description: "ID akun NASABAH (UUID)."
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/SimAccountResetPasswordRequest' }
+      responses:
+        '204':
+          description: Password direset.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+
   /backoffice/sim-accounts:
     get:
       operationId: listSimAccounts
@@ -1127,8 +1682,11 @@ paths:
 
     post:
       operationId: createSimAccount
-      summary: Tambah akun & rekening nasabah simulasi
+      summary: Tambah akun & rekening nasabah simulasi (deprecated)
+      deprecated: true
       description: >-
+        DEPRECATED (M9) — alias `POST /backoffice/nasabah` (body & respons sama). Jika NIK sudah terdaftar → 409 NIK_ALREADY_USED;
+        tambahkan rekening lewat `POST /backoffice/nasabah/{userId}/accounts` (SIM-06).
         Membuat akun NASABAH + rekening simulasi seolah-olah nasabah sudah punya rekening BNI (SIM-01). Nomor rekening
         dibuat otomatis bila kosong. Saldo awal > 0 dicatat sebagai mutasi OPENING_BALANCE. Hanya SUPER_ADMIN.
       tags: [Backoffice]
@@ -1164,7 +1722,7 @@ paths:
     get:
       operationId: getSimAccount
       summary: Detail rekening simulasi
-      description: Saldo, status, akun nasabah, dan merchant yang memakai rekening ini (SIM-02). Hanya SUPER_ADMIN.
+      description: Saldo, status, akun nasabah, serta merchant & outlet yang memakai rekening ini (`usedBy`, SIM-02 v2.2). Hanya SUPER_ADMIN.
       tags: [Backoffice]
       security:
         - bearerAuth: []
@@ -1194,10 +1752,11 @@ paths:
 
     patch:
       operationId: updateSimAccount
-      summary: Ubah rekening simulasi
+      summary: Ubah status rekening simulasi
       description: >-
-        Ubah nama/NIK (hanya bila belum dipakai merchant), alamat, nomor HP, dan/atau status ACTIVE/INACTIVE (SIM-03). INACTIVE juga menonaktifkan
-        login nasabah dan mencabut sesinya. Hanya SUPER_ADMIN.
+        Aktifkan/nonaktifkan REKENING (SIM-03 v2.2). Rekening INACTIVE tidak bisa dipilih untuk outlet/onboarding dan settlement
+        ke rekening itu dicatat FAILED; login nasabah TIDAK ikut dinonaktifkan. BREAKING (fe-backoffice): nama/NIK/alamat/HP
+        dan status login pindah ke `PATCH /backoffice/nasabah/{userId}`. Hanya SUPER_ADMIN.
       tags: [Backoffice]
       security:
         - bearerAuth: []
@@ -1236,8 +1795,9 @@ paths:
   /backoffice/sim-accounts/{accountId}/reset-password:
     post:
       operationId: resetSimAccountPassword
-      summary: Reset password nasabah
-      description: Set password baru; nasabah wajib menggantinya saat login berikutnya dan semua sesinya dicabut (SIM-03). Hanya SUPER_ADMIN.
+      summary: Reset password nasabah (deprecated)
+      deprecated: true
+      description: DEPRECATED (M9) — alias `POST /backoffice/nasabah/{userId}/reset-password` (password milik nasabah, bukan rekening). Set password baru; nasabah wajib menggantinya saat login berikutnya dan semua sesinya dicabut (SIM-03). Hanya SUPER_ADMIN.
       tags: [Backoffice]
       security:
         - bearerAuth: []
@@ -1307,11 +1867,12 @@ paths:
     get:
       operationId: listAllSettlements
       summary: Daftar semua settlement
-      description: Settlement seluruh merchant, terbaru dulu (STL-05). Hanya SUPER_ADMIN.
+      description: Settlement seluruh merchant, terbaru dulu (STL-05 v2.2), filter merchant & outlet. Hanya SUPER_ADMIN.
       tags: [Backoffice]
       security:
         - bearerAuth: []
       parameters:
+        - $ref: './openapi/components/parameters.yaml#/OutletIdParam'
         - name: merchantId
           in: query
           description: "Filter merchant (UUID)."
@@ -1343,6 +1904,7 @@ paths:
                         items: { $ref: './openapi/components/schemas.yaml#/SettlementListItem' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
@@ -1351,7 +1913,7 @@ paths:
       operationId: runSettlement
       summary: Jalankan settlement sekarang
       description: >-
-        Settlement manual untuk demo (STL-05): memproses satu merchant atau semua merchant ACTIVE saat itu juga tanpa
+        Settlement manual untuk demo (STL-05): memproses semua outlet satu merchant atau semua merchant ACTIVE saat itu juga tanpa
         menunggu jadwal berikutnya (5x sehari). Aman dijalankan ganda — pembayaran yang sudah disettle tidak dikredit ulang (BC-42).
         Laporan email & notifikasi dikirim setelah commit (NOTIF-06). Hanya SUPER_ADMIN.
       tags: [Backoffice]
@@ -1387,11 +1949,17 @@ paths:
   /qris/static:
     get:
       operationId: getStaticQris
-      summary: QRIS statis merchant
-      description: QR statis + nama merchant + NMID (QR-02). 404 bila merchant belum ACTIVE.
+      summary: QRIS statis outlet
+      description: QR statis outlet + nama tampilan QRIS + NMID outlet (QR-02 v2.2). Tiap outlet punya QR & NMID sendiri (BC-48). 404 bila merchant belum ACTIVE atau outlet tidak ditemukan (OUTLET_NOT_FOUND).
       tags: [QRIS]
       security:
         - bearerAuth: []
+      parameters:
+        - name: outletId
+          in: query
+          description: "Outlet (UUID, termasuk outlet nonaktif — QR statis-nya tetap berlaku, BC-50). Kosong = outlet utama."
+          required: false
+          schema: { type: string, format: uuid }
       responses:
         '200':
           description: QRIS statis.
@@ -1413,10 +1981,16 @@ paths:
     get:
       operationId: downloadStaticQrisPdf
       summary: Unduh QRIS statis (PDF siap cetak)
-      description: PDF berisi QR + logo QRIS + nama merchant + NMID (QR-12).
+      description: PDF per outlet berisi QR outlet + logo QRIS + nama tampilan QRIS + nama outlet + NMID outlet (QR-12 v2.2).
       tags: [QRIS]
       security:
         - bearerAuth: []
+      parameters:
+        - name: outletId
+          in: query
+          description: "Outlet (UUID, termasuk outlet nonaktif — QR statis-nya tetap berlaku, BC-50). Kosong = outlet utama."
+          required: false
+          schema: { type: string, format: uuid }
       responses:
         '200':
           description: Berkas PDF.
@@ -1433,7 +2007,7 @@ paths:
     post:
       operationId: createDynamicQris
       summary: Terima Pembayaran (QRIS dinamis)
-      description: OWNER input nominal → QR dinamis 15 menit (QR-09/03). Membuat Payment PENDING (source=TERIMA_PEMBAYARAN, tanpa order).
+      description: OWNER input nominal → QR dinamis 15 menit (QR-09/03). Membuat Payment PENDING (source=TERIMA_PEMBAYARAN, tanpa order) di outlet terpilih (`outletId`, kosong = outlet utama; BC-48). Outlet nonaktif → 409 OUTLET_INACTIVE; outlet tak dikenal → 404 OUTLET_NOT_FOUND.
       tags: [QRIS]
       security:
         - bearerAuth: []
@@ -1459,6 +2033,8 @@ paths:
         '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
         '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
@@ -1467,11 +2043,12 @@ paths:
     get:
       operationId: listPayments
       summary: Mutasi pembayaran
-      description: Daftar pembayaran; filter sumber/status/tanggal; default hanya SUCCESS (QR-10). Rentang maks 6 bulan (BC-39).
+      description: Daftar pembayaran; filter outlet/sumber/status/tanggal; default hanya SUCCESS (QR-10 v2.2). Setiap item membawa `outlet`. Rentang maks 6 bulan (BC-39).
       tags: [Payments]
       security:
         - bearerAuth: []
       parameters:
+        - $ref: './openapi/components/parameters.yaml#/OutletIdParam'
         - name: source
           in: query
           description: "Filter sumber pembayaran (QRIS statis, Terima Pembayaran, POS)."
@@ -1503,6 +2080,7 @@ paths:
                         items: { $ref: './openapi/components/schemas.yaml#/PaymentListItem' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
@@ -2328,10 +2906,12 @@ paths:
     get:
       operationId: listCashiers
       summary: Daftar kasir
-      description: Nama, username, status, login terakhir (CSH-01).
+      description: Nama, username, outlet penempatan + kodenya, status, login terakhir (CSH-01 v2.2); filter `outletId`.
       tags: [POS - Cashier]
       security:
         - bearerAuth: []
+      parameters:
+        - $ref: './openapi/components/parameters.yaml#/OutletIdParam'
       responses:
         '200':
           description: Daftar kasir.
@@ -2349,11 +2929,12 @@ paths:
                         items: { $ref: './openapi/components/schemas.yaml#/Cashier' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
     post:
       operationId: createCashier
       summary: Buat akun kasir
-      description: Sistem generate username (kodemerchant.nama, unik global); password awal wajib diganti saat login pertama (AUTH-05).
+      description: Sistem generate username (kodemerchant.nama, unik global); password awal wajib diganti saat login pertama (AUTH-05). Kasir ditempatkan di `outletId` (outlet ACTIVE; CSH-04) — 404 OUTLET_NOT_FOUND / 409 OUTLET_INACTIVE.
       tags: [POS - Cashier]
       security:
         - bearerAuth: []
@@ -2379,6 +2960,8 @@ paths:
         '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
         '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
@@ -2415,8 +2998,8 @@ paths:
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
     patch:
       operationId: updateCashier
-      summary: Ubah nama kasir
-      description: Rename; username immutable (CSH-02).
+      summary: Ubah nama / pindah outlet kasir
+      description: Rename (username immutable, CSH-02) dan/atau pindah outlet tanpa OTP (CSH-04). Pindah outlet mencabut semua sesi kasir; order lama tetap milik outlet lama. 404 OUTLET_NOT_FOUND / 409 OUTLET_INACTIVE.
       tags: [POS - Cashier]
       security:
         - bearerAuth: []
@@ -2448,6 +3031,7 @@ paths:
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
         '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
@@ -2566,7 +3150,7 @@ paths:
     post:
       operationId: validateCart
       summary: Validasi keranjang
-      description: Ambil harga/stok terkini; tolak bila berubah; stok = stok − reservasi QRIS PENDING (POS-02/03).
+      description: Ambil harga/stok terkini; tolak bila berubah; stok = stok − reservasi QRIS PENDING (POS-02/03). Stok bersama semua outlet (BC-51). OWNER boleh kirim `outletId`; CASHIER memakai outlet dari token.
       tags: [POS - Orders]
       security:
         - bearerAuth: []
@@ -2590,6 +3174,8 @@ paths:
                       data: { $ref: './openapi/components/schemas.yaml#/CartValidateResult' }
         '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
         '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
@@ -2597,7 +3183,7 @@ paths:
     post:
       operationId: checkoutCash
       summary: Checkout tunai
-      description: Bayar tunai ≥ total; hitung kembalian; order langsung PAID (POS-03). Konkurensi stok di-handle server.
+      description: Bayar tunai ≥ total; hitung kembalian; order langsung PAID (POS-03). Konkurensi stok di-handle server. Order dicatat di outlet kasir (token) atau outlet pilihan OWNER (`outletId`, kosong = outlet utama; BC-48). Outlet nonaktif → 409 OUTLET_INACTIVE.
       tags: [POS - Orders]
       security:
         - bearerAuth: []
@@ -2622,6 +3208,7 @@ paths:
                       data: { $ref: './openapi/components/schemas.yaml#/Order' }
         '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
         '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
@@ -2630,7 +3217,7 @@ paths:
     post:
       operationId: checkoutQris
       summary: Checkout QRIS
-      description: Buat order PENDING + QR dinamis 15 menit; stok direservasi (POS-04).
+      description: Buat order PENDING + QR dinamis 15 menit; stok direservasi (POS-04). Outlet diambil dari token kasir atau `outletId` OWNER (kosong = outlet utama; BC-48). Outlet nonaktif → 409 OUTLET_INACTIVE.
       tags: [POS - Orders]
       security:
         - bearerAuth: []
@@ -2655,6 +3242,7 @@ paths:
                       data: { $ref: './openapi/components/schemas.yaml#/Order' }
         '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
         '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
@@ -2663,11 +3251,12 @@ paths:
     get:
       operationId: listOrders
       summary: Riwayat transaksi
-      description: OWNER lihat semua kasir (POS-07); CASHIER hanya miliknya (POS-13). Filter tanggal/status/metode/kasir; rentang maks 6 bulan (BC-39).
+      description: OWNER lihat semua kasir & outlet (POS-07 v2.2, filter `outletId`); CASHIER hanya miliknya (POS-13, `outletId` diabaikan). Filter outlet/tanggal/status/metode/kasir; rentang maks 6 bulan (BC-39). Item membawa `outlet` tempat order dibuat.
       tags: [POS - Orders]
       security:
         - bearerAuth: []
       parameters:
+        - $ref: './openapi/components/parameters.yaml#/OutletIdParam'
         - name: status
           in: query
           description: "Filter status order."
@@ -2703,6 +3292,7 @@ paths:
                         type: array
                         items: { $ref: './openapi/components/schemas.yaml#/OrderListItem' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
@@ -2879,11 +3469,12 @@ paths:
     get:
       operationId: getSalesReport
       summary: Laporan penjualan
-      description: Per hari/rentang — kotor, diskon, bersih, jumlah transaksi, tunai vs QRIS, 5 produk teratas, estimasi laba kotor (POS-08/11).
+      description: Per hari/rentang & per outlet atau semua outlet — kotor, diskon, bersih, jumlah transaksi, tunai vs QRIS, 5 produk teratas, estimasi laba kotor (POS-08/11 v2.2). Tanpa `outletId` ditambah `byOutlet[]`.
       tags: [POS - Orders]
       security:
         - bearerAuth: []
       parameters:
+        - $ref: './openapi/components/parameters.yaml#/OutletIdParam'
         - $ref: './openapi/components/parameters.yaml#/DateFromParam'
         - $ref: './openapi/components/parameters.yaml#/DateToParam'
       responses:
@@ -2901,6 +3492,7 @@ paths:
                       data: { $ref: './openapi/components/schemas.yaml#/SalesReport' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
@@ -2908,11 +3500,12 @@ paths:
     get:
       operationId: getCashierSalesReport
       summary: Penjualan per kasir
-      description: Penjualan bersih, jumlah transaksi, total tunai per kasir untuk rekonsiliasi (POS-12).
+      description: Penjualan bersih, jumlah transaksi, total tunai per kasir per outlet untuk rekonsiliasi (POS-12 v2.2). Dihitung dari outlet tempat order dibuat, sehingga kasir yang dipindah bisa muncul di dua baris.
       tags: [POS - Orders]
       security:
         - bearerAuth: []
       parameters:
+        - $ref: './openapi/components/parameters.yaml#/OutletIdParam'
         - $ref: './openapi/components/parameters.yaml#/DateFromParam'
         - $ref: './openapi/components/parameters.yaml#/DateToParam'
       responses:
@@ -2932,6 +3525,7 @@ paths:
                         items: { $ref: './openapi/components/schemas.yaml#/CashierSalesReportItem' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
@@ -2940,10 +3534,12 @@ paths:
     get:
       operationId: getRevenueDashboard
       summary: Dashboard pendapatan
-      description: Total hari ini/7/30 hari (SUCCESS), jumlah transaksi, rata-rata, grafik harian (ANL-01). Hanya pembayaran SUCCESS (BC-40).
+      description: Total hari ini/7/30 hari (SUCCESS), jumlah transaksi, rata-rata, grafik harian (ANL-01), per outlet atau semua outlet (OUT-09). Hanya pembayaran SUCCESS (BC-40).
       tags: [Analytics]
       security:
         - bearerAuth: []
+      parameters:
+        - $ref: './openapi/components/parameters.yaml#/OutletIdParam'
       responses:
         '200':
           description: Ringkasan pendapatan.
@@ -2959,16 +3555,19 @@ paths:
                       data: { $ref: './openapi/components/schemas.yaml#/RevenueSummary' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /analytics/busy-hours:
     get:
       operationId: getBusyHours
       summary: Jam sibuk
-      description: Distribusi transaksi per jam selama 7 hari (ANL-02).
+      description: Distribusi transaksi per jam selama 7 hari (ANL-02), per outlet atau semua outlet (OUT-09).
       tags: [Analytics]
       security:
         - bearerAuth: []
+      parameters:
+        - $ref: './openapi/components/parameters.yaml#/OutletIdParam'
       responses:
         '200':
           description: Distribusi jam.
@@ -2984,17 +3583,19 @@ paths:
                       data: { $ref: './openapi/components/schemas.yaml#/BusyHours' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /analytics/by-source:
     get:
       operationId: getRevenueBySource
       summary: Rincian per sumber
-      description: Total & jumlah per sumber (QRIS statis, Terima Pembayaran, POS bila aktif) (ANL-04).
+      description: Total & jumlah per sumber (QRIS statis, Terima Pembayaran, POS bila aktif) (ANL-04), per outlet atau semua outlet (OUT-09).
       tags: [Analytics]
       security:
         - bearerAuth: []
       parameters:
+        - $ref: './openapi/components/parameters.yaml#/OutletIdParam'
         - $ref: './openapi/components/parameters.yaml#/DateFromParam'
         - $ref: './openapi/components/parameters.yaml#/DateToParam'
       responses:
@@ -3012,6 +3613,7 @@ paths:
                       data: { $ref: './openapi/components/schemas.yaml#/SourceBreakdown' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
@@ -3019,11 +3621,12 @@ paths:
     get:
       operationId: exportMonthlyRecap
       summary: Unduh rekap bulanan
-      description: Rekap pemasukan + penjualan (bila POS aktif) sebagai PDF/CSV (ANL-03).
+      description: Rekap pemasukan + penjualan (bila POS aktif) sebagai PDF/CSV (ANL-03), per outlet atau semua outlet (dengan kolom outlet).
       tags: [Analytics]
       security:
         - bearerAuth: []
       parameters:
+        - $ref: './openapi/components/parameters.yaml#/OutletIdParam'
         - name: month
           in: query
           description: "Bulan rekap, format YYYY-MM."
@@ -3044,6 +3647,40 @@ paths:
               schema: { type: string, format: binary }
             text/csv:
               schema: { type: string }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+
+  /analytics/by-outlet:
+    get:
+      operationId: getRevenueByOutlet
+      summary: Perbandingan antaroutlet
+      description: >-
+        Total uang masuk & jumlah transaksi SUCCESS per outlet untuk periode terpilih, terbesar dulu (ANL-06). Outlet
+        nonaktif tetap tampil bila punya transaksi di periode itu. Jumlah semua baris = angka "Semua outlet". Hanya OWNER.
+      tags: [Analytics]
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: './openapi/components/parameters.yaml#/DateFromParam'
+        - $ref: './openapi/components/parameters.yaml#/DateToParam'
+      responses:
+        '200':
+          description: Rincian per outlet.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: './openapi/components/schemas.yaml#/OutletRevenueItem' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
@@ -3347,11 +3984,12 @@ paths:
     get:
       operationId: listSettlements
       summary: Riwayat pencairan dana
-      description: Settlement milik merchant OWNER, terbaru dulu (STL-04). Rentang tanggal maks 6 bulan (BC-39).
+      description: Settlement milik merchant OWNER per outlet atau semua outlet, terbaru dulu (STL-04 v2.2). Satu settlement per outlet per siklus; item membawa `outlet` & rekening tujuan termasking. Rentang tanggal maks 6 bulan (BC-39).
       tags: [Settlement]
       security:
         - bearerAuth: []
       parameters:
+        - $ref: './openapi/components/parameters.yaml#/OutletIdParam'
         - name: status
           in: query
           description: "Filter status settlement."
@@ -3378,6 +4016,7 @@ paths:
                         items: { $ref: './openapi/components/schemas.yaml#/SettlementListItem' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
@@ -3387,10 +4026,13 @@ paths:
       summary: Dana belum dicairkan & jadwal berikutnya
       description: >-
         Jumlah dan nilai pembayaran QRIS SUCCESS yang belum disettle (BC-43), estimasi dana bersih, waktu settlement
-        berikutnya (5x sehari: 08.00, 11.00, 14.00, 17.00, 20.00 WIB, STL-01), dan rekening pencairan termasking (STL-04). Hanya OWNER.
+        berikutnya (5x sehari: 08.00, 11.00, 14.00, 17.00, 20.00 WIB, STL-01), dan rekening pencairan termasking (STL-04). Sejak v2.2 per outlet:
+        `byOutlet[]` berisi dana tertunda + rekening tujuan tiap outlet; `outletId` mempersempit ke satu outlet. Hanya OWNER.
       tags: [Settlement]
       security:
         - bearerAuth: []
+      parameters:
+        - $ref: './openapi/components/parameters.yaml#/OutletIdParam'
       responses:
         '200':
           description: Ringkasan settlement berikutnya.
@@ -3444,8 +4086,9 @@ paths:
   /wondr/account:
     get:
       operationId: getWondrAccount
-      summary: Rekening saya (nasabah)
-      description: Nomor rekening utuh, nama, saldo, dan status rekening simulasi milik nasabah yang login (SIM-04). Hanya NASABAH.
+      summary: Rekening saya (nasabah, deprecated)
+      deprecated: true
+      description: DEPRECATED (M9) — mengembalikan rekening pertama nasabah; pakai `GET /wondr/accounts`. Nomor rekening utuh, nama, saldo, dan status rekening simulasi milik nasabah yang login (SIM-04). Hanya NASABAH.
       tags: [Wondr]
       security:
         - bearerAuth: []
@@ -3470,8 +4113,9 @@ paths:
   /wondr/account/mutations:
     get:
       operationId: listWondrMutations
-      summary: Mutasi rekening saya (nasabah)
-      description: Mutasi kredit rekening simulasi (saldo awal & settlement dari merchant), terbaru dulu (SIM-04). Hanya NASABAH.
+      summary: Mutasi rekening saya (nasabah, deprecated)
+      deprecated: true
+      description: DEPRECATED (M9) — mutasi rekening pertama nasabah; pakai `GET /wondr/accounts/{accountId}/mutations`. Mutasi kredit rekening simulasi (saldo awal & settlement dari merchant), terbaru dulu (SIM-04). Hanya NASABAH.
       tags: [Wondr]
       security:
         - bearerAuth: []
@@ -3500,6 +4144,103 @@ paths:
         '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
+  /wondr/accounts:
+    get:
+      operationId: listWondrAccounts
+      summary: Daftar rekening saya (nasabah)
+      description: Semua rekening simulasi milik nasabah yang login — nomor utuh, saldo, status (SIM-04 v2.2). Hanya NASABAH.
+      tags: [Wondr]
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Daftar rekening.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: './openapi/components/schemas.yaml#/SimAccount' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+
+  /wondr/accounts/{accountId}:
+    get:
+      operationId: getWondrAccountById
+      summary: Detail rekening saya (nasabah)
+      description: Nomor utuh, nama, saldo, dan status satu rekening milik nasabah yang login (SIM-04 v2.2). Hanya NASABAH.
+      tags: [Wondr]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: accountId
+          in: path
+          description: "ID rekening milik nasabah yang login (UUID). Rekening nasabah lain → 404."
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Rekening nasabah.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/SimAccount' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+
+  /wondr/accounts/{accountId}/mutations:
+    get:
+      operationId: listWondrAccountMutations
+      summary: Mutasi rekening saya (nasabah)
+      description: Mutasi kredit satu rekening (saldo awal & settlement beserta merchant, outlet asal, dan periode), terbaru dulu (SIM-04 v2.2). Hanya NASABAH.
+      tags: [Wondr]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: accountId
+          in: path
+          description: "ID rekening milik nasabah yang login (UUID). Rekening nasabah lain → 404."
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: './openapi/components/parameters.yaml#/DateFromParam'
+        - $ref: './openapi/components/parameters.yaml#/DateToParam'
+        - $ref: './openapi/components/parameters.yaml#/PageParam'
+        - $ref: './openapi/components/parameters.yaml#/SizeParam'
+      responses:
+        '200':
+          description: Daftar berpaginasi.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/PaginatedEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: './openapi/components/schemas.yaml#/SimAccountMutation' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
 components:
   securitySchemes:

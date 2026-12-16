@@ -42,10 +42,17 @@ const ownerWithMerchant = async ({ loginBeforeMerchant = false } = {}) => {
     },
   );
   await query('UPDATE users SET merchant_id = :merchantId WHERE id = :ownerId', { merchantId, ownerId: owner.id });
+  // M9: outlet utama + QRIS statis tertaut (setara hasil QR-01 Tahap 2).
+  const outletId = randomUUID();
   await query(
-    `INSERT INTO qris_static (id, merchant_id, qr_string, nmid, mcc, city)
-     VALUES (:id, :merchantId, 'QR_TEST', :nmid, '5812', 'JAKARTA')`,
-    { id: randomUUID(), merchantId, nmid },
+    `INSERT INTO outlets (id, merchant_id, code, name, display_name_qris, address, city_code, nmid, status, is_primary)
+     VALUES (:id, :m, :code, 'POS Test', 'POS TEST', 'Jl. Uji', 'JKT', :nmid, 'ACTIVE', 1)`,
+    { id: outletId, m: merchantId, code: `${merchantCode}-01`, nmid },
+  );
+  await query(
+    `INSERT INTO qris_static (id, merchant_id, qr_string, nmid, mcc, city, outlet_id)
+     VALUES (:id, :merchantId, 'QR_TEST', :nmid, '5812', 'JAKARTA', :outletId)`,
+    { id: randomUUID(), merchantId, nmid, outletId },
   );
   if (loginBeforeMerchant) return { ...owner, merchantId };
   const login = await api().post('/auth/login').send({ identifier: owner.email, password: 'rahasia123' });

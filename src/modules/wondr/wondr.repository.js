@@ -125,6 +125,19 @@ export const insertAccount = async (
   );
 };
 
+/** Profil nasabah (M9): identitas orang, lepas dari rekening. Satu baris per user. */
+export const insertNasabahProfile = async (
+  { userId, nikEnc = null, nikHash = null, address = null, phone = null },
+  conn,
+) => {
+  await exec(
+    conn,
+    `INSERT INTO nasabah_profiles (user_id, nik_enc, nik_hash, address, phone)
+     VALUES (:userId, :nikEnc, :nikHash, :address, :phone)`,
+    { userId, nikEnc, nikHash, address, phone },
+  );
+};
+
 export const findAccountById = (id, conn, opts) => findAccountWhere('a.id = :id', { id }, conn, opts);
 
 export const findAccountByUserId = (userId, conn) => findAccountWhere('a.user_id = :userId', { userId }, conn);

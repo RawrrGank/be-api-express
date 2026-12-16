@@ -69,6 +69,11 @@ export const createAccount = async (
           },
           conn,
         );
+        // M9: catat identitas orang di nasabah_profiles (ONB-12/13 akan membacanya dari sini).
+        await repo.insertNasabahProfile(
+          { userId, nikEnc: encryptField(nik), nikHash: hashedNik, address, phone: phone ?? null },
+          conn,
+        );
         if (initialBalance > 0) {
           await repo.insertMutation(
             {
@@ -86,7 +91,9 @@ export const createAccount = async (
       return toSimAccountAdmin(await repo.findAccountById(accountId));
     } catch (err) {
       if (isUniqueViolation(err, 'UX_USERS_USERNAME')) throw usernameTaken();
-      if (isUniqueViolation(err, 'UX_SIM_ACCOUNTS_NIK')) throw nikTaken();
+      if (isUniqueViolation(err, 'UX_SIM_ACCOUNTS_NIK') || isUniqueViolation(err, 'UX_NASABAH_PROFILES_NIK')) {
+        throw nikTaken();
+      }
       if (isUniqueViolation(err, 'UX_SIM_ACCOUNTS_HASH')) {
         if (!accountNumber && attempt < MAX_GENERATE_ATTEMPTS) continue; // tabrakan nomor acak → ulangi
         throw accountNumberTaken();

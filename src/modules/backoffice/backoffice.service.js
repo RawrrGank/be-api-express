@@ -10,6 +10,7 @@ import { isUniqueViolation } from '../../utils/sql.js';
 import * as authService from '../auth/auth.service.js';
 import { toMerchant, toMerchantListItem } from '../merchant/merchant.mapper.js';
 import * as merchantRepo from '../merchant/merchant.repository.js';
+import * as outletRepo from '../outlets/outlets.repository.js';
 import { NotificationType } from '../../constants/enums.js';
 import { sendNotification } from '../notifications/notifications.service.js';
 import { canTransition, TURNOVER_BRACKETS } from '../onboarding/onboarding.constants.js';
@@ -216,6 +217,23 @@ const approve = async (app, verifierId, note) => {
           conn,
         );
         await merchantRepo.linkUserToMerchant(locked.ownerUserId, merchantId, conn);
+        // M9: outlet utama (-01) membawa NMID/QRIS/rekening merchant (OUT-01). outlet_id lama diisi backfill.
+        const outletId = randomUUID();
+        await outletRepo.insertOutlet(
+          {
+            id: outletId,
+            merchantId,
+            code: `${ids.merchantCode}-01`,
+            name: locked.displayNameQris,
+            displayNameQris: locked.displayNameQris,
+            cityCode: locked.cityCode,
+            nmid: ids.nmid,
+            settlementAccountId: settlementAccount.id,
+            status: 'ACTIVE',
+            isPrimary: 1,
+          },
+          conn,
+        );
         await merchantRepo.insertStaticQris(
           {
             id: randomUUID(),
@@ -230,6 +248,7 @@ const approve = async (app, verifierId, note) => {
             mid: ids.mid,
             mcc: businessType.mcc,
             city: city.qrisLabel,
+            outletId,
           },
           conn,
         );

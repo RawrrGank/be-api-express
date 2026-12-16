@@ -57,22 +57,30 @@ const NOTIFY_PATH = '/snap/v1.0/qr-mpm-payment-notify';
 const merchantOwner = async ({ status = 'ACTIVE', scale = 'MIKRO' } = {}) => {
   const owner = await createUser(createdUserIds);
   const merchantId = randomUUID();
+  const outletId = randomUUID();
+  const code = Array.from({ length: 4 }, () => 'abcdefghijklmnopqrstuvwxyz0123456789'[randomInt(36)]).join('');
   const nmid = `ID10${String(randomInt(1e10, 1e11))}`;
   const mid = `1${String(randomInt(1e13, 1e14))}`;
   await query(
     `INSERT INTO merchants (id, owner_user_id, status, business_name, display_name_qris, merchant_code, mid, nmid, mcc,
        business_type_code, city_code, scale, activated_at)
-     VALUES (:id, :owner, :status, 'Warung Budi', 'WARUNG BUDI', NULL, :mid, :nmid, '5812', 'FNB', 'JKT', :scale,
+     VALUES (:id, :owner, :status, 'Warung Budi', 'WARUNG BUDI', :code, :mid, :nmid, '5812', 'FNB', 'JKT', :scale,
        SYS_EXTRACT_UTC(SYSTIMESTAMP))`,
-    { id: merchantId, owner: owner.id, status, mid, nmid, scale },
+    { id: merchantId, owner: owner.id, status, code, mid, nmid, scale },
+  );
+  // M9: outlet utama + QRIS statis tertaut (setara hasil QR-01 Tahap 2).
+  await query(
+    `INSERT INTO outlets (id, merchant_id, code, name, display_name_qris, address, city_code, nmid, status, is_primary)
+     VALUES (:id, :m, :code, 'Warung Budi', 'WARUNG BUDI', 'Jl. Uji', 'JKT', :nmid, 'ACTIVE', 1)`,
+    { id: outletId, m: merchantId, code: `${code}-01`, nmid },
   );
   await query(
-    `INSERT INTO qris_static (id, merchant_id, qr_string, nmid, mid, mcc, city) VALUES (:id, :m, :qr, :nmid, :mid, '5812', 'JAKARTA')`,
-    { id: randomUUID(), m: merchantId, qr: buildStaticEmv({ nmid, merchantName: 'WARUNG BUDI', city: 'JAKARTA', mcc: '5812' }), nmid, mid },
+    `INSERT INTO qris_static (id, merchant_id, qr_string, nmid, mid, mcc, city, outlet_id) VALUES (:id, :m, :qr, :nmid, :mid, '5812', 'JAKARTA', :outletId)`,
+    { id: randomUUID(), m: merchantId, qr: buildStaticEmv({ nmid, merchantName: 'WARUNG BUDI', city: 'JAKARTA', mcc: '5812' }), nmid, mid, outletId },
   );
   await query('UPDATE users SET merchant_id = :m WHERE id = :id', { m: merchantId, id: owner.id });
   const login = await api().post('/auth/login').send({ identifier: owner.email, password: 'rahasia123' });
-  return { ...owner, token: login.body.data.tokens.accessToken, merchantId, nmid };
+  return { ...owner, token: login.body.data.tokens.accessToken, merchantId, outletId, nmid };
 };
 
 const createDynamic = async (owner, amount = 10000) => {
@@ -507,6 +515,85 @@ describe('M3 Pembayaran & QRIS (integrasi)', { skip: !infraReady && 'Oracle/Redi
       const cashier = api(login.body.data.tokens.accessToken);
       assert.equal((await cashier.get('/payments')).status, 403);
       assert.equal((await cashier.post(`/payments/${qr.paymentId}/inquiry`)).status, 404, 'kasir hanya pembayaran POS');
+    });
+  });
+
+  describe('M9 per-outlet (QR-02/03/07, QR-10, BC-48)', () => {
+    const codeChars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+    /** Outlet cabang (non-primary) + QRIS statis ber-NMID sendiri. */
+    const addOutlet = async (merchantId, { status = 'ACTIVE' } = {}) => {
+      const outletId = randomUUID();
+      const code = Array.from({ length: 4 }, () => codeChars[randomInt(36)]).join('');
+      const nmid = `ID10${String(randomInt(1e10, 1e11))}`;
+      await query(
+        `INSERT INTO outlets (id, merchant_id, code, name, display_name_qris, address, city_code, nmid, status, is_primary)
+         VALUES (:id, :m, :code, :name, 'CABANG UJI', 'Jl. Cabang', 'JKT', :nmid, :status, 0)`,
+        { id: outletId, m: merchantId, code: `${code}-02`, name: `Cabang ${runId}${randomInt(1e6)}`, nmid, status },
+      );
+      await query(
+        `INSERT INTO qris_static (id, merchant_id, qr_string, nmid, mcc, city, outlet_id)
+         VALUES (:id, :m, :qr, :nmid, '5812', 'JAKARTA', :outletId)`,
+        { id: randomUUID(), m: merchantId, qr: buildStaticEmv({ nmid, merchantName: 'CABANG UJI', city: 'JAKARTA', mcc: '5812' }), nmid, outletId },
+      );
+      return { outletId, nmid };
+    };
+    const outletIdOfPayment = async (id) => (await query('SELECT outlet_id FROM payments WHERE id = :id', { id })).rows[0].OUTLET_ID;
+
+    it('GET /qris/static: default = outlet utama + ref; ?outletId cabang = QRIS cabang; outletId asing → 404', async () => {
+      const owner = await merchantOwner();
+      const second = await addOutlet(owner.merchantId);
+      const primary = await api(owner.token).get('/qris/static');
+      assert.equal(primary.status, 200, JSON.stringify(primary.body));
+      assert.equal(primary.body.data.outlet.id, owner.outletId);
+      assert.equal(primary.body.data.nmid, owner.nmid);
+      const cabang = await api(owner.token).get(`/qris/static?outletId=${second.outletId}`);
+      assert.equal(cabang.body.data.outlet.id, second.outletId);
+      assert.equal(cabang.body.data.nmid, second.nmid);
+      assert.equal((await api(owner.token).get(`/qris/static?outletId=${randomUUID()}`)).status, 404);
+    });
+
+    it('POST /qris/dynamic: default outlet utama; outletId cabang → payment.outlet_id cabang + ref', async () => {
+      const owner = await merchantOwner();
+      const second = await addOutlet(owner.merchantId);
+      const def = await api(owner.token).post('/qris/dynamic').send({ amount: 10000 });
+      assert.equal(def.status, 201, JSON.stringify(def.body));
+      assert.equal(def.body.data.outlet.id, owner.outletId);
+      assert.equal(await outletIdOfPayment(def.body.data.paymentId), owner.outletId);
+      const atSecond = await api(owner.token).post('/qris/dynamic').send({ amount: 12000, outletId: second.outletId });
+      assert.equal(atSecond.body.data.outlet.id, second.outletId);
+      assert.equal(await outletIdOfPayment(atSecond.body.data.paymentId), second.outletId);
+    });
+
+    it('POST /qris/dynamic ke outlet INACTIVE → 409 OUTLET_INACTIVE; outlet asing → 404', async () => {
+      const owner = await merchantOwner();
+      const off = await addOutlet(owner.merchantId, { status: 'INACTIVE' });
+      const res = await api(owner.token).post('/qris/dynamic').send({ amount: 10000, outletId: off.outletId });
+      assert.equal(res.status, 409);
+      assert.equal(res.body.error.code, 'OUTLET_INACTIVE');
+      const unknown = await api(owner.token).post('/qris/dynamic').send({ amount: 10000, outletId: randomUUID() });
+      assert.equal(unknown.body.error.code, 'OUTLET_NOT_FOUND');
+    });
+
+    it('GET /payments: item membawa outlet; filter outletId memisahkan per outlet (QR-10)', async () => {
+      const owner = await merchantOwner();
+      const second = await addOutlet(owner.merchantId);
+      await notify(staticCallback(owner.nmid, 11000));
+      await notify(staticCallback(second.nmid, 22000));
+      const all = await api(owner.token).get('/payments?source=STATIC_QRIS');
+      assert.equal(all.body.data.length, 2);
+      assert.ok(all.body.data.every((p) => p.outlet && p.outlet.id));
+      const onlySecond = await api(owner.token).get(`/payments?source=STATIC_QRIS&outletId=${second.outletId}`);
+      assert.deepEqual(onlySecond.body.data.map((p) => p.amount), [22000]);
+      assert.equal(onlySecond.body.data[0].outlet.id, second.outletId);
+    });
+
+    it('webhook QRIS statis cabang: payment tercatat di outlet sesuai NMID (QR-07)', async () => {
+      const owner = await merchantOwner();
+      const second = await addOutlet(owner.merchantId);
+      const ref = providerRef();
+      assert.equal((await notify(staticCallback(second.nmid, 33000, ref))).body.responseCode, '2005200');
+      const [row] = (await query('SELECT outlet_id FROM payments WHERE reference_no = :r', { r: ref })).rows;
+      assert.equal(row.OUTLET_ID, second.outletId);
     });
   });
 });

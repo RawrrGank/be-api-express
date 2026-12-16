@@ -8,10 +8,17 @@ import { paginationQuery } from '../../utils/pagination.js';
 export const createDynamicQrisBody = z.strictObject({
   amount: z.number({ error: 'Nominal wajib berupa angka' }).int('Nominal harus rupiah bulat').min(1).max(10_000_000),
   note: z.string().trim().max(500).optional(),
+  outletId: z.uuid('outletId harus UUID').optional(), // kosong = outlet utama (BC-48)
+});
+
+/** Query GET /qris/static & /qris/static/pdf — outletId opsional (kosong = outlet utama). */
+export const qrisStaticQuery = z.strictObject({
+  outletId: z.uuid('outletId harus UUID').optional(),
 });
 
 export const listPaymentsQuery = paginationQuery
   .extend({
+    outletId: z.uuid('outletId harus UUID').optional(),
     source: z.enum(Object.values(PaymentSource)).optional(),
     status: z.enum(Object.values(PaymentStatus)).optional(),
     dateFrom: z.iso.date('Format tanggal harus YYYY-MM-DD').optional(),

@@ -226,6 +226,16 @@ describe('PRD 3.14 — rekening simulasi wondr & settlement (integrasi)', { skip
       const [row] = (await query('SELECT nik_enc FROM sim_accounts WHERE id = :id', { id: res.body.data.id })).rows;
       assert.ok(!row.NIK_ENC.includes(data.nik), 'NIK terenkripsi (BC-35)');
 
+      // M9: identitas orang dicatat di nasabah_profiles saat rekening dibuat.
+      const [profile] = (
+        await query('SELECT nik_enc, nik_hash, address FROM nasabah_profiles WHERE user_id = :id', {
+          id: res.body.data.userId,
+        })
+      ).rows;
+      assert.ok(profile, 'nasabah_profiles terisi');
+      assert.equal(profile.ADDRESS, data.address);
+      assert.ok(!profile.NIK_ENC.includes(data.nik), 'NIK profil terenkripsi');
+
       const dup = await api(admin.token).post('/backoffice/sim-accounts').send({ ...base(), nik: data.nik, address: 'X' });
       assert.equal(dup.status, 409);
       assert.equal(dup.body.error.code, 'NIK_ALREADY_USED');

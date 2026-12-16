@@ -13,6 +13,9 @@ export const PaymentMethod = values('CASH', 'QRIS');
 export const PaymentStatus = values('PENDING', 'SUCCESS', 'EXPIRED', 'CANCELLED', 'NEEDS_REVIEW');
 export const StockMovementType = values('IN', 'SALE', 'ADJUSTMENT', 'RELEASE', 'REFUND');
 export const OtpPurpose = values('REGISTRATION', 'PASSWORD_RESET');
+// OUTLET_CHANGE sengaja TIDAK masuk OtpPurpose publik (dipakai validasi /auth/otp/*):
+// OTP perubahan outlet (OUT-07) terikat changeId & hanya diverifikasi di /outlets/changes/{changeId}/confirm.
+export const OtpPurposeInternal = values('OUTLET_CHANGE');
 export const NotificationType = values(
   'APPLICATION_SUBMITTED',
   'APPLICATION_IN_REVIEW',
@@ -22,7 +25,10 @@ export const NotificationType = values(
   'PAYMENT_RECEIVED',
   'LOW_STOCK',
   'SETTLEMENT_SUCCESS',
+  'OUTLET_CHANGED',
 );
+export const OutletStatus = values('ACTIVE', 'INACTIVE');
+export const OutletChangeType = values('CREATE', 'UPDATE', 'CHANGE_ACCOUNT', 'DEACTIVATE', 'ACTIVATE');
 export const SettlementStatus = values('SUCCESS', 'FAILED');
 export const SimAccountStatus = values('ACTIVE', 'INACTIVE');
 export const SimMutationType = values('OPENING_BALANCE', 'SETTLEMENT');

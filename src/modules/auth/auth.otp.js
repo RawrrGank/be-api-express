@@ -1,5 +1,5 @@
 import { createHash, randomInt, timingSafeEqual } from 'node:crypto';
-import { OtpPurpose } from '../../constants/enums.js';
+import { OtpPurpose, OtpPurposeInternal } from '../../constants/enums.js';
 import { getRedis } from '../../lib/redis.js';
 
 /**
@@ -13,6 +13,7 @@ import { getRedis } from '../../lib/redis.js';
 export const OTP_TTL_SEC = Object.freeze({
   [OtpPurpose.REGISTRATION]: 5 * 60,
   [OtpPurpose.PASSWORD_RESET]: 15 * 60,
+  [OtpPurposeInternal.OUTLET_CHANGE]: 5 * 60, // perubahan outlet hangus 5 menit (OUT-07)
 });
 export const OTP_SEND_WINDOW_SEC = 15 * 60;
 export const OTP_MAX_SENDS_PER_WINDOW = 1 + 3;
@@ -61,7 +62,6 @@ export const checkOtp = async (purpose, email, otp, { consume = true } = {}) => 
   if (!raw) return OtpCheck.EXPIRED;
 
   const stored = JSON.parse(raw);
-  console.log(stored);
   const matches = timingSafeEqual(Buffer.from(stored.hash, 'hex'), hashOtp(otp));
   if (matches) {
     // DEL mengembalikan 1 hanya untuk pemanggil pertama → OTP tidak bisa dipakai dua kali secara paralel.

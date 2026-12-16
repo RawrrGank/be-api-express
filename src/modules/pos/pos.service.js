@@ -46,14 +46,18 @@ const merchantIdFrom = (user) => {
   return user.merchantId;
 };
 
-const imageUrl = async (image) => {
-  if (image.url) return image.url;
-  if (env.storage.publicUrlProducts) {
-    const base = env.storage.publicUrlProducts.replace(/\/$/, '');
-    return `${base}/${image.fileKey.split('/').map(encodeURIComponent).join('/')}`;
-  }
-  return (await signedFileUrl({ bucket: env.storage.buckets.products, key: image.fileKey })).url;
+// URL publik selalu dibentuk dari R2_PUBLIC_URL_PRODUCTS + file_key, jadi ganti domain cukup ubah env
+// (kolom url lama, mis. r2.dev, ikut ter-override). Kolom url hanya fallback bila env kosong.
+const publicImageUrl = (fileKey) => {
+  if (!env.storage.publicUrlProducts) return null;
+  const base = env.storage.publicUrlProducts.replace(/\/$/, '');
+  return `${base}/${fileKey.split('/').map(encodeURIComponent).join('/')}`;
 };
+
+const imageUrl = async (image) =>
+  publicImageUrl(image.fileKey) ??
+  image.url ??
+  (await signedFileUrl({ bucket: env.storage.buckets.products, key: image.fileKey })).url;
 
 const productView = async (product, images) =>
   toProduct(
@@ -329,12 +333,6 @@ const sniffProductImage = (buffer) => {
     return { contentType: 'image/webp', extension: 'webp' };
   }
   return null;
-};
-
-const publicImageUrl = (fileKey) => {
-  if (!env.storage.publicUrlProducts) return null;
-  const base = env.storage.publicUrlProducts.replace(/\/$/, '');
-  return `${base}/${fileKey.split('/').map(encodeURIComponent).join('/')}`;
 };
 
 export const uploadProductImage = async (user, productId, file) => {

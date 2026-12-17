@@ -8,19 +8,25 @@ import { exec, isoUtc, NOW_UTC, utcParam } from '../../utils/sql.js';
  */
 
 const PAYMENT_COLUMNS = `
-  p.id, p.merchant_id, p.order_id, p.source, p.method, p.amount, p.status, p.reference_no, p.partner_reference_no,
+  p.id, p.merchant_id, p.outlet_id, p.order_id, p.source, p.method, p.amount, p.status, p.reference_no, p.partner_reference_no,
   p.qr_string, p.mdr_rate, p.mdr_amount, p.net_amount, p.notes, p.issuer_name, p.issuer_rrn, p.related_payment_id,
-  p.created_by, p.settlement_id,
+  p.created_by, p.settlement_id, o.code AS outlet_code, o.name AS outlet_name,
   ${isoUtc('p.validity_period')} AS validity_period,
   ${isoUtc('p.created_at')} AS created_at,
   ${isoUtc('p.completed_at')} AS completed_at,
   ${isoUtc('p.paid_at')} AS paid_at,
   CASE WHEN p.validity_period <= ${NOW_UTC} THEN 1 ELSE 0 END AS validity_passed`;
 
+// outlet_id nullable (pembayaran lama / CASH) → LEFT JOIN untuk ref outlet (QR-10 v2.2).
+const PAYMENT_FROM = 'FROM payments p LEFT JOIN outlets o ON o.id = p.outlet_id';
+
 const toPayment = (r) =>
   r && {
     id: r.ID,
     merchantId: r.MERCHANT_ID,
+    outletId: r.OUTLET_ID ?? null,
+    outletCode: r.OUTLET_CODE ?? null,
+    outletName: r.OUTLET_NAME ?? null,
     orderId: r.ORDER_ID,
     source: r.SOURCE,
     method: r.METHOD,
@@ -48,7 +54,7 @@ const toPayment = (r) =>
 const forUpdateSql = (forUpdate) => (forUpdate ? ' FOR UPDATE OF p.status' : '');
 
 export const findPaymentById = async (id, conn, { forUpdate = false } = {}) => {
-  const { rows } = await exec(conn, `SELECT ${PAYMENT_COLUMNS} FROM payments p WHERE p.id = :id${forUpdateSql(forUpdate)}`, {
+  const { rows } = await exec(conn, `SELECT ${PAYMENT_COLUMNS} ${PAYMENT_FROM} WHERE p.id = :id${forUpdateSql(forUpdate)}`, {
     id,
   });
   return toPayment(rows[0]) ?? null;
@@ -56,7 +62,7 @@ export const findPaymentById = async (id, conn, { forUpdate = false } = {}) => {
 
 /** Isolasi merchant (BC-31): pembayaran merchant lain = tidak ditemukan. */
 export const findPaymentForMerchant = async (id, merchantId) => {
-  const { rows } = await query(`SELECT ${PAYMENT_COLUMNS} FROM payments p WHERE p.id = :id AND p.merchant_id = :merchantId`, {
+  const { rows } = await query(`SELECT ${PAYMENT_COLUMNS} ${PAYMENT_FROM} WHERE p.id = :id AND p.merchant_id = :merchantId`, {
     id,
     merchantId,
   });
@@ -66,7 +72,7 @@ export const findPaymentForMerchant = async (id, merchantId) => {
 export const findPaymentByPartnerRef = async (partnerReferenceNo, conn, { forUpdate = false } = {}) => {
   const { rows } = await exec(
     conn,
-    `SELECT ${PAYMENT_COLUMNS} FROM payments p WHERE p.partner_reference_no = :partnerReferenceNo${forUpdateSql(forUpdate)}`,
+    `SELECT ${PAYMENT_COLUMNS} ${PAYMENT_FROM} WHERE p.partner_reference_no = :partnerReferenceNo${forUpdateSql(forUpdate)}`,
     { partnerReferenceNo },
   );
   return toPayment(rows[0]) ?? null;
@@ -76,7 +82,7 @@ export const findPaymentByPartnerRef = async (partnerReferenceNo, conn, { forUpd
 export const findPaymentsByReferenceNo = async (merchantId, referenceNo, conn) => {
   const { rows } = await exec(
     conn,
-    `SELECT ${PAYMENT_COLUMNS} FROM payments p WHERE p.merchant_id = :merchantId AND p.reference_no = :referenceNo`,
+    `SELECT ${PAYMENT_COLUMNS} ${PAYMENT_FROM} WHERE p.merchant_id = :merchantId AND p.reference_no = :referenceNo`,
     { merchantId, referenceNo },
   );
   return rows.map(toPayment);
@@ -89,10 +95,10 @@ export const findPaymentsByReferenceNo = async (merchantId, referenceNo, conn) =
 export const insertPayment = async (p, conn) => {
   await exec(
     conn,
-    `INSERT INTO payments (id, merchant_id, order_id, source, method, amount, status, reference_no, partner_reference_no,
+    `INSERT INTO payments (id, merchant_id, outlet_id, order_id, source, method, amount, status, reference_no, partner_reference_no,
        qr_string, validity_period, mdr_rate, mdr_amount, net_amount, notes, issuer_name, issuer_rrn, related_payment_id,
        created_by, completed_at, callback_received_at, paid_at)
-     VALUES (:id, :merchantId, :orderId, :source, :method, :amount, :status, :referenceNo, :partnerReferenceNo,
+     VALUES (:id, :merchantId, :outletId, :orderId, :source, :method, :amount, :status, :referenceNo, :partnerReferenceNo,
        :qrString,
        CASE WHEN :validitySec IS NULL THEN NULL ELSE ${NOW_UTC} + NUMTODSINTERVAL(:validitySec, 'SECOND') END,
        :mdrRate, :mdrAmount, :netAmount, :notes, :issuerName, :issuerRrn, :relatedPaymentId, :createdBy,
@@ -102,6 +108,7 @@ export const insertPayment = async (p, conn) => {
     {
       id: p.id,
       merchantId: p.merchantId,
+      outletId: p.outletId ?? null,
       orderId: p.orderId ?? null,
       source: p.source,
       method: p.method,
@@ -173,9 +180,13 @@ export const updateLinkedOrderStatus = async (orderId, status, conn) => {
 };
 
 /** Mutasi (QR-10): hanya metode QRIS, terbaru dulu. */
-export const listPayments = async ({ merchantId, source, status, fromIso, toIso, offset, limit }) => {
+export const listPayments = async ({ merchantId, outletId, source, status, fromIso, toIso, offset, limit }) => {
   const where = ["p.merchant_id = :merchantId", "p.method = 'QRIS'", 'p.status = :status'];
   const binds = { merchantId, status };
+  if (outletId) {
+    where.push('p.outlet_id = :outletId');
+    binds.outletId = outletId;
+  }
   if (source) {
     where.push('p.source = :source');
     binds.source = source;
@@ -191,7 +202,7 @@ export const listPayments = async ({ merchantId, source, status, fromIso, toIso,
   const whereSql = where.join(' AND ');
   const [{ rows }, count] = await Promise.all([
     query(
-      `SELECT ${PAYMENT_COLUMNS} FROM payments p WHERE ${whereSql}
+      `SELECT ${PAYMENT_COLUMNS} ${PAYMENT_FROM} WHERE ${whereSql}
        ORDER BY p.created_at DESC, p.id OFFSET :offset ROWS FETCH NEXT :limit ROWS ONLY`,
       { ...binds, offset, limit },
     ),

@@ -485,11 +485,24 @@ describe('M2 Onboarding & Verifikasi (integrasi)', { skip: !infraReady && 'Oracl
       assert.equal(m.posActive, false);
       assert.match(m.activatedAt, /\+07:00$/);
 
-      const [qris] = (await query('SELECT qr_string, nmid, city FROM qris_static WHERE merchant_id = :id', { id: m.id })).rows;
+      const [qris] = (await query('SELECT qr_string, nmid, city, outlet_id FROM qris_static WHERE merchant_id = :id', { id: m.id })).rows;
       const qr = qris.QR_STRING;
       assert.equal(qris.NMID, m.nmid);
       assert.ok(qr.includes('5204581253033605802ID5911WARUNG BUDI6007JAKARTA'));
       assert.equal(qr.slice(-4), crc16ccitt(qr.slice(0, -4)), 'CRC16 valid');
+
+      // M9: outlet utama dibuat bersama merchant & QRIS tertaut ke outlet itu (OUT-01).
+      const [outlet] = (
+        await query('SELECT id, code, nmid, status, is_primary, settlement_account_id FROM outlets WHERE merchant_id = :id', {
+          id: m.id,
+        })
+      ).rows;
+      assert.equal(outlet.CODE, `${m.merchantCode}-01`);
+      assert.equal(outlet.NMID, m.nmid);
+      assert.equal(outlet.STATUS, 'ACTIVE');
+      assert.equal(outlet.IS_PRIMARY, 1);
+      assert.ok(outlet.SETTLEMENT_ACCOUNT_ID, 'rekening pencairan outlet terisi');
+      assert.equal(qris.OUTLET_ID, outlet.ID, 'qris_static tertaut ke outlet utama');
 
       const [user] = (await query('SELECT merchant_id FROM users WHERE id = :id', { id: owner.id })).rows;
       assert.equal(user.MERCHANT_ID, m.id);
@@ -529,6 +542,7 @@ describe('M2 Onboarding & Verifikasi (integrasi)', { skip: !infraReady && 'Oracl
         const [state] = (
           await query(
             `SELECT a.status, (SELECT COUNT(*) FROM merchants m WHERE m.owner_user_id = a.owner_user_id) AS merchants,
+                    (SELECT COUNT(*) FROM outlets o WHERE o.merchant_id IN (SELECT id FROM merchants WHERE owner_user_id = a.owner_user_id)) AS outlets,
                     (SELECT merchant_id FROM users u WHERE u.id = a.owner_user_id) AS user_merchant,
                     (SELECT COUNT(*) FROM application_status_history h WHERE h.application_id = a.id AND h.status = 'APPROVED') AS approved
              FROM applications a WHERE a.id = :id`,
@@ -536,8 +550,8 @@ describe('M2 Onboarding & Verifikasi (integrasi)', { skip: !infraReady && 'Oracl
           )
         ).rows;
         assert.deepEqual(
-          { status: state.STATUS, merchants: state.MERCHANTS, user: state.USER_MERCHANT, approved: state.APPROVED },
-          { status: 'IN_REVIEW', merchants: 0, user: null, approved: 0 },
+          { status: state.STATUS, merchants: state.MERCHANTS, outlets: state.OUTLETS, user: state.USER_MERCHANT, approved: state.APPROVED },
+          { status: 'IN_REVIEW', merchants: 0, outlets: 0, user: null, approved: 0 },
         );
       } finally {
         await query('DROP TRIGGER trg_test_fail_qris');

@@ -4,6 +4,7 @@ import { env } from '../../config/env.js';
 import { ErrorCode, FieldErrorCode } from '../../constants/error-codes.js';
 import { NotificationType, Role } from '../../constants/enums.js';
 import { withTransaction } from '../../lib/oracle.js';
+import { resolveOutletId } from '../../middlewares/auth.js';
 import { deleteFile, putFile, signedFileUrl } from '../../lib/storage.js';
 import * as authService from '../auth/auth.service.js';
 import * as merchantRepo from '../merchant/merchant.repository.js';
@@ -493,7 +494,13 @@ export const cashierUsername = (merchantCode, name, suffix = 1) => {
 
 const initialPassword = () => `M${randomBytes(15).toString('base64url')}9`;
 
-export const listCashiers = async (user) => (await repo.listCashiers(merchantIdFrom(user))).map(toCashier);
+export const listCashiers = async (user, { outletId } = {}) => {
+  const merchantId = merchantIdFrom(user);
+  const filteredOutletId = outletId
+    ? await resolveOutletId(user, outletId, null, { requireActive: false })
+    : null;
+  return (await repo.listCashiers(merchantId, filteredOutletId)).map(toCashier);
+};
 
 export const getCashier = async (user, cashierId) => {
   const cashier = await repo.findCashier(merchantIdFrom(user), cashierId);
@@ -501,8 +508,9 @@ export const getCashier = async (user, cashierId) => {
   return toCashier(cashier);
 };
 
-export const createCashier = async (user, { name }) => {
+export const createCashier = async (user, { name, outletId }) => {
   const merchantId = merchantIdFrom(user);
+  const placementOutletId = await resolveOutletId(user, outletId);
   const merchant = await merchantRepo.findMerchantById(merchantId);
   if (!merchant) throw notFound('Merchant');
   if (!merchant.merchantCode) throw productConflict('Kode merchant belum tersedia untuk membuat username kasir');
@@ -516,7 +524,7 @@ export const createCashier = async (user, { name }) => {
     try {
       created = await withTransaction(async (conn) => {
         if (await repo.usernameExists(username, conn)) return null;
-        await repo.insertCashier({ id, merchantId, name, username, passwordHash }, conn);
+        await repo.insertCashier({ id, merchantId, outletId: placementOutletId, name, username, passwordHash }, conn);
         return repo.findCashier(merchantId, id, conn);
       });
     } catch (err) {
@@ -528,12 +536,20 @@ export const createCashier = async (user, { name }) => {
   throw productConflict('Username kasir tidak dapat dibuat karena semua variasi sudah digunakan');
 };
 
-export const updateCashier = async (user, cashierId, { name }) => {
+export const updateCashier = async (user, cashierId, { name, outletId }) => {
   const merchantId = merchantIdFrom(user);
+  let revoked = [];
   await withTransaction(async (conn) => {
-    if (!(await repo.findCashier(merchantId, cashierId, conn, { forUpdate: true }))) throw cashierNotFound();
-    await repo.updateCashierName({ merchantId, cashierId, name }, conn);
+    const cashier = await repo.findCashier(merchantId, cashierId, conn, { forUpdate: true });
+    if (!cashier) throw cashierNotFound();
+    const placementOutletId =
+      outletId === undefined ? undefined : await resolveOutletId(user, outletId, conn);
+    await repo.updateCashier({ merchantId, cashierId, name, outletId: placementOutletId }, conn);
+    if (placementOutletId && placementOutletId !== cashier.outletId) {
+      revoked = await authService.revokeAllSessions(cashierId, undefined, conn);
+    }
   });
+  await authService.announceRevokedSessions(revoked);
   return getCashier(user, cashierId);
 };
 
@@ -595,7 +611,7 @@ const validateCheckoutItems = (items, products, productIds) => {
 
 /** Deduct stok untuk setiap item (SALE movement); skip unlimited. Lempar INSUFFICIENT_STOCK jika kurang.
  *  Mengembalikan daftar produk yang stoknya di bawah ambang minimum setelah deduct. */
-const deductStock = async (items, productMap, merchantId, actor, orderId, conn) => {
+const deductStock = async (items, productMap, merchantId, actor, orderId, outletId, conn) => {
   const qtyMap = new Map();
   for (const item of items) qtyMap.set(item.productId, (qtyMap.get(item.productId) ?? 0) + item.quantity);
 
@@ -610,7 +626,7 @@ const deductStock = async (items, productMap, merchantId, actor, orderId, conn) 
     await repo.setStockCurrent(merchantId, productId, stockAfter, conn);
     await repo.insertStockHistory(
       { id: randomUUID(), productId, merchantId, type: 'SALE', quantity: -totalQty,
-        stockBefore: product.stockCurrent, stockAfter, actor, note: null, orderId },
+        stockBefore: product.stockCurrent, stockAfter, actor, note: null, orderId, outletId },
       conn,
     );
     product.stockCurrent = stockAfter;
@@ -625,7 +641,7 @@ const deductStock = async (items, productMap, merchantId, actor, orderId, conn) 
  * Core pembuat order bersama. Hitung total, validasi stok (untuk CASH), insert order + items.
  * cashReceived diteruskan untuk disimpan langsung (CASH only).
  */
-const buildOrder = async (conn, { merchantId, userId, items, discount, orderNote, status, method, cashReceived }) => {
+const buildOrder = async (conn, { merchantId, outletId, userId, items, discount, orderNote, status, method, cashReceived }) => {
   const productIds = [...new Set(items.map((i) => i.productId))];
   const products = await repo.findProductsForCheckout(productIds, merchantId, conn);
   const productMap = validateCheckoutItems(items, products, productIds);
@@ -663,7 +679,7 @@ const buildOrder = async (conn, { merchantId, userId, items, discount, orderNote
     orderId = randomUUID();
     try {
       await repo.insertOrder({
-        id: orderId, merchantId, cashierUserId: userId, orderNumber, status, method,
+        id: orderId, merchantId, outletId, cashierUserId: userId, orderNumber, status, method,
         grossTotal, discount: discountAmt, netTotal, note: orderNote ?? null,
         cashReceived: method === 'CASH' ? cashReceived : null,
         changeAmount: method === 'CASH' ? cashReceived - netTotal : null,
@@ -697,16 +713,17 @@ const notifyLowStockIfNeeded = (lowStockItems, merchantId) => {
 };
 
 /** POST /pos/orders/checkout/cash (POS-03). */
-export const checkoutCash = async (user, { items, cashReceived, discount, orderNote }) => {
+export const checkoutCash = async (user, { items, cashReceived, discount, orderNote, outletId: requestedOutletId }) => {
   const merchantId = merchantIdFrom(user);
   const lowStockItems = [];
   const order = await withTransaction(async (conn) => {
+    const outletId = await resolveOutletId(user, requestedOutletId, conn);
     const { orderId, netTotal, productMap } = await buildOrder(conn, {
-      merchantId, userId: user.userId, items, discount, orderNote, status: 'PAID', method: 'CASH', cashReceived,
+      merchantId, outletId, userId: user.userId, items, discount, orderNote, status: 'PAID', method: 'CASH', cashReceived,
     });
-    const payment = await createCashForOrder(conn, { merchantId, orderId, amount: netTotal, createdBy: user.userId });
+    const payment = await createCashForOrder(conn, { merchantId, outletId, orderId, amount: netTotal, createdBy: user.userId });
     await repo.setOrderPaymentId(orderId, payment.paymentId, conn);
-    const low = await deductStock(items, productMap, merchantId, user.userId, orderId, conn);
+    const low = await deductStock(items, productMap, merchantId, user.userId, orderId, outletId, conn);
     low.forEach((p) => lowStockItems.push(p));
     return toOrder(await repo.findOrderById(orderId, merchantId, conn));
   });
@@ -715,16 +732,17 @@ export const checkoutCash = async (user, { items, cashReceived, discount, orderN
 };
 
 /** POST /pos/orders/checkout/qris (POS-04). */
-export const checkoutQris = async (user, { items, discount, orderNote }) => {
+export const checkoutQris = async (user, { items, discount, orderNote, outletId: requestedOutletId }) => {
   const merchantId = merchantIdFrom(user);
   const lowStockItems = [];
   const order = await withTransaction(async (conn) => {
+    const outletId = await resolveOutletId(user, requestedOutletId, conn);
     const { orderId, netTotal, productMap } = await buildOrder(conn, {
-      merchantId, userId: user.userId, items, discount, orderNote, status: 'PENDING', method: 'QRIS',
+      merchantId, outletId, userId: user.userId, items, discount, orderNote, status: 'PENDING', method: 'QRIS',
     });
-    const payment = await createForOrder(conn, { merchantId, orderId, amount: netTotal, createdBy: user.userId });
+    const payment = await createForOrder(conn, { merchantId, outletId, orderId, amount: netTotal, createdBy: user.userId });
     await repo.setOrderPaymentId(orderId, payment.paymentId, conn);
-    const low = await deductStock(items, productMap, merchantId, user.userId, orderId, conn);
+    const low = await deductStock(items, productMap, merchantId, user.userId, orderId, outletId, conn);
     low.forEach((p) => lowStockItems.push(p));
     return toOrder(await repo.findOrderById(orderId, merchantId, conn));
   });
@@ -733,10 +751,15 @@ export const checkoutQris = async (user, { items, discount, orderNote }) => {
 };
 
 /** GET /pos/orders (POS-07/13). */
-export const listOrders = async (user, { status, method, cashierId: paramCashierId, dateFrom, dateTo, page, size }) => {
+export const listOrders = async (user, { status, method, cashierId: paramCashierId, outletId: requestedOutletId, dateFrom, dateTo, page, size }) => {
   const merchantId = merchantIdFrom(user);
   const isCashier = user.role === Role.CASHIER;
   const effectiveCashierId = isCashier ? user.userId : (paramCashierId ?? null);
+  const outletId = isCashier
+    ? user.outletId
+    : requestedOutletId
+      ? await resolveOutletId(user, requestedOutletId, null, { requireActive: false })
+      : null;
 
   const earliest = earliestFilterDate(new Date());
   const fromIso = dateFrom ? new Date(`${dateFrom}T00:00:00+07:00`).toISOString() : earliest.toISOString();
@@ -746,7 +769,7 @@ export const listOrders = async (user, { status, method, cashierId: paramCashier
   const toIso = dateTo ? new Date(new Date(`${dateTo}T00:00:00+07:00`).getTime() + 86_400_000).toISOString() : null;
 
   const { items, total } = await repo.listOrders({
-    merchantId, cashierId: effectiveCashierId, status, method, fromIso, toIso, ...toOffset({ page, size }),
+    merchantId, cashierId: effectiveCashierId, outletId, status, method, fromIso, toIso, ...toOffset({ page, size }),
   });
   return { items: items.map(toOrderListItem), pageInfo: { page, size, total } };
 };
@@ -756,7 +779,7 @@ export const getOrder = async (user, orderId) => {
   const merchantId = merchantIdFrom(user);
   const result = await repo.findOrderById(orderId, merchantId);
   if (!result) throw orderNotFound();
-  if (user.role === Role.CASHIER && result.order.cashierUserId !== user.userId) throw orderNotFound();
+  if (user.role === Role.CASHIER && (result.order.outletId !== user.outletId || result.order.cashierUserId !== user.userId)) throw orderNotFound();
   return toOrder(result);
 };
 
@@ -766,7 +789,7 @@ export const cancelOrder = async (user, orderId) => {
   return withTransaction(async (conn) => {
     const result = await repo.findOrderById(orderId, merchantId, conn);
     if (!result) throw orderNotFound();
-    if (user.role === Role.CASHIER && result.order.cashierUserId !== user.userId) throw orderNotFound();
+    if (user.role === Role.CASHIER && (result.order.outletId !== user.outletId || result.order.cashierUserId !== user.userId)) throw orderNotFound();
     if (result.order.status !== 'PENDING') throw invalidTransition(`Order berstatus ${result.order.status} tidak dapat dibatalkan`);
     if (result.order.paymentId) await cancelForOrder(conn, result.order.paymentId);
     await repo.updateOrderStatus(orderId, { status: 'CANCELLED' }, conn);
@@ -780,14 +803,15 @@ export const reopenOrder = async (user, orderId) => {
   const merchantId = merchantIdFrom(user);
   const result = await repo.findOrderById(orderId, merchantId);
   if (!result) throw orderNotFound();
-  if (user.role === Role.CASHIER && result.order.cashierUserId !== user.userId) throw orderNotFound();
+  if (user.role === Role.CASHIER && (result.order.outletId !== user.outletId || result.order.cashierUserId !== user.userId)) throw orderNotFound();
   if (result.order.status !== 'PENDING') throw new AppError(422, ErrorCode.INVALID_STATUS_TRANSITION, `Order berstatus ${result.order.status} tidak dapat dibuka kembali`);
   return toOrder(result);
 };
 
 /** POST /pos/cart/validate (POS-02). Validasi stok & harga terkini tanpa lock. */
-export const validateCart = async (user, { items }) => {
+export const validateCart = async (user, { items, outletId: requestedOutletId }) => {
   const merchantId = merchantIdFrom(user);
+  await resolveOutletId(user, requestedOutletId);
   const productIds = [...new Set(items.map((i) => i.productId))];
   const products = await repo.findProductsByIds(productIds, merchantId);
   const productMap = new Map(products.map((p) => [p.id, p]));
@@ -838,10 +862,13 @@ const reportRange = (dateFrom, dateTo) => {
 };
 
 /** GET /pos/reports/sales (POS-08/11). OWNER only. */
-export const getSalesReport = async (user, { dateFrom, dateTo }) => {
+export const getSalesReport = async (user, { dateFrom, dateTo, outletId: requestedOutletId }) => {
   const merchantId = merchantIdFrom(user);
+  const outletId = requestedOutletId
+    ? await resolveOutletId(user, requestedOutletId, null, { requireActive: false })
+    : null;
   const { fromIso, toIso } = reportRange(dateFrom, dateTo);
-  const report = await repo.getSalesReport(merchantId, fromIso, toIso);
+  const report = await repo.getSalesReport(merchantId, fromIso, toIso, outletId);
   return {
     dateFrom: dateFrom ?? toJakartaIso(fromIso).slice(0, 10),
     dateTo: dateTo ?? toJakartaIso(fromIso).slice(0, 10),
@@ -850,8 +877,11 @@ export const getSalesReport = async (user, { dateFrom, dateTo }) => {
 };
 
 /** GET /pos/reports/cashiers (POS-12). OWNER only. */
-export const getCashierReport = async (user, { dateFrom, dateTo }) => {
+export const getCashierReport = async (user, { dateFrom, dateTo, outletId: requestedOutletId }) => {
   const merchantId = merchantIdFrom(user);
+  const outletId = requestedOutletId
+    ? await resolveOutletId(user, requestedOutletId, null, { requireActive: false })
+    : null;
   const { fromIso, toIso } = reportRange(dateFrom, dateTo);
-  return repo.getCashierReport(merchantId, fromIso, toIso);
+  return repo.getCashierReport(merchantId, fromIso, toIso, outletId);
 };

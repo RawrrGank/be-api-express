@@ -11,11 +11,14 @@ const analyticsRepo = await import('../../src/modules/analytics/analytics.reposi
 
 const infraReady = await initInfra('analytics.integration');
 const createdUserIds = new Set();
+const outletByMerchant = new Map();
 
 /** Owner + merchant ACTIVE; token membawa merchantId (via re-login setelah users.merchant_id di-set). */
 const merchantOwner = async ({ status = 'ACTIVE' } = {}) => {
   const owner = await createUser(createdUserIds);
   const merchantId = randomUUID();
+  const outletId = randomUUID();
+  const outletCode = `A${randomUUID().replaceAll('-', '').slice(0, 9)}`;
   await query(
     `INSERT INTO merchants (id, owner_user_id, status, business_name, display_name_qris, mid, nmid, mcc,
        business_type_code, city_code, scale, activated_at)
@@ -23,18 +26,36 @@ const merchantOwner = async ({ status = 'ACTIVE' } = {}) => {
        SYS_EXTRACT_UTC(SYSTIMESTAMP))`,
     { id: merchantId, owner: owner.id, status, mid: `1${String(randomInt(1e13, 1e14))}`, nmid: `ID10${String(randomInt(1e10, 1e11))}` },
   );
+  await query(
+    `INSERT INTO outlets (id, merchant_id, code, name, status, is_primary)
+     VALUES (:id, :merchantId, :code, :name, 'ACTIVE', 1)`,
+    { id: outletId, merchantId, code: outletCode, name: `Analytics ${outletCode}` },
+  );
+  outletByMerchant.set(merchantId, outletId);
   await query('UPDATE users SET merchant_id = :m WHERE id = :id', { m: merchantId, id: owner.id });
   const login = await api().post('/auth/login').send({ identifier: owner.email, password: 'rahasia123' });
-  return { ...owner, token: login.body.data.tokens.accessToken, merchantId };
+  return { ...owner, token: login.body.data.tokens.accessToken, merchantId, outletId, outletCode };
 };
 
 /** Seed baris payments dengan created_at (UTC) eksplisit — kunci uji batas WIB. */
-const seedPayment = (merchantId, { amount, source = 'POS', method = 'CASH', status = 'SUCCESS', createdAtUtc }) =>
+const seedPayment = (
+  merchantId,
+  { amount, source = 'POS', method = 'CASH', status = 'SUCCESS', createdAtUtc, outletId = outletByMerchant.get(merchantId) },
+) =>
   query(
-    `INSERT INTO payments (id, merchant_id, source, method, amount, status, created_at)
-     VALUES (:id, :m, :source, :method, :amount, :status,
+    `INSERT INTO payments (id, merchant_id, outlet_id, source, method, amount, status, created_at)
+     VALUES (:id, :m, :outletId, :source, :method, :amount, :status,
        ${createdAtUtc ? `TO_TIMESTAMP(:createdAt, 'YYYY-MM-DD"T"HH24:MI:SS.FF3"Z"')` : 'SYS_EXTRACT_UTC(SYSTIMESTAMP)'})`,
-    { id: randomUUID(), m: merchantId, source, method, amount, status, ...(createdAtUtc && { createdAt: new Date(createdAtUtc).toISOString() }) },
+    {
+      id: randomUUID(),
+      m: merchantId,
+      outletId,
+      source,
+      method,
+      amount,
+      status,
+      ...(createdAtUtc && { createdAt: new Date(createdAtUtc).toISOString() }),
+    },
   );
 
 describe('M6 Analytics (integrasi)', { skip: !infraReady && 'Oracle/Redis tidak tersedia' }, () => {
@@ -136,6 +157,32 @@ describe('M6 Analytics (integrasi)', { skip: !infraReady && 'Oracle/Redis tidak 
     const pdf = await api(owner.token).get(`/analytics/revenue/export?month=${month}`);
     assert.equal(pdf.status, 200);
     assert.match(pdf.headers['content-type'], /application\/pdf/);
+  });
+
+  it('M9: agregasi analytics per outlet, filter outlet, dan penolakan outlet asing', async () => {
+    const owner = await merchantOwner();
+    const branchId = randomUUID();
+    const branchCode = `B${randomUUID().replaceAll('-', '').slice(0, 9)}`;
+    await query(
+      `INSERT INTO outlets (id, merchant_id, code, name, status, is_primary)
+       VALUES (:id, :merchantId, :code, :name, 'ACTIVE', 0)`,
+      { id: branchId, merchantId: owner.merchantId, code: branchCode, name: `Cabang ${branchCode}` },
+    );
+    const recent = new Date(Date.now() - 60_000).toISOString();
+    await seedPayment(owner.merchantId, { amount: 1200, outletId: owner.outletId, createdAtUtc: recent });
+    await seedPayment(owner.merchantId, { amount: 2400, outletId: branchId, createdAtUtc: recent });
+
+    const allOutlets = await api(owner.token).get('/analytics/by-outlet');
+    assert.equal(allOutlets.status, 200, JSON.stringify(allOutlets.body));
+    assert.deepEqual(
+      allOutlets.body.data.map((item) => [item.outlet.id, item.total]).sort(([a], [b]) => a.localeCompare(b)),
+      [[owner.outletId, 1200], [branchId, 2400]].sort(([a], [b]) => a.localeCompare(b)),
+    );
+
+    const filtered = await api(owner.token).get(`/analytics/revenue?outletId=${branchId}`);
+    assert.equal(filtered.status, 200, JSON.stringify(filtered.body));
+    assert.equal(filtered.body.data.last30DaysTotal, 2400);
+    assert.equal((await api(owner.token).get(`/analytics/revenue?outletId=${randomUUID()}`)).status, 404);
   });
 
   it('GET /analytics/revenue: tanpa token → 401', async () => {

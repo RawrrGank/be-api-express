@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { Role } from '../../constants/enums.js';
-import { authenticate, requireMerchantActive, requirePosActive, requireRole } from '../../middlewares/auth.js';
+import { authenticate, requireMerchantActive, requireOutletActive, requirePosActive, requireRole } from '../../middlewares/auth.js';
 import { singleFileUpload } from '../../middlewares/upload.js';
 import { validate } from '../../middlewares/validate.js';
 import * as controller from './pos.controller.js';
@@ -28,12 +28,13 @@ import {
   stockAdjustBody,
   categoryIdParams,
   cashierIdParams,
+  cashierListQuery,
 } from './pos.schema.js';
 
 const router = Router();
 
 // authenticate + requireMerchantActive berlaku untuk semua route
-router.use(authenticate, requireMerchantActive);
+router.use(authenticate, requireMerchantActive, requireOutletActive);
 
 // === Orders — OWNER + CASHIER ===
 router.post('/cart/validate', requireRole(Role.OWNER, Role.CASHIER), requirePosActive, validate({ body: cartValidateBody }), controller.validateCart);
@@ -46,6 +47,11 @@ router.post('/orders/:orderId/cancel', requireRole(Role.OWNER, Role.CASHIER), re
 router.post('/orders/:orderId/reopen', requireRole(Role.OWNER, Role.CASHIER), requirePosActive, validate({ params: orderIdParams }), controller.reopenOrder);
 router.post('/orders/:orderId/refund', requireRole(Role.OWNER), requirePosActive, validate({ params: orderIdParams, body: refundBody }), controller.refundOrder);
 
+// === Katalog (baca saja) — OWNER + CASHIER: kasir butuh kategori & produk untuk transaksi ===
+router.get('/categories', requireRole(Role.OWNER, Role.CASHIER), requirePosActive, controller.listCategories);
+router.get('/products', requireRole(Role.OWNER, Role.CASHIER), requirePosActive, validate({ query: productListQuery }), controller.listProducts);
+router.get('/products/:productId', requireRole(Role.OWNER, Role.CASHIER), requirePosActive, validate({ params: productIdParams }), controller.getProduct);
+
 // === OWNER only ===
 router.use(requireRole(Role.OWNER));
 
@@ -57,7 +63,6 @@ router.get('/reports/cashiers', requirePosActive, validate({ query: reportRangeQ
 
 router.use(requirePosActive);
 
-router.get('/categories', controller.listCategories);
 router.post('/categories', validate({ body: categoryBody }), controller.createCategory);
 router.patch(
   '/categories/:categoryId',
@@ -66,10 +71,8 @@ router.patch(
 );
 router.delete('/categories/:categoryId', validate({ params: categoryIdParams }), controller.deleteCategory);
 
-router.get('/products', validate({ query: productListQuery }), controller.listProducts);
 router.post('/products', validate({ body: productBody }), controller.createProduct);
 router.post('/products/import', singleFileUpload('file', { maxBytes: MAX_CSV_BYTES }), controller.importProducts);
-router.get('/products/:productId', validate({ params: productIdParams }), controller.getProduct);
 router.patch(
   '/products/:productId',
   validate({ params: productIdParams, body: productUpdateBody }),
@@ -105,7 +108,7 @@ router.get(
 );
 router.get('/stock/low', controller.listLowStock);
 
-router.get('/cashiers', controller.listCashiers);
+router.get('/cashiers', validate({ query: cashierListQuery }), controller.listCashiers);
 router.post('/cashiers', validate({ body: cashierCreateBody }), controller.createCashier);
 router.get('/cashiers/:cashierId', validate({ params: cashierIdParams }), controller.getCashier);
 router.patch(

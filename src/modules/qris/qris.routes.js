@@ -4,7 +4,7 @@ import { Role } from '../../constants/enums.js';
 import { authenticate, requireMerchantActive, requireRole } from '../../middlewares/auth.js';
 import { validate } from '../../middlewares/validate.js';
 import { created, ok } from '../../utils/response.js';
-import { createDynamicQrisBody } from '../payments/payments.schema.js';
+import { createDynamicQrisBody, qrisStaticQuery } from '../payments/payments.schema.js';
 import * as paymentsService from '../payments/payments.service.js';
 import * as qrisService from './qris.service.js';
 
@@ -13,10 +13,12 @@ const router = Router();
 
 router.use(authenticate, requireRole(Role.OWNER));
 
-router.get('/static', async (req, res) => ok(res, await qrisService.getStaticQris(req.user)));
+router.get('/static', validate({ query: qrisStaticQuery }), async (req, res) =>
+  ok(res, await qrisService.getStaticQris(req.user, req.validated.query.outletId)),
+);
 
-router.get('/static/pdf', async (req, res) => {
-  const { fileName, buffer } = await qrisService.getStaticQrisPdf(req.user);
+router.get('/static/pdf', validate({ query: qrisStaticQuery }), async (req, res) => {
+  const { fileName, buffer } = await qrisService.getStaticQrisPdf(req.user, req.validated.query.outletId);
   res
     .status(200)
     .set({

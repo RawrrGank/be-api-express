@@ -30,7 +30,7 @@ describe('auth.authenticate (JWT, AUTH-03)', () => {
     const { nexted, error } = await call(authenticate, req);
     assert.ok(nexted);
     assert.equal(error, undefined);
-    assert.deepEqual(req.user, { userId: 'u1', role: 'OWNER', merchantId: 'm1', sessionId: null });
+    assert.deepEqual(req.user, { userId: 'u1', role: 'OWNER', merchantId: 'm1', outletId: null, sessionId: null });
   });
   it('menolak tanpa header → 401 UNAUTHENTICATED', async () => {
     const { error } = await call(authenticate, { headers: {} });
@@ -96,6 +96,15 @@ describe('auth.schema (kontrak B1)', () => {
     assert.equal(r.success, false);
     assert.equal(r.error.issues[0].code, 'unrecognized_keys');
   });
+  it('cashierLoginBody: outletCode dinormalisasi huruf kecil & pola kontrak (CSH-04)', () => {
+    const base = { username: 'andi', password: 'rahasia123' };
+    const upper = schema.cashierLoginBody.safeParse({ ...base, outletCode: 'K7Q2-01' });
+    assert.equal(upper.success, true);
+    assert.equal(upper.data.outletCode, 'k7q2-01');
+    // pola terlalu longgar (kontrak: ^[a-z0-9]{4}-[0-9]{2}$)
+    assert.equal(schema.cashierLoginBody.safeParse({ ...base, outletCode: 'ab-1' }).success, false);
+    assert.equal(schema.cashierLoginBody.safeParse({ ...base, outletCode: 'k7q2-001' }).success, false);
+  });
   it('OTP harus 6 digit', () => {
     const base = { email: 'a@b.co', purpose: 'REGISTRATION' };
     assert.equal(schema.otpVerifyBody.safeParse({ ...base, otp: '123456' }).success, true);
@@ -124,8 +133,8 @@ describe('auth.mapper.toUserProfile', () => {
     assert.equal(profile.mustChangePassword, true);
     assert.equal(profile.lastLoginAt, '2026-12-08T10:00:00+07:00');
     assert.deepEqual(Object.keys(profile).sort(), [
-      'email', 'id', 'isActive', 'isVerified', 'lastLoginAt', 'merchantId', 'mustChangePassword', 'name', 'phone',
-      'role', 'username',
+      'email', 'id', 'isActive', 'isVerified', 'lastLoginAt', 'merchantId', 'mustChangePassword', 'name', 'outlet',
+      'outletId', 'phone', 'role', 'username',
     ]);
   });
 });

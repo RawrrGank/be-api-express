@@ -8,6 +8,67 @@ import { exec, isoUtc, NOW_UTC, utcParam } from '../../utils/sql.js';
 
 // ---------------- Job / proses ----------------
 
+export const listCandidateOutletIds = async ({ merchantId = null, force, dueBeforeIso }) => {
+  const where = ["m.status = 'ACTIVE'"];
+  const binds = {};
+  if (merchantId) {
+    where.push('m.id = :merchantId');
+    binds.merchantId = merchantId;
+  }
+  if (!force) {
+    where.push(
+      `CASE WHEN o.is_primary = 1
+         THEN COALESCE(o.settlement_last_run_at, m.settlement_last_run_at, m.activated_at, m.created_at)
+         ELSE COALESCE(o.settlement_last_run_at, o.created_at, m.activated_at, m.created_at) END < ${utcParam('dueBefore')}`,
+    );
+    binds.dueBefore = dueBeforeIso;
+  }
+  const { rows } = await query(
+    `SELECT o.id, o.merchant_id FROM outlets o
+     JOIN merchants m ON m.id = o.merchant_id
+     WHERE ${where.join(' AND ')}
+     ORDER BY o.merchant_id, o.code`,
+    binds,
+  );
+  return rows.map((r) => ({ outletId: r.ID, merchantId: r.MERCHANT_ID }));
+};
+
+export const listOutletIds = async (merchantId) => {
+  const { rows } = await query('SELECT id FROM outlets WHERE merchant_id = :merchantId ORDER BY code', { merchantId });
+  return rows.map((r) => r.ID);
+};
+
+export const lockOutlet = async (outletId, conn) => {
+  const { rows } = await conn.execute(
+    `SELECT o.id, o.merchant_id, o.code, o.name, o.status AS outlet_status, o.is_primary,
+            o.settlement_account_id,
+            ${isoUtc('COALESCE(o.settlement_last_run_at, CASE WHEN o.is_primary = 1 THEN m.settlement_last_run_at END)')} AS last_run_at,
+            m.status AS merchant_status, m.business_name, m.owner_user_id,
+            ${isoUtc("CASE WHEN o.is_primary = 1 THEN COALESCE(m.activated_at, m.created_at) ELSE COALESCE(o.created_at, m.activated_at, m.created_at) END")} AS activated_at
+     FROM outlets o JOIN merchants m ON m.id = o.merchant_id
+     WHERE o.id = :outletId
+     FOR UPDATE OF o.id SKIP LOCKED`,
+    { outletId },
+  );
+  const r = rows[0];
+  return r
+    ? {
+        id: r.ID,
+        merchantId: r.MERCHANT_ID,
+        code: r.CODE,
+        name: r.NAME,
+        outletStatus: r.OUTLET_STATUS,
+        isPrimary: r.IS_PRIMARY === 1,
+        settlementAccountId: r.SETTLEMENT_ACCOUNT_ID,
+        lastRunAt: r.LAST_RUN_AT,
+        merchantStatus: r.MERCHANT_STATUS,
+        businessName: r.BUSINESS_NAME,
+        ownerUserId: r.OWNER_USER_ID,
+        activatedAt: r.ACTIVATED_AT,
+      }
+    : null;
+};
+
 /**
  * Merchant ACTIVE yang perlu diperiksa. `force` (manual, STL-05) mengabaikan jadwal; tanpa `force` hanya yang
  * jangkar siklusnya (run terakhir / aktif) lebih awal dari jadwal terakhir yang sudah lewat `dueBeforeIso` (STL-01).
@@ -62,17 +123,18 @@ export const lockMerchant = async (merchantId, conn) => {
  * BC-43: pembayaran QRIS SUCCESS yang belum disettle sampai `cutoffIso`, kecuali order-nya sudah REFUNDED.
  * Baris dikunci agar tidak ikut settlement lain.
  */
-export const listUnsettledPayments = async (merchantId, cutoffIso, conn) => {
+export const listUnsettledPayments = async (merchantId, outletId, cutoffIso, conn) => {
   const { rows } = await conn.execute(
     `SELECT p.id, p.source, p.amount, p.mdr_amount, p.net_amount, p.reference_no,
             ${isoUtc('COALESCE(p.paid_at, p.completed_at, p.created_at)')} AS paid_at
      FROM payments p
-     WHERE p.merchant_id = :merchantId AND p.status = 'SUCCESS' AND p.method = 'QRIS' AND p.settlement_id IS NULL
+     WHERE p.merchant_id = :merchantId AND p.outlet_id = :outletId
+       AND p.status = 'SUCCESS' AND p.method = 'QRIS' AND p.settlement_id IS NULL
        AND COALESCE(p.completed_at, p.created_at) <= ${utcParam('cutoff')}
        AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.id = p.order_id AND o.status = 'REFUNDED')
      ORDER BY COALESCE(p.completed_at, p.created_at), p.id
      FOR UPDATE OF p.settlement_id`,
-    { merchantId, cutoff: cutoffIso },
+    { merchantId, outletId, cutoff: cutoffIso },
   );
   return rows.map((r) => ({
     id: r.ID,
@@ -87,13 +149,14 @@ export const listUnsettledPayments = async (merchantId, cutoffIso, conn) => {
 export const insertSettlement = async (s, conn) => {
   await exec(
     conn,
-    `INSERT INTO settlements (id, merchant_id, sim_account_id, status, period_start, period_end, trx_count,
+    `INSERT INTO settlements (id, merchant_id, outlet_id, sim_account_id, status, period_start, period_end, trx_count,
        gross_amount, mdr_amount, net_amount, account_no_enc, account_holder_name, failure_reason, actor)
-     VALUES (:id, :merchantId, :accountId, :status, ${utcParam('periodStart')}, ${utcParam('periodEnd')}, :count,
+     VALUES (:id, :merchantId, :outletId, :accountId, :status, ${utcParam('periodStart')}, ${utcParam('periodEnd')}, :count,
        :gross, :mdr, :net, :accountNoEnc, :accountHolderName, :failureReason, :actor)`,
     {
       id: s.id,
       merchantId: s.merchantId,
+      outletId: s.outletId ?? null,
       accountId: s.accountId ?? null,
       status: s.status,
       periodStart: s.periodStart,
@@ -127,6 +190,15 @@ export const updateMerchantLastRun = async (merchantId, cutoffIso, conn) => {
   });
 };
 
+export const updateOutletLastRun = async (outlet, cutoffIso, conn) => {
+  await exec(
+    conn,
+    `UPDATE outlets SET settlement_last_run_at = ${utcParam('cutoff')} WHERE id = :outletId`,
+    { outletId: outlet.id, cutoff: cutoffIso },
+  );
+  if (outlet.isPrimary) await updateMerchantLastRun(outlet.merchantId, cutoffIso, conn);
+};
+
 export const markEmailSent = async (settlementId) => {
   await query(`UPDATE settlements SET email_sent_at = ${NOW_UTC} WHERE id = :id`, { id: settlementId }, { autoCommit: true });
 };
@@ -139,15 +211,39 @@ export const findOwnerContact = async (userId) => {
 // ---------------- Baca (OWNER / admin) ----------------
 
 /** STL-04: ringkasan pembayaran yang belum disettle (filter sama dengan listUnsettledPayments, tanpa batas waktu). */
-export const pendingSummary = async (merchantId) => {
+export const pendingSummary = async (merchantId, outletId = null) => {
   const { rows } = await query(
     `SELECT COUNT(*) AS n, NVL(SUM(p.amount), 0) AS gross, NVL(SUM(NVL(p.mdr_amount, 0)), 0) AS mdr
      FROM payments p
      WHERE p.merchant_id = :merchantId AND p.status = 'SUCCESS' AND p.method = 'QRIS' AND p.settlement_id IS NULL
+       AND (:outletId IS NULL OR p.outlet_id = :outletId)
        AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.id = p.order_id AND o.status = 'REFUNDED')`,
-    { merchantId },
+    { merchantId, outletId },
   );
   return { count: Number(rows[0].N), gross: Number(rows[0].GROSS), mdr: Number(rows[0].MDR) };
+};
+
+export const listOutletSettlementInfo = async (merchantId) => {
+  const { rows } = await query(
+    `SELECT o.id, o.code, o.name, o.status, o.is_primary, o.settlement_account_id,
+            ${isoUtc('COALESCE(o.settlement_last_run_at, CASE WHEN o.is_primary = 1 THEN m.settlement_last_run_at END)')} AS last_run_at,
+            ${isoUtc("CASE WHEN o.is_primary = 1 THEN COALESCE(m.activated_at, m.created_at) ELSE COALESCE(o.created_at, m.activated_at, m.created_at) END")} AS activated_at,
+            a.account_no_enc, a.holder_name, a.status AS account_status
+     FROM outlets o JOIN merchants m ON m.id = o.merchant_id
+     LEFT JOIN sim_accounts a ON a.id = o.settlement_account_id
+     WHERE o.merchant_id = :merchantId ORDER BY o.code`,
+    { merchantId },
+  );
+  return rows.map((r) => ({
+    outlet: { id: r.ID, code: r.CODE, name: r.NAME },
+    outletStatus: r.STATUS,
+    isPrimary: r.IS_PRIMARY === 1,
+    lastRunAt: r.LAST_RUN_AT,
+    activatedAt: r.ACTIVATED_AT,
+    account: r.ACCOUNT_NO_ENC
+      ? { accountNoEnc: r.ACCOUNT_NO_ENC, holderName: r.HOLDER_NAME, status: r.ACCOUNT_STATUS }
+      : null,
+  }));
 };
 
 /** Jangkar siklus + rekening pencairan merchant (STL-01/04). */
@@ -173,18 +269,20 @@ export const findMerchantSettlementInfo = async (merchantId) => {
 };
 
 const SETTLEMENT_COLUMNS = `
-  s.id, s.merchant_id, m.business_name AS merchant_name, s.status, s.trx_count, s.gross_amount, s.mdr_amount,
+  s.id, s.merchant_id, s.outlet_id, ot.code AS outlet_code, ot.name AS outlet_name,
+  m.business_name AS merchant_name, s.status, s.trx_count, s.gross_amount, s.mdr_amount,
   s.net_amount, s.account_no_enc, s.account_holder_name, s.failure_reason,
   ${isoUtc('s.period_start')} AS period_start, ${isoUtc('s.period_end')} AS period_end,
   ${isoUtc('s.created_at')} AS created_at`;
 
-const SETTLEMENT_FROM = 'FROM settlements s JOIN merchants m ON m.id = s.merchant_id';
+const SETTLEMENT_FROM = 'FROM settlements s JOIN merchants m ON m.id = s.merchant_id LEFT JOIN outlets ot ON ot.id = s.outlet_id';
 
 const toSettlement = (r) =>
   r && {
     id: r.ID,
     merchantId: r.MERCHANT_ID,
     merchantName: r.MERCHANT_NAME,
+    outlet: r.OUTLET_ID ? { id: r.OUTLET_ID, code: r.OUTLET_CODE, name: r.OUTLET_NAME } : null,
     status: r.STATUS,
     count: Number(r.TRX_COUNT),
     gross: Number(r.GROSS_AMOUNT),
@@ -198,7 +296,7 @@ const toSettlement = (r) =>
     createdAt: r.CREATED_AT,
   };
 
-export const listSettlements = async ({ merchantId, status, fromIso, toIso, offset, limit }) => {
+export const listSettlements = async ({ merchantId, outletId, status, fromIso, toIso, offset, limit }) => {
   const where = [];
   const binds = {};
   if (merchantId) {
@@ -208,6 +306,10 @@ export const listSettlements = async ({ merchantId, status, fromIso, toIso, offs
   if (status) {
     where.push('s.status = :status');
     binds.status = status;
+  }
+  if (outletId) {
+    where.push('s.outlet_id = :outletId');
+    binds.outletId = outletId;
   }
   if (fromIso) {
     where.push(`s.created_at >= ${utcParam('fromIso')}`);

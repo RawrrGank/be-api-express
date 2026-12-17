@@ -237,8 +237,16 @@ export const cleanupUsers = async (createdUserIds) => {
     await query(`DELETE FROM settlements WHERE sim_account_id IN (${ofSimAccount})`, { id });
     await query(`UPDATE merchants SET settlement_account_id = NULL WHERE settlement_account_id IN (${ofSimAccount})`, { id });
   }
+  // M9: outlet (FK → merchants & sim_accounts) harus lepas sebelum merchant/rekening dihapus.
+  const ofOutlet = 'SELECT id FROM outlets WHERE merchant_id IN (SELECT id FROM merchants WHERE owner_user_id = :id)';
+  for (const id of createdUserIds) {
+    await query(`DELETE FROM outlet_change_history WHERE outlet_id IN (${ofOutlet})`, { id });
+    await query(`DELETE FROM outlets WHERE merchant_id IN (SELECT id FROM merchants WHERE owner_user_id = :id)`, { id });
+  }
   for (const id of createdUserIds) await query('DELETE FROM merchants WHERE owner_user_id = :id', { id });
   for (const id of createdUserIds) await query('DELETE FROM sim_accounts WHERE user_id = :id', { id });
+  // M9: profil nasabah (FK → users) sebelum users.
+  for (const id of createdUserIds) await query('DELETE FROM nasabah_profiles WHERE user_id = :id', { id });
   for (const id of createdUserIds) await query('DELETE FROM users WHERE id = :id', { id });
 };
 

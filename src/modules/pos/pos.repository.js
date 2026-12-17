@@ -54,6 +54,10 @@ const toCashierRow = (r) =>
     active: r.IS_ACTIVE === 1,
     lastLoginAt: r.LAST_LOGIN_AT,
     createdAt: r.CREATED_AT,
+    outletId: r.OUTLET_ID ?? null,
+    outletCode: r.OUTLET_CODE ?? null,
+    outletName: r.OUTLET_NAME ?? null,
+    outletStatus: r.OUTLET_STATUS ?? null,
   };
 
 const CATEGORY_FROM = `FROM categories c
@@ -320,15 +324,15 @@ export const setProductImagePosition = async (imageId, position, conn) => {
 };
 
 export const insertStockHistory = async (
-  { id, productId, merchantId, type, quantity, stockBefore, stockAfter, actor, note, orderId = null },
+  { id, productId, merchantId, type, quantity, stockBefore, stockAfter, actor, note, orderId = null, outletId = null },
   conn,
 ) => {
   await exec(
     conn,
     `INSERT INTO stock_history
-       (id, product_id, merchant_id, movement_type, quantity, stock_before, stock_after, actor, note, order_id)
-     VALUES (:id, :productId, :merchantId, :type, :quantity, :stockBefore, :stockAfter, :actor, :note, :orderId)`,
-    { id, productId, merchantId, type, quantity, stockBefore, stockAfter, actor, note: note ?? null, orderId },
+       (id, product_id, merchant_id, movement_type, quantity, stock_before, stock_after, actor, note, order_id, outlet_id)
+     VALUES (:id, :productId, :merchantId, :type, :quantity, :stockBefore, :stockAfter, :actor, :note, :orderId, :outletId)`,
+    { id, productId, merchantId, type, quantity, stockBefore, stockAfter, actor, note: note ?? null, orderId, outletId },
   );
 };
 
@@ -377,23 +381,36 @@ export const listLowStock = async (merchantId) => {
   }));
 };
 
-export const listCashiers = async (merchantId) => {
+export const listCashiers = async (merchantId, outletId = null) => {
+  const outletFilter = outletId ? 'AND u.outlet_id = :outletId' : '';
   const { rows } = await query(
-    `SELECT id, merchant_id, name, username, is_active, ${isoUtc('last_login_at')} AS last_login_at,
-            ${isoUtc('created_at')} AS created_at
-     FROM users WHERE merchant_id = :merchantId AND role = 'CASHIER'
-     ORDER BY LOWER(name), id`,
-    { merchantId },
+    `SELECT u.id, u.merchant_id, u.name, u.username, u.is_active, u.outlet_id,
+            o.code AS outlet_code, o.name AS outlet_name, o.status AS outlet_status,
+            ${isoUtc('u.last_login_at')} AS last_login_at, ${isoUtc('u.created_at')} AS created_at
+     FROM users u LEFT JOIN outlets o ON o.id = u.outlet_id
+     WHERE u.merchant_id = :merchantId AND u.role = 'CASHIER' ${outletFilter}
+     ORDER BY LOWER(u.name), u.id`,
+    { merchantId, ...(outletId ? { outletId } : {}) },
   );
   return rows.map(toCashierRow);
 };
 
 export const findCashier = async (merchantId, cashierId, conn, { forUpdate = false } = {}) => {
+  if (forUpdate) {
+    const { rows } = await exec(
+      conn,
+      `SELECT id FROM users WHERE merchant_id = :merchantId AND id = :cashierId AND role = 'CASHIER' FOR UPDATE`,
+      { merchantId, cashierId },
+    );
+    if (!rows[0]) return null;
+  }
   const { rows } = await exec(
     conn,
-    `SELECT id, merchant_id, name, username, is_active, ${isoUtc('last_login_at')} AS last_login_at,
-            ${isoUtc('created_at')} AS created_at
-     FROM users WHERE merchant_id = :merchantId AND id = :cashierId AND role = 'CASHIER'${forUpdate ? ' FOR UPDATE' : ''}`,
+    `SELECT u.id, u.merchant_id, u.name, u.username, u.is_active, u.outlet_id,
+            o.code AS outlet_code, o.name AS outlet_name, o.status AS outlet_status,
+            ${isoUtc('u.last_login_at')} AS last_login_at, ${isoUtc('u.created_at')} AS created_at
+     FROM users u LEFT JOIN outlets o ON o.id = u.outlet_id
+     WHERE u.merchant_id = :merchantId AND u.id = :cashierId AND u.role = 'CASHIER'`,
     { merchantId, cashierId },
   );
   return toCashierRow(rows[0]) ?? null;
@@ -404,21 +421,31 @@ export const usernameExists = async (username, conn) => {
   return Number(rows[0].N) > 0;
 };
 
-export const insertCashier = async ({ id, merchantId, name, username, passwordHash }, conn) => {
+export const insertCashier = async ({ id, merchantId, outletId, name, username, passwordHash }, conn) => {
   await exec(
     conn,
-    `INSERT INTO users (id, merchant_id, role, name, username, password_hash, is_verified, is_active, must_change_password)
-     VALUES (:id, :merchantId, 'CASHIER', :name, :username, :passwordHash, 1, 1, 1)`,
-    { id, merchantId, name, username, passwordHash },
+    `INSERT INTO users (id, merchant_id, outlet_id, role, name, username, password_hash, is_verified, is_active, must_change_password)
+     VALUES (:id, :merchantId, :outletId, 'CASHIER', :name, :username, :passwordHash, 1, 1, 1)`,
+    { id, merchantId, outletId, name, username, passwordHash },
   );
 };
 
-export const updateCashierName = async ({ merchantId, cashierId, name }, conn) => {
+export const updateCashier = async ({ merchantId, cashierId, name, outletId }, conn) => {
+  const updates = [];
+  const binds = { merchantId, cashierId };
+  if (name !== undefined) {
+    updates.push('name = :name');
+    binds.name = name;
+  }
+  if (outletId !== undefined) {
+    updates.push('outlet_id = :outletId');
+    binds.outletId = outletId;
+  }
   const { rowsAffected } = await exec(
     conn,
-    `UPDATE users SET name = :name, updated_at = ${NOW_UTC}
+    `UPDATE users SET ${updates.join(', ')}, updated_at = ${NOW_UTC}
      WHERE merchant_id = :merchantId AND id = :cashierId AND role = 'CASHIER'`,
-    { merchantId, cashierId, name },
+    binds,
   );
   return rowsAffected === 1;
 };
@@ -559,20 +586,20 @@ export const nextOrderSeq = async (merchantId, prefix, conn) => {
 };
 
 export const insertOrder = async (
-  { id, merchantId, cashierUserId, orderNumber, status, method, grossTotal, discount, netTotal,
+  { id, merchantId, outletId, cashierUserId, orderNumber, status, method, grossTotal, discount, netTotal,
     cashReceived, changeAmount, note, completedAt },
   conn,
 ) => {
   await exec(
     conn,
     `INSERT INTO orders
-       (id, merchant_id, cashier_user_id, order_number, status, method, gross_total, discount, net_total,
+       (id, merchant_id, outlet_id, cashier_user_id, order_number, status, method, gross_total, discount, net_total,
         cash_received, change_amount, note, completed_at)
      VALUES
-       (:id, :merchantId, :cashierUserId, :orderNumber, :status, :method, :grossTotal, :discount, :netTotal,
+       (:id, :merchantId, :outletId, :cashierUserId, :orderNumber, :status, :method, :grossTotal, :discount, :netTotal,
         :cashReceived, :changeAmount, :note, ${completedAt ? utcParam('completedAt') : 'NULL'})`,
     {
-      id, merchantId, cashierUserId: cashierUserId ?? null, orderNumber, status, method,
+      id, merchantId, outletId, cashierUserId: cashierUserId ?? null, orderNumber, status, method,
       grossTotal, discount, netTotal, cashReceived: cashReceived ?? null,
       changeAmount: changeAmount ?? null, note: note ?? null,
       ...(completedAt ? { completedAt: toUtcParam(completedAt) } : {}),
@@ -606,13 +633,14 @@ export const setOrderPaymentId = async (orderId, paymentId, conn) => {
 };
 
 const ORDER_COLS = `
-  o.id, o.order_number, o.cashier_user_id, o.payment_id, o.status, o.method,
+  o.id, o.order_number, o.outlet_id, o.cashier_user_id, o.payment_id, o.status, o.method,
   o.gross_total, o.discount, o.net_total, o.cash_received, o.change_amount,
   o.note, o.refund_reason, o.refund_by,
   ${isoUtc('o.created_at')} AS created_at,
   ${isoUtc('o.completed_at')} AS completed_at,
   ${isoUtc('o.refunded_at')} AS refunded_at,
   u.name AS cashier_name,
+  ot.code AS outlet_code, ot.name AS outlet_name,
   p.status AS payment_status,
   p.qr_string AS payment_qr_string,
   ${isoUtc('p.validity_period')} AS payment_validity`;
@@ -621,6 +649,9 @@ const toOrderRow = (r) =>
   r && {
     id: r.ID,
     orderNumber: r.ORDER_NUMBER,
+    outletId: r.OUTLET_ID ?? null,
+    outletCode: r.OUTLET_CODE ?? null,
+    outletName: r.OUTLET_NAME ?? null,
     cashierUserId: r.CASHIER_USER_ID,
     paymentId: r.PAYMENT_ID,
     status: r.STATUS,
@@ -658,6 +689,7 @@ export const findOrderById = async (orderId, merchantId, conn = null) => {
     `SELECT ${ORDER_COLS}
      FROM orders o
      LEFT JOIN users u ON u.id = o.cashier_user_id
+     LEFT JOIN outlets ot ON ot.id = o.outlet_id
      LEFT JOIN payments p ON p.id = o.payment_id
      WHERE o.id = :orderId AND o.merchant_id = :merchantId`,
     { orderId, merchantId },
@@ -673,10 +705,11 @@ export const findOrderById = async (orderId, merchantId, conn = null) => {
   return { order, items: itemsResult.rows.map(toOrderItemRow) };
 };
 
-export const listOrders = async ({ merchantId, cashierId, status, method, fromIso, toIso, offset, limit }) => {
+export const listOrders = async ({ merchantId, cashierId, outletId, status, method, fromIso, toIso, offset, limit }) => {
   const clauses = ['o.merchant_id = :merchantId'];
   const binds = { merchantId };
   if (cashierId) { clauses.push('o.cashier_user_id = :cashierId'); binds.cashierId = cashierId; }
+  if (outletId) { clauses.push('o.outlet_id = :outletId'); binds.outletId = outletId; }
   if (status) { clauses.push('o.status = :status'); binds.status = status; }
   if (method) { clauses.push('o.method = :method'); binds.method = method; }
   if (fromIso) { clauses.push(`o.created_at >= ${utcParam('fromIso')}`); binds.fromIso = toUtcParam(fromIso); }
@@ -684,9 +717,11 @@ export const listOrders = async ({ merchantId, cashierId, status, method, fromIs
   const where = clauses.join(' AND ');
   const [{ rows }, count] = await Promise.all([
     query(
-      `SELECT o.id, o.order_number, o.status, o.method, o.net_total,
+      `SELECT o.id, o.order_number, o.outlet_id, ot.code AS outlet_code, ot.name AS outlet_name,
+              o.status, o.method, o.net_total,
               ${isoUtc('o.created_at')} AS created_at, u.name AS cashier_name
        FROM orders o LEFT JOIN users u ON u.id = o.cashier_user_id
+       LEFT JOIN outlets ot ON ot.id = o.outlet_id
        WHERE ${where}
        ORDER BY o.created_at DESC, o.id DESC OFFSET :offset ROWS FETCH NEXT :limit ROWS ONLY`,
       { ...binds, offset, limit },
@@ -702,6 +737,9 @@ export const listOrders = async ({ merchantId, cashierId, status, method, fromIs
       netTotal: r.NET_TOTAL,
       cashierName: r.CASHIER_NAME,
       createdAt: r.CREATED_AT,
+      outletId: r.OUTLET_ID ?? null,
+      outletCode: r.OUTLET_CODE ?? null,
+      outletName: r.OUTLET_NAME ?? null,
     })),
     total: Number(count.rows[0].N),
   };
@@ -723,7 +761,7 @@ export const updateOrderStatus = async (orderId, { status, refundReason, refundB
 export const refundOrderStock = async (orderId, actor, note, conn) => {
   const { rows } = await exec(
     conn,
-    `SELECT oi.product_id, oi.quantity, o.merchant_id, p.stock_current, p.unlimited_stock
+    `SELECT oi.product_id, oi.quantity, o.merchant_id, o.outlet_id, p.stock_current, p.unlimited_stock
      FROM order_items oi
      JOIN orders o ON o.id = oi.order_id
      JOIN products p ON p.id = oi.product_id
@@ -742,19 +780,20 @@ export const refundOrderStock = async (orderId, actor, note, conn) => {
     await exec(
       conn,
       `INSERT INTO stock_history
-         (id, product_id, merchant_id, movement_type, quantity, stock_before, stock_after, actor, note, order_id)
-       VALUES (:id, :productId, :merchantId, 'REFUND', :qty, :stockBefore, :stockAfter, :actor, :note, :orderId)`,
-      { id: randomUUID(), productId, merchantId, qty, stockBefore, stockAfter, actor, note: note ?? null, orderId },
+         (id, product_id, merchant_id, outlet_id, movement_type, quantity, stock_before, stock_after, actor, note, order_id)
+       VALUES (:id, :productId, :merchantId, :outletId, 'REFUND', :qty, :stockBefore, :stockAfter, :actor, :note, :orderId)`,
+      { id: randomUUID(), productId, merchantId, outletId: r.OUTLET_ID, qty, stockBefore, stockAfter, actor, note: note ?? null, orderId },
     );
   }
 };
 
 /** Laporan penjualan agregat untuk rentang tanggal. */
-export const getSalesReport = async (merchantId, fromIso, toIso) => {
-  const rangeFilter = `o.merchant_id = :merchantId AND o.completed_at >= ${utcParam('fromIso')} AND o.completed_at < ${utcParam('toIso')}`;
+export const getSalesReport = async (merchantId, fromIso, toIso, outletId = null) => {
+  const rangeFilter = `o.merchant_id = :merchantId AND o.completed_at >= ${utcParam('fromIso')} AND o.completed_at < ${utcParam('toIso')}${outletId ? ' AND o.outlet_id = :outletId' : ''}`;
   const binds = { merchantId, fromIso: toUtcParam(fromIso), toIso: toUtcParam(toIso) };
+  if (outletId) binds.outletId = outletId;
 
-  const [agg, topRows, profitRow, extRow] = await Promise.all([
+  const [agg, topRows, profitRow, extRow, byOutletRows, outletRows] = await Promise.all([
     query(
       `SELECT
          NVL(SUM(CASE WHEN o.status = 'PAID' THEN o.gross_total ELSE 0 END), 0) AS gross_sales,
@@ -791,9 +830,28 @@ export const getSalesReport = async (merchantId, fromIso, toIso) => {
        FROM payments p
        WHERE p.merchant_id = :merchantId AND p.source IN ('STATIC_QRIS', 'TERIMA_PEMBAYARAN')
          AND p.status = 'SUCCESS'
-         AND p.created_at >= ${utcParam('fromIso')} AND p.created_at < ${utcParam('toIso')}`,
+         AND p.created_at >= ${utcParam('fromIso')} AND p.created_at < ${utcParam('toIso')}
+         ${outletId ? 'AND p.outlet_id = :outletId' : ''}`,
       binds,
     ),
+    outletId
+      ? Promise.resolve({ rows: [] })
+      : query(
+          `SELECT ot.id AS outlet_id, ot.code AS outlet_code, ot.name AS outlet_name,
+                  NVL(SUM(CASE WHEN o.status = 'PAID' THEN o.net_total ELSE 0 END), 0) AS net_sales,
+                  COUNT(CASE WHEN o.status = 'PAID' THEN 1 END) AS tx_count
+           FROM outlets ot
+           LEFT JOIN orders o ON o.outlet_id = ot.id
+             AND o.merchant_id = :merchantId
+             AND o.completed_at >= ${utcParam('fromIso')} AND o.completed_at < ${utcParam('toIso')}
+           WHERE ot.merchant_id = :merchantId
+           GROUP BY ot.id, ot.code, ot.name
+           ORDER BY ot.code`,
+          binds,
+        ),
+    outletId
+      ? query('SELECT id, code, name FROM outlets WHERE id = :outletId AND merchant_id = :merchantId', { merchantId, outletId })
+      : Promise.resolve({ rows: [] }),
   ]);
 
   const a = agg.rows[0];
@@ -816,24 +874,38 @@ export const getSalesReport = async (merchantId, fromIso, toIso) => {
       total: Number(r.TOTAL),
     })),
     grossProfit: hasProfit ? netSales - Number(cost.TOTAL_COST) : null,
+    outlet: outletRows.rows[0]
+      ? { id: outletRows.rows[0].ID, code: outletRows.rows[0].CODE, name: outletRows.rows[0].NAME }
+      : null,
+    byOutlet: outletId
+      ? null
+      : byOutletRows.rows.map((r) => ({
+          outlet: { id: r.OUTLET_ID, code: r.OUTLET_CODE, name: r.OUTLET_NAME },
+          netSales: Number(r.NET_SALES),
+          transactionCount: Number(r.TX_COUNT),
+        })),
   };
 };
 
 /** Laporan penjualan per kasir untuk rentang tanggal. */
-export const getCashierReport = async (merchantId, fromIso, toIso) => {
+export const getCashierReport = async (merchantId, fromIso, toIso, outletId = null) => {
+  const outletFilter = outletId ? 'AND o.outlet_id = :outletId' : '';
   const { rows } = await query(
     `SELECT
-       o.cashier_user_id, u.name AS cashier_name,
+       o.cashier_user_id, u.name AS cashier_name, ot.id AS outlet_id,
+       ot.code AS outlet_code, ot.name AS outlet_name,
        SUM(o.net_total) AS net_sales,
        COUNT(*) AS tx_count,
        NVL(SUM(CASE WHEN o.method = 'CASH' THEN o.net_total ELSE 0 END), 0) AS cash_total
      FROM orders o
      LEFT JOIN users u ON u.id = o.cashier_user_id
+     LEFT JOIN outlets ot ON ot.id = o.outlet_id
      WHERE o.merchant_id = :merchantId AND o.status = 'PAID'
        AND o.completed_at >= ${utcParam('fromIso')} AND o.completed_at < ${utcParam('toIso')}
-     GROUP BY o.cashier_user_id, u.name
+       ${outletFilter}
+     GROUP BY o.cashier_user_id, u.name, ot.id, ot.code, ot.name
      ORDER BY net_sales DESC`,
-    { merchantId, fromIso: toUtcParam(fromIso), toIso: toUtcParam(toIso) },
+    { merchantId, fromIso: toUtcParam(fromIso), toIso: toUtcParam(toIso), ...(outletId ? { outletId } : {}) },
   );
   return rows.map((r) => ({
     cashierId: r.CASHIER_USER_ID ?? null,
@@ -841,6 +913,7 @@ export const getCashierReport = async (merchantId, fromIso, toIso) => {
     netSales: Number(r.NET_SALES),
     transactionCount: Number(r.TX_COUNT),
     cashTotal: Number(r.CASH_TOTAL),
+    outlet: r.OUTLET_ID ? { id: r.OUTLET_ID, code: r.OUTLET_CODE, name: r.OUTLET_NAME } : null,
   }));
 };
 
@@ -848,7 +921,7 @@ export const getCashierReport = async (merchantId, fromIso, toIso) => {
 export const releaseOrderStock = async (orderId, conn) => {
   const { rows } = await exec(
     conn,
-    `SELECT oi.product_id, oi.quantity, o.merchant_id
+    `SELECT oi.product_id, oi.quantity, o.merchant_id, o.outlet_id
      FROM order_items oi
      JOIN orders o ON o.id = oi.order_id
      WHERE oi.order_id = :orderId AND oi.product_id IS NOT NULL`,
@@ -870,9 +943,9 @@ export const releaseOrderStock = async (orderId, conn) => {
     await exec(
       conn,
       `INSERT INTO stock_history
-         (id, product_id, merchant_id, movement_type, quantity, stock_before, stock_after, actor, note, order_id)
-       VALUES (:id, :productId, :merchantId, 'RELEASE', :qty, :stockBefore, :stockAfter, 'SYSTEM', NULL, :orderId)`,
-      { id: randomUUID(), productId, merchantId, qty, stockBefore, stockAfter, orderId },
+         (id, product_id, merchant_id, outlet_id, movement_type, quantity, stock_before, stock_after, actor, note, order_id)
+       VALUES (:id, :productId, :merchantId, :outletId, 'RELEASE', :qty, :stockBefore, :stockAfter, 'SYSTEM', NULL, :orderId)`,
+      { id: randomUUID(), productId, merchantId, outletId: r.OUTLET_ID, qty, stockBefore, stockAfter, orderId },
     );
   }
 };

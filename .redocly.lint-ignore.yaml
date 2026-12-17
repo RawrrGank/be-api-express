@@ -3,3 +3,7 @@
 docs/openapi.yaml:
   operation-4xx-response:
     - '#/paths/~1health/get/responses'
+  # M9: `/outlets/changes/{changeId}` vs `/outlets/{outletId}/history` — segmen literal berbeda ("changes" vs
+  # "history"), jadi routing Express tetap tak ambigu. Path dipertahankan karena sudah dipakai handoff fe-web/fe-mobile.
+  no-ambiguous-paths:
+    - '#/paths/~1outlets~1changes~1{changeId}'

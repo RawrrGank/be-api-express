@@ -3,7 +3,7 @@ import { ROLE_GROUPS } from '../../constants/enums.js';
 import { authenticate, requireRole } from '../../middlewares/auth.js';
 import { validate } from '../../middlewares/validate.js';
 import { adminRouter as settlementAdminRoutes } from '../settlement/settlement.routes.js';
-import { adminRouter as simAccountAdminRoutes } from '../wondr/wondr.routes.js';
+import { adminRouter as simAccountAdminRoutes, nasabahAdminRouter } from '../wondr/wondr.routes.js';
 import * as backofficeController from './backoffice.controller.js';
 import {
   decisionBody,
@@ -34,6 +34,7 @@ router.patch('/merchants/:merchantId/status', validate({ body: merchantStatusBod
 
 // PRD 3.14 — rekening simulasi wondr (SIM-01..03) & settlement (STL-05).
 router.use('/sim-accounts', simAccountAdminRoutes);
+router.use('/nasabah', nasabahAdminRouter);
 router.use('/settlements', settlementAdminRoutes);
 
 export default router;

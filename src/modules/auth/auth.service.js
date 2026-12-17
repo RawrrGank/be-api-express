@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { env } from '../../config/env.js';
-import { MerchantStatus, OtpPurpose, Role, SimAccountStatus } from '../../constants/enums.js';
+import { MerchantStatus, OtpPurpose, Role } from '../../constants/enums.js';
 import { ErrorCode, FieldErrorCode } from '../../constants/error-codes.js';
 import { sendMail } from '../../lib/mailer.js';
 import { withTransaction } from '../../lib/oracle.js';
@@ -28,7 +28,13 @@ const rotatedKey = (tokenHash) => `auth:rt-rotated:${tokenHash}`;
 const refreshTtlFor = (role) => (role === Role.CASHIER ? env.jwt.cashierRefreshTtl : env.jwt.refreshTtl);
 
 const issueAccessToken = (user, sessionId) =>
-  signAccessToken({ userId: user.id, role: user.role, merchantId: user.merchantId, sessionId });
+  signAccessToken({
+    userId: user.id,
+    role: user.role,
+    merchantId: user.merchantId,
+    outletId: user.role === Role.CASHIER ? user.outletId : null,
+    sessionId,
+  });
 
 /** Denylist access token setelah commit; kegagalan Redis tidak membatalkan operasi yang sudah tersimpan. */
 const announceRevoked = async (sessionIds, reason) => {
@@ -143,6 +149,9 @@ const assertCashierMerchantUsable = async (user) => {
     throw AppError.forbidden('Merchant sedang ditangguhkan', ErrorCode.MERCHANT_SUSPENDED);
   }
   if (!merchant.posActive) throw AppError.forbidden('Modul POS merchant tidak aktif', ErrorCode.FORBIDDEN);
+  if ((user.outletId && user.outletStatus !== 'ACTIVE') || (!user.outletId && env.auth.requireCashierOutlet)) {
+    throw AppError.forbidden('Outlet kasir tidak aktif', ErrorCode.OUTLET_INACTIVE);
+  }
 };
 
 /**
@@ -165,6 +174,26 @@ const openSession = async (user, ctx, { singleSession = false } = {}) => {
         throw AppError.forbidden('Merchant sedang ditangguhkan', ErrorCode.MERCHANT_SUSPENDED);
       }
       if (!merchant.posActive) throw AppError.forbidden('Modul POS merchant tidak aktif', ErrorCode.FORBIDDEN);
+      if (cashier.outletId && cashier.outletId !== user.outletId) throw invalidCredentials();
+      if (!cashier.outletId) {
+        if (user.outletId) {
+          const outlet = await repo.findCashierOutlet(user.outletId, cashier.merchantId, conn);
+          if (!outlet) throw invalidCredentials();
+          await repo.assignCashierOutletIfEmpty(user.id, outlet.id, conn);
+          cashier.outletId = outlet.id;
+          cashier.outletCode = outlet.code;
+          cashier.outletName = outlet.name;
+          cashier.outletStatus = outlet.status;
+        } else if (env.auth.requireCashierOutlet) {
+          throw AppError.forbidden('Outlet kasir tidak aktif', ErrorCode.OUTLET_INACTIVE);
+        }
+      }
+      if (
+        cashier.outletId !== user.outletId ||
+        (cashier.outletId && cashier.outletStatus !== 'ACTIVE')
+      ) {
+        throw AppError.forbidden('Outlet kasir tidak aktif', ErrorCode.OUTLET_INACTIVE);
+      }
       revoked = await repo.revokeUserSessions(user.id, {}, conn);
     }
     await repo.createSession(
@@ -254,12 +283,35 @@ export const login = async ({ identifier, password }, ctx) => {
 };
 
 /** POST /auth/cashier/login (AUTH-08, AUTH-06) — username + password, satu sesi aktif. */
-export const cashierLogin = async ({ username, password }, ctx) => {
+export const cashierLogin = async ({ username, password, outletCode }, ctx) => {
   const user = await repo.findCashierByUsername(username);
   await verifyCredentials(user, password);
 
   if (!user.isActive) throw AppError.forbidden('Akun kasir nonaktif', ErrorCode.ACCOUNT_INACTIVE);
   await assertCashierMerchantUsable(user);
+  const outlet = user.outletId
+    ? await repo.findCashierOutlet(user.outletId, user.merchantId)
+    : await repo.findPrimaryOutlet(user.merchantId);
+  if (
+    (!outlet && (outletCode || env.auth.requireCashierOutlet)) ||
+    (outletCode && outlet?.code !== outletCode)
+  ) {
+    const lockedNow = await repo.recordFailedLogin(user.id, {
+      maxAttempts: MAX_FAILED_LOGINS,
+      lockSec: LOCK_DURATION_SEC,
+    });
+    if (lockedNow) throw accountLocked(LOCK_DURATION_SEC);
+    throw invalidCredentials();
+  }
+  if (outlet) {
+    user.outletId = outlet.id;
+    user.outletCode = outlet.code;
+    user.outletName = outlet.name;
+    user.outletStatus = outlet.status;
+  }
+  if (outlet && outlet.status !== 'ACTIVE') {
+    throw AppError.forbidden('Outlet kasir tidak aktif', ErrorCode.OUTLET_INACTIVE);
+  }
   return openSession(user, ctx, { singleSession: true });
 };
 
@@ -268,9 +320,7 @@ export const nasabahLogin = async ({ username, password }, ctx) => {
   const user = await repo.findNasabahByUsername(username);
   await verifyCredentials(user, password);
 
-  if (!user.isActive || (await repo.findSimAccountStatus(user.id)) !== SimAccountStatus.ACTIVE) {
-    throw AppError.forbidden('Rekening wondr tidak aktif', ErrorCode.ACCOUNT_INACTIVE);
-  }
+  if (!user.isActive) throw AppError.forbidden('Akun nasabah tidak aktif', ErrorCode.ACCOUNT_INACTIVE);
   return openSession(user, ctx);
 };
 

@@ -186,7 +186,9 @@ StockMovementType:
 
 OtpPurpose:
   type: string
-  description: Tujuan OTP (AUTH-02/04).
+  description: >-
+    Tujuan OTP untuk endpoint `/auth/otp/*` (AUTH-02/04). OTP perubahan outlet (OUT-07) TIDAK memakai enum ini:
+    OTP-nya terikat ke `changeId` dan hanya diverifikasi lewat `POST /outlets/changes/{changeId}/confirm`.
   enum: [REGISTRATION, PASSWORD_RESET]
 
 NotificationType:
@@ -201,6 +203,19 @@ NotificationType:
     - PAYMENT_RECEIVED
     - LOW_STOCK
     - SETTLEMENT_SUCCESS
+    - OUTLET_CHANGED
+
+OutletStatus:
+  type: string
+  description: >-
+    Status outlet (BC-50), terpisah dari status merchant. INACTIVE = tidak bisa membuat QRIS dinamis, checkout POS,
+    atau menerima login kasir; pembayaran ke QRIS statis-nya tetap dicatat & disettle.
+  enum: [ACTIVE, INACTIVE]
+
+OutletChangeType:
+  type: string
+  description: Jenis perubahan outlet yang wajib dikonfirmasi OTP email (OUT-03..07, BC-53).
+  enum: [CREATE, UPDATE, CHANGE_ACCOUNT, DEACTIVATE, ACTIVATE]
 
 SettlementStatus:
   type: string
@@ -211,7 +226,7 @@ SettlementStatus:
 
 SimAccountStatus:
   type: string
-  description: Status rekening simulasi wondr (SIM-03). INACTIVE tidak bisa dipakai onboarding, tidak menerima settlement, nasabah tidak bisa login.
+  description: Status rekening simulasi wondr (SIM-03). INACTIVE tidak bisa dipakai onboarding dan tidak menerima settlement; login nasabah tidak terpengaruh (SIM-03 v2.2).
   enum: [ACTIVE, INACTIVE]
 
 BankAccountCheckStatus:
@@ -236,18 +251,26 @@ ErrorCode:
     Kode galat stabil (dibaca program). Pemetaan ke HTTP:
     - 400: MALFORMED_REQUEST (body tak bisa dibaca, mis. JSON rusak)
     - 401: UNAUTHENTICATED, TOKEN_EXPIRED, INVALID_CREDENTIALS, REFRESH_TOKEN_INVALID, INVALID_SIGNATURE
-    - 403: FORBIDDEN, ACCOUNT_NOT_VERIFIED, ACCOUNT_INACTIVE, MERCHANT_SUSPENDED, APPLICATION_LOCKED_BY_OTHER
-    - 404: NOT_FOUND, APPLICATION_NOT_FOUND (termasuk data milik merchant lain & route tak dikenal)
+    - 403: FORBIDDEN, ACCOUNT_NOT_VERIFIED, ACCOUNT_INACTIVE, MERCHANT_SUSPENDED, APPLICATION_LOCKED_BY_OTHER,
+           OUTLET_INACTIVE (login kasir ke outlet nonaktif, AUTH-08)
+    - 404: NOT_FOUND, APPLICATION_NOT_FOUND (termasuk data milik merchant lain & route tak dikenal),
+           OUTLET_NOT_FOUND (outlet tidak ada / milik merchant lain),
+           OUTLET_CHANGE_NOT_FOUND (perubahan tertunda kedaluwarsa, dibatalkan, atau diganti permintaan baru; OUT-07)
     - 405: METHOD_NOT_ALLOWED
     - 409: CONFLICT, INVALID_STATUS_TRANSITION, EMAIL_ALREADY_USED, PHONE_ALREADY_USED, SKU_ALREADY_USED,
            CATEGORY_NAME_ALREADY_USED, CATEGORY_NOT_EMPTY, ACTIVE_APPLICATION_EXISTS, APPLICATION_INCOMPLETE,
            DOCUMENT_NOT_REVISABLE, DOCUMENTS_NOT_REVIEWED, INSUFFICIENT_STOCK, PRODUCT_INACTIVE, PRODUCT_IMAGE_LIMIT,
-           USERNAME_ALREADY_USED, ACCOUNT_NUMBER_ALREADY_USED, NIK_ALREADY_USED, BANK_ACCOUNT_ALREADY_LINKED
+           USERNAME_ALREADY_USED, ACCOUNT_NUMBER_ALREADY_USED, NIK_ALREADY_USED, BANK_ACCOUNT_ALREADY_LINKED,
+           OUTLET_NAME_ALREADY_USED, OUTLET_LIMIT_REACHED (maks 10, BC-47), LAST_ACTIVE_OUTLET (BC-47),
+           OUTLET_HAS_PENDING_PAYMENTS (QR dinamis/order QRIS PENDING, OUT-06),
+           OUTLET_INACTIVE (QR dinamis/checkout/penempatan kasir di outlet nonaktif, BC-50),
+           OUTLET_CHANGE_CONFLICT (data outlet berubah sejak permintaan OTP dibuat, OUT-07)
     - 413: FILE_TOO_LARGE
     - 415: UNSUPPORTED_MEDIA_TYPE (Content-Type request), UNSUPPORTED_FILE_TYPE (jenis berkas unggahan)
     - 422: VALIDATION_ERROR (+ details per-field), OTP_INVALID, OTP_EXPIRED, CASH_INSUFFICIENT,
            BANK_ACCOUNT_NOT_FOUND (rekening simulasi tidak terdaftar/nonaktif, ONB-12),
-           BANK_ACCOUNT_HOLDER_MISMATCH (nama/NIK pemilik ≠ data pemegang rekening simulasi, BC-03)
+           BANK_ACCOUNT_HOLDER_MISMATCH (nama/NIK pemilik ≠ data pemegang rekening simulasi, BC-03),
+           BANK_ACCOUNT_NOT_OWNED (rekening outlet bukan milik nasabah ber-NIK sama dengan OWNER, OUT-05)
     - 429: RATE_LIMITED, OTP_RESEND_LIMIT, ACCOUNT_LOCKED (selalu dengan header Retry-After)
     - 500: INTERNAL_ERROR (pesan generik; detail hanya di log bersama requestId)
     - 502: UPSTREAM_ERROR (penyedia QRIS/SNAP membalas galat)
@@ -302,6 +325,16 @@ ErrorCode:
     - UPSTREAM_ERROR
     - SERVICE_UNAVAILABLE
     - UPSTREAM_TIMEOUT
+    # --- M9 multi-outlet (PRD v2.2 §3.15) ---
+    - OUTLET_NOT_FOUND
+    - OUTLET_CHANGE_NOT_FOUND
+    - OUTLET_NAME_ALREADY_USED
+    - OUTLET_LIMIT_REACHED
+    - LAST_ACTIVE_OUTLET
+    - OUTLET_HAS_PENDING_PAYMENTS
+    - OUTLET_INACTIVE
+    - OUTLET_CHANGE_CONFLICT
+    - BANK_ACCOUNT_NOT_OWNED
 
 # =========================================================================
 # B1 — IDENTITAS & SIKLUS HIDUP
@@ -361,9 +394,18 @@ NasabahLoginRequest:
 
 CashierLoginRequest:
   type: object
-  required: [username, password]
+  description: >-
+    Login kasir = kode outlet + username + password (AUTH-08, v2.2). Kode outlet harus sama dengan outlet penempatan
+    kasir; bila salah dibalas `401 INVALID_CREDENTIALS` umum dan dihitung gagal login (AUTH-06). Masa transisi: server
+    dengan `CASHIER_LOGIN_REQUIRE_OUTLET=false` masih menerima request tanpa `outletCode`; klien WAJIB selalu mengirimnya.
+  required: [outletCode, username, password]
   additionalProperties: false
   properties:
+    outletCode:
+      type: string
+      pattern: '^[a-z0-9]{4}-[0-9]{2}$'
+      description: 'Kode outlet `<kode merchant>-NN` (BC-49). Klien boleh mengingat nilai terakhir di perangkat.'
+      example: k7q2-01
     username: { type: string, description: Username kasir (format kodemerchant.nama) (AUTH-08)., example: a1b2.budi }
     password: { type: string }
 
@@ -430,6 +472,12 @@ UserProfile:
     isActive: { type: boolean }
     mustChangePassword: { type: boolean, description: true saat kasir pertama login atau password direset (CSH-02). }
     lastLoginAt: { type: [string, 'null'], format: date-time }
+    outletId: { type: [string, 'null'], format: uuid, description: 'Outlet penempatan CASHIER (CSH-04); null untuk peran lain.' }
+    outlet:
+      description: Ringkasan outlet penempatan CASHIER (dipakai header mode Kasir); null untuk peran lain.
+      oneOf:
+        - $ref: '#/OutletRef'
+        - type: 'null'
 
 AuthSession:
   type: object
@@ -619,14 +667,25 @@ Merchant:
     displayNameQris: { type: string }
     merchantCode: { type: string, description: Kode merchant 4 char alfanumerik (BC-10)., example: A1B2 }
     mid: { type: string, description: 'Merchant ID simulasi (ASUMSI format numerik; BC-10).' }
-    nmid: { type: string, description: 'National Merchant ID simulasi (BC-10).' }
+    nmid:
+      type: string
+      deprecated: true
+      description: 'DEPRECATED (M9): NMID outlet utama. NMID kini per outlet (BC-48) — pakai `outlets[].nmid`.'
     mcc: { type: string, description: Merchant Category Code (ISO 18245) dari jenis_usaha. }
-    bankAccountMasked: { type: string, example: '1234****7890' }
+    bankAccountMasked:
+      type: string
+      deprecated: true
+      description: 'DEPRECATED (M9): rekening pencairan outlet utama. Rekening kini per outlet (OUT-05) — pakai `outlets[].settlementAccount`.'
+      example: '1234****7890'
     accountHolderName: { type: string }
     city: { type: string }
     posActive: { type: boolean, description: Status modul POS (BC-19). }
     createdAt: { type: string, format: date-time }
     activatedAt: { type: [string, 'null'], format: date-time }
+    outlets:
+      type: array
+      description: Ringkasan semua outlet (aktif & nonaktif), outlet utama lebih dulu (WEB-05, v2.2).
+      items: { $ref: '#/OutletSummary' }
 
 # ---------- Backoffice (verifikator / super admin) ----------
 ApplicationListItem:
@@ -693,9 +752,11 @@ QrisStatic:
   properties:
     qrString: { type: string, description: 'EMVCo/QRIS TLV (tag 26–51 merchant, 52 MCC, 53=360, 58–60, 63 CRC16) (QR-01).' }
     merchantName: { type: string }
-    nmid: { type: string }
+    displayNameQris: { type: string, description: 'Nama tampilan QRIS outlet (tag 59, ≤25).' }
+    nmid: { type: string, description: 'NMID outlet (BC-48).' }
     mid: { type: string }
-    city: { type: string }
+    city: { type: string, description: 'Label kota QRIS outlet (tag 60).' }
+    outlet: { $ref: '#/OutletRef' }
 
 CreateDynamicQrisRequest:
   type: object
@@ -704,6 +765,10 @@ CreateDynamicQrisRequest:
   properties:
     amount: { type: integer, minimum: 1, maximum: 10000000, description: 'Nominal rupiah bulat (BC-15/37).' }
     note: { type: string }
+    outletId:
+      type: string
+      format: uuid
+      description: 'Outlet penerima (BC-48). Kosong = outlet utama. Outlet INACTIVE → 409 OUTLET_INACTIVE.'
 
 DynamicQris:
   type: object
@@ -715,6 +780,7 @@ DynamicQris:
     validityPeriod: { type: string, format: date-time, description: 'Kedaluwarsa absolut ISO 8601, 15 menit (QR-03).' }
     status: { $ref: '#/PaymentStatus' }
     partnerReferenceNo: { type: string }
+    outlet: { $ref: '#/OutletRef' }
 
 MdrEstimate:
   type: object
@@ -740,6 +806,7 @@ Payment:
     createdAt: { type: string, format: date-time }
     completedAt: { type: [string, 'null'], format: date-time }
     settlementId: { type: [string, 'null'], format: uuid, description: 'Settlement yang mencakup pembayaran ini; null = belum dicairkan (STL-02).' }
+    outlet: { $ref: '#/OutletRef' }
 
 PaymentListItem:
   type: object
@@ -751,6 +818,7 @@ PaymentListItem:
     amount: { type: integer }
     status: { $ref: '#/PaymentStatus' }
     createdAt: { type: string, format: date-time }
+    outlet: { $ref: '#/OutletRef' }
 
 InquiryResult:
   type: object
@@ -962,6 +1030,13 @@ Cashier:
     active: { type: boolean }
     lastLoginAt: { type: [string, 'null'], format: date-time }
     createdAt: { type: string, format: date-time }
+    outlet:
+      description: Outlet penempatan beserta statusnya (CSH-01/04).
+      allOf:
+        - $ref: '#/OutletRef'
+        - type: object
+          properties:
+            status: { $ref: '#/OutletStatus' }
 
 CashierCreateRequest:
   type: object
@@ -969,13 +1044,25 @@ CashierCreateRequest:
   additionalProperties: false
   properties:
     name: { type: string, minLength: 1, maxLength: 50 }
+    outletId:
+      type: string
+      format: uuid
+      description: >-
+        Outlet penempatan, harus outlet ACTIVE milik merchant (AUTH-05, CSH-04). Masa transisi: kosong = outlet utama;
+        setelah transisi menjadi wajib — klien WAJIB selalu mengirimnya.
 
 CashierUpdateRequest:
   type: object
-  required: [name]
+  minProperties: 1
   additionalProperties: false
   properties:
     name: { type: string, minLength: 1, maxLength: 50, description: 'Rename; username tidak berubah (CSH-02).' }
+    outletId:
+      type: string
+      format: uuid
+      description: >-
+        Pindah outlet (CSH-04), tanpa OTP. Harus outlet ACTIVE milik merchant (409 OUTLET_INACTIVE). Bila berbeda dari
+        outlet sekarang, semua sesi kasir dicabut dan kasir harus login ulang dengan kode outlet baru.
 
 CashierStatusRequest:
   type: object
@@ -1017,12 +1104,20 @@ DiscountInput:
     type: { type: string, enum: [NOMINAL, PERCENT] }
     value: { type: integer, minimum: 0 }
 
+CheckoutOutletId:
+  type: string
+  format: uuid
+  description: >-
+    Outlet transaksi (BC-48). OWNER: kosong = outlet utama. CASHIER: selalu outlet dari token, nilai ini diabaikan.
+    Outlet INACTIVE → 409 OUTLET_INACTIVE; outlet bukan milik merchant → 404 OUTLET_NOT_FOUND.
+
 CartValidateRequest:
   type: object
   required: [items]
   additionalProperties: false
   properties:
     items: { type: array, minItems: 1, items: { $ref: '#/CartItemInput' } }
+    outletId: { $ref: '#/CheckoutOutletId' }
 
 CartLineCheck:
   type: object
@@ -1051,6 +1146,7 @@ CheckoutCashRequest:
     cashReceived: { type: integer, minimum: 0, description: '≥ total (CASH_INSUFFICIENT bila kurang) (POS-03).' }
     discount: { $ref: '#/DiscountInput' }
     orderNote: { type: string }
+    outletId: { $ref: '#/CheckoutOutletId' }
 
 CheckoutQrisRequest:
   type: object
@@ -1060,6 +1156,7 @@ CheckoutQrisRequest:
     items: { type: array, minItems: 1, items: { $ref: '#/CartItemInput' } }
     discount: { $ref: '#/DiscountInput' }
     orderNote: { type: string }
+    outletId: { $ref: '#/CheckoutOutletId' }
 
 OrderItem:
   type: object
@@ -1103,6 +1200,7 @@ Order:
     completedAt: { type: [string, 'null'], format: date-time }
     refundedAt: { type: [string, 'null'], format: date-time }
     refundReason: { type: [string, 'null'] }
+    outlet: { $ref: '#/OutletRef', description: 'Outlet tempat order dibuat; tetap walau kasir dipindah (CSH-04).' }
 
 OrderListItem:
   type: object
@@ -1115,6 +1213,7 @@ OrderListItem:
     netTotal: { type: integer }
     cashierName: { type: string }
     createdAt: { type: string, format: date-time }
+    outlet: { $ref: '#/OutletRef' }
 
 RefundRequest:
   type: object
@@ -1146,15 +1245,36 @@ SalesReport:
     externalQrisTotal: { type: integer, description: 'QRIS luar kasir (statis, Terima Pembayaran); tidak dijumlah ke total (POS-08).' }
     topProducts: { type: array, items: { $ref: '#/TopProduct' } }
     grossProfit: { type: [integer, 'null'], description: 'Net − modal bila costPrice terisi (POS-11).' }
+    outlet:
+      description: Outlet yang difilter; null = semua outlet.
+      oneOf:
+        - $ref: '#/OutletRef'
+        - type: 'null'
+    byOutlet:
+      type: [array, 'null']
+      description: 'Rincian per outlet, hanya saat semua outlet (tanpa `outletId`); null bila difilter satu outlet (POS-08 v2.2).'
+      items: { $ref: '#/OutletSalesItem' }
+
+OutletSalesItem:
+  type: object
+  required: [outlet, netSales, transactionCount]
+  properties:
+    outlet: { $ref: '#/OutletRef' }
+    netSales: { type: integer }
+    transactionCount: { type: integer }
 
 CashierSalesReportItem:
   type: object
+  description: >-
+    Satu baris per (kasir, outlet): angka dihitung dari outlet tempat order dibuat, sehingga kasir yang dipindah bisa
+    muncul di dua outlet (POS-12 v2.2). OWNER yang bertransaksi tampil dengan `cashierId` null.
   properties:
     cashierId: { type: [string, 'null'], format: uuid }
     cashierName: { type: string }
     netSales: { type: integer }
     transactionCount: { type: integer }
     cashTotal: { type: integer }
+    outlet: { $ref: '#/OutletRef' }
 
 # =========================================================================
 # B4 — PENDUKUNG (Analytics / Notifications / Reference)
@@ -1319,7 +1439,20 @@ SimAccountListItem:
     balance: { type: integer }
     status: { $ref: '#/SimAccountStatus' }
     merchantName: { type: [string, 'null'], description: Nama usaha merchant yang memakai rekening ini. }
+    userId: { type: string, format: uuid, description: Nasabah pemilik rekening (v2.2). }
+    usedBy:
+      type: array
+      description: Outlet yang memakai rekening ini sebagai rekening pencairan (BC-45 v2.2); kosong bila belum dipakai.
+      items: { $ref: '#/SimAccountOutletUsage' }
     createdAt: { type: string, format: date-time }
+
+SimAccountOutletUsage:
+  type: object
+  required: [merchantName, outletName, outletCode]
+  properties:
+    merchantName: { type: string }
+    outletName: { type: string }
+    outletCode: { type: string, example: k7q2-01 }
 
 SimAccountAdmin:
   type: object
@@ -1341,6 +1474,10 @@ SimAccountAdmin:
       oneOf:
         - $ref: '#/SimAccountMerchantRef'
         - type: 'null'
+    usedBy:
+      type: array
+      description: Outlet yang memakai rekening ini (SIM-02 v2.2).
+      items: { $ref: '#/SimAccountOutletUsage' }
     lastLoginAt: { type: [string, 'null'], format: date-time }
     createdAt: { type: string, format: date-time }
     updatedAt: { type: string, format: date-time }
@@ -1369,13 +1506,12 @@ SimAccountCreateRequest:
 
 SimAccountUpdateRequest:
   type: object
-  minProperties: 1
+  description: >-
+    v2.2 (BREAKING untuk fe-backoffice): hanya status REKENING (SIM-03). Data diri (nama, NIK, alamat, HP) dan status
+    login pindah ke `PATCH /backoffice/nasabah/{userId}` (`NasabahUpdateRequest`).
+  required: [status]
   additionalProperties: false
   properties:
-    name: { type: string, minLength: 1, maxLength: 100, description: Hanya bila rekening belum dipakai merchant (SIM-03). }
-    phone: { type: string, pattern: '^08[0-9]{8,13}$', description: Ubah nomor HP terdaftar (ONB-13). }
-    nik: { type: string, pattern: '^[0-9]{16}$', description: 'Hanya bila rekening belum dipakai merchant (BC-03); unik (409 NIK_ALREADY_USED). Juga untuk melengkapi rekening lama.' }
-    address: { type: string, minLength: 1, maxLength: 500, description: Alamat sesuai KTP. }
     status: { $ref: '#/SimAccountStatus' }
 
 SimAccountResetPasswordRequest:
@@ -1396,6 +1532,9 @@ SimAccountMutation:
     description: { type: [string, 'null'] }
     settlementId: { type: [string, 'null'], format: uuid }
     merchantName: { type: [string, 'null'], description: Merchant asal dana (mutasi SETTLEMENT). }
+    outletName: { type: [string, 'null'], description: 'Outlet asal dana (mutasi SETTLEMENT, SIM-04 v2.2).' }
+    periodStart: { type: [string, 'null'], format: date-time, description: Periode settlement asal (mutasi SETTLEMENT). }
+    periodEnd: { type: [string, 'null'], format: date-time }
     createdAt: { type: string, format: date-time }
 
 SettlementListItem:
@@ -1416,6 +1555,7 @@ SettlementListItem:
     accountHolderName: { type: [string, 'null'] }
     failureReason: { type: [string, 'null'], description: Terisi bila FAILED (STL-03). }
     createdAt: { type: string, format: date-time, description: Waktu settlement diproses. }
+    outlet: { $ref: '#/OutletRef', description: 'Satu settlement per outlet per siklus (STL-02 v2.2).' }
 
 SettlementPaymentItem:
   type: object
@@ -1457,27 +1597,52 @@ SettlementUpcoming:
     nextSettlementAt: { type: string, format: date-time, description: 'Jam jadwal berikutnya (+07:00). Bila jadwal terakhir sudah lewat tapi belum diproses, berisi jadwal itu (diproses ≤ 1 menit).' }
     lastSettlementRunAt: { type: [string, 'null'], format: date-time }
     account:
-      description: Rekening pencairan simulasi wondr (termasking, BC-46); null bila belum ditautkan.
+      description: >-
+        Rekening pencairan outlet yang difilter (termasking, BC-46). Tanpa `outletId`: rekening outlet utama (DEPRECATED,
+        pakai `byOutlet[].account`). null bila belum ditautkan.
       oneOf:
         - type: 'null'
-        - type: object
-          required: [accountNumberMasked, holderName, status]
-          properties:
-            accountNumberMasked: { type: string, example: '1234**7890' }
-            holderName: { type: string }
-            status: { $ref: '#/SimAccountStatus' }
+        - $ref: '#/SettlementAccountRef'
+    byOutlet:
+      type: array
+      description: 'Rincian per outlet (STL-04 v2.2). Tanpa `outletId` berisi semua outlet; dengan `outletId` satu baris.'
+      items: { $ref: '#/SettlementUpcomingOutlet' }
+
+SettlementAccountRef:
+  type: object
+  required: [accountNumberMasked, holderName, status]
+  properties:
+    accountNumberMasked: { type: string, example: '1234**7890' }
+    holderName: { type: string }
+    status: { $ref: '#/SimAccountStatus' }
+
+SettlementUpcomingOutlet:
+  type: object
+  required: [outlet, pendingCount, pendingGross, pendingMdr, pendingNet]
+  properties:
+    outlet: { $ref: '#/OutletRef' }
+    pendingCount: { type: integer }
+    pendingGross: { type: integer }
+    pendingMdr: { type: integer }
+    pendingNet: { type: integer }
+    account:
+      description: Rekening yang akan dikredit pada settlement berikutnya (BC-52); null bila tidak ada.
+      oneOf:
+        - type: 'null'
+        - $ref: '#/SettlementAccountRef'
 
 SettlementRunRequest:
   type: object
   additionalProperties: false
   properties:
-    merchantId: { type: string, format: uuid, description: Kosong = semua merchant ACTIVE. }
+    merchantId: { type: string, format: uuid, description: 'Kosong = semua merchant ACTIVE. Selalu memproses semua outlet merchant (STL-05 v2.2).' }
 
 SettlementRunResult:
   type: object
   required: [merchantsChecked, succeeded, failed, skipped]
   properties:
     merchantsChecked: { type: integer }
+    outletsChecked: { type: integer, description: Jumlah outlet yang diperiksa (v2.2). }
     succeeded: { type: integer, description: Settlement SUCCESS yang dibuat. }
     failed: { type: integer, description: Settlement FAILED yang dicatat. }
     skipped: { type: integer, description: Merchant tanpa pembayaran baru / sedang diproses instance lain. }
@@ -1503,3 +1668,312 @@ BankAccountCheckResult:
       type: [boolean, 'null']
       description: 'Hanya untuk VALID. true/false = cocok/tidak dengan HP terdaftar; null = rekening belum punya data HP (lewati pengecekan HP). Selain VALID selalu null.'
     holderNameMasked: { type: [string, 'null'], example: 'RI*** LE*****', description: 'Hanya bila VALID dan phoneMatches bukan false.' }
+
+# =========================================================================
+# B6 — MULTI-OUTLET & NASABAH MULTI-REKENING (M9, PRD v2.2 §3.15 + revisi §3.14)
+# =========================================================================
+
+# ---------- Outlet: referensi & bacaan ----------
+OutletRef:
+  type: object
+  description: Ringkasan outlet yang ditempelkan di item lain (pembayaran, order, settlement, kasir).
+  required: [id, code, name]
+  properties:
+    id: { type: string, format: uuid }
+    code: { type: string, description: 'Kode outlet `<kode merchant>-NN`, immutable & tak dipakai ulang (BC-49).', example: k7q2-01 }
+    name: { type: string, example: Kopi Senja Tebet }
+
+OutletSettlementAccount:
+  type: object
+  description: Rekening pencairan outlet (termasking, saldo tidak pernah dikirim; BC-32/46).
+  required: [id, accountNumberMasked, holderName, status]
+  properties:
+    id: { type: string, format: uuid, description: ID rekening simulasi (dipakai sebagai `settlementAccountId`). }
+    accountNumberMasked: { type: string, example: '1234**7890' }
+    holderName: { type: string }
+    status: { $ref: '#/SimAccountStatus' }
+
+OutletSummary:
+  type: object
+  description: Ringkasan outlet di profil merchant (WEB-05 v2.2).
+  required: [id, code, name, nmid, status, isPrimary]
+  properties:
+    id: { type: string, format: uuid }
+    code: { type: string, example: k7q2-01 }
+    name: { type: string }
+    nmid: { type: string }
+    status: { $ref: '#/OutletStatus' }
+    isPrimary: { type: boolean, description: Outlet utama yang dibuat saat pengajuan disetujui (OUT-01). }
+    settlementAccount:
+      oneOf:
+        - $ref: '#/OutletSettlementAccount'
+        - type: 'null'
+
+OutletListItem:
+  type: object
+  description: Baris daftar outlet (OUT-02).
+  required: [id, code, name, displayNameQris, address, cityCode, nmid, status, isPrimary, cashierCount, createdAt]
+  properties:
+    id: { type: string, format: uuid }
+    code: { type: string, example: k7q2-01 }
+    name: { type: string, example: Kopi Senja Tebet }
+    displayNameQris: { type: string, maxLength: 25, example: KOPI SENJA TEBET }
+    address: { type: string }
+    cityCode: { type: string, description: Kode kota/kabupaten (master data `/reference/cities`). }
+    cityName: { type: string }
+    nmid: { type: string, description: 'NMID simulasi outlet, unik global (BC-48).' }
+    status: { $ref: '#/OutletStatus' }
+    isPrimary: { type: boolean }
+    settlementAccount:
+      description: Rekening pencairan outlet; null hanya untuk data lama yang belum punya rekening.
+      oneOf:
+        - $ref: '#/OutletSettlementAccount'
+        - type: 'null'
+    cashierCount: { type: integer, minimum: 0, description: Jumlah kasir yang ditempatkan (aktif & nonaktif). }
+    createdAt: { type: string, format: date-time }
+
+OutletCashier:
+  type: object
+  required: [id, name, username, active]
+  properties:
+    id: { type: string, format: uuid }
+    name: { type: string }
+    username: { type: string }
+    active: { type: boolean }
+    lastLoginAt: { type: [string, 'null'], format: date-time }
+
+Outlet:
+  description: Detail outlet (OUT-02) — termasuk lokasi, QRIS statis, dan kasir yang ditempatkan.
+  allOf:
+    - $ref: '#/OutletListItem'
+    - type: object
+      required: [location, qrString, cashiers, version, updatedAt]
+      properties:
+        location: { $ref: '#/GeoPoint' }
+        cityQrisLabel: { type: string, maxLength: 15, description: Label kota di QRIS (tag 60). }
+        qrString: { type: string, description: 'QRIS statis outlet (QR-02); dibangun ulang dengan NMID sama bila nama tampilan/kota berubah (OUT-04).' }
+        cashiers: { type: array, items: { $ref: '#/OutletCashier' } }
+        version: { type: integer, minimum: 1, description: 'Naik setiap perubahan diterapkan; dipakai mendeteksi konflik (OUTLET_CHANGE_CONFLICT).' }
+        updatedAt: { type: string, format: date-time }
+
+OutletChangeHistoryItem:
+  type: object
+  description: Catatan perubahan outlet yang diterapkan, append-only (OUT-08, BC-33). Rekening selalu termasking.
+  required: [id, changeType, actorName, otpVerifiedAt, createdAt]
+  properties:
+    id: { type: string, format: uuid }
+    changeType: { $ref: '#/OutletChangeType' }
+    before:
+      type: [object, 'null']
+      additionalProperties: true
+      description: Nilai field sebelum perubahan (hanya field yang berubah); null untuk CREATE.
+      example: { settlementAccount: '1234**7890' }
+    after:
+      type: [object, 'null']
+      additionalProperties: true
+      description: Nilai field sesudah perubahan.
+      example: { settlementAccount: '9876**8812' }
+    actorName: { type: string, description: Pelaku (OWNER). }
+    otpVerifiedAt: { type: string, format: date-time, description: Bukti perubahan sudah diverifikasi OTP (OUT-08). }
+    createdAt: { type: string, format: date-time }
+
+EligibleSettlementAccount:
+  type: object
+  description: >-
+    Rekening yang boleh dipilih untuk outlet (OUT-05): rekening simulasi ACTIVE milik nasabah aktif dengan NIK sama
+    dengan NIK OWNER, dan tidak dipakai merchant lain. Saldo disembunyikan.
+  required: [id, accountNumberMasked, holderName, usedByOutlets]
+  properties:
+    id: { type: string, format: uuid }
+    accountNumberMasked: { type: string, example: '9876**8812' }
+    holderName: { type: string }
+    usedByOutlets:
+      type: array
+      description: Outlet merchant ini yang sudah memakai rekening tersebut (boleh dipakai bersama, BC-45).
+      items: { $ref: '#/OutletRef' }
+
+# ---------- Outlet: perubahan tertunda + OTP email (OUT-07) ----------
+OutletCreateData:
+  type: object
+  description: Data outlet baru (OUT-03).
+  required: [name, displayNameQris, address, cityCode, location, settlementAccountId]
+  additionalProperties: false
+  properties:
+    name: { type: string, minLength: 3, maxLength: 40, description: Unik per merchant (409 OUTLET_NAME_ALREADY_USED)., example: Kopi Senja Kemang }
+    displayNameQris:
+      type: string
+      maxLength: 25
+      pattern: '^[A-Za-z0-9 .,-]+$'
+      description: 'Nama tampilan QRIS (aturan ONB-02: ≤25; huruf, angka, spasi, titik, koma, tanda hubung).'
+      example: KOPI SENJA KEMANG
+    address: { type: string, minLength: 1, maxLength: 500 }
+    cityCode: { type: string, description: Kode kota/kabupaten dari `/reference/cities`., example: '3174' }
+    location: { $ref: '#/GeoPoint' }
+    settlementAccountId: { type: string, format: uuid, description: 'ID dari `GET /outlets/eligible-accounts` (OUT-05).' }
+
+OutletUpdateData:
+  type: object
+  description: Field yang diubah saja (OUT-04). Kode outlet, NMID, dan rekening tidak lewat sini.
+  minProperties: 1
+  additionalProperties: false
+  properties:
+    name: { type: string, minLength: 3, maxLength: 40 }
+    displayNameQris: { type: string, maxLength: 25, pattern: '^[A-Za-z0-9 .,-]+$', description: 'Mengubah ini membangun ulang QRIS statis (NMID sama).' }
+    address: { type: string, minLength: 1, maxLength: 500 }
+    cityCode: { type: string, description: 'Mengubah ini membangun ulang QRIS statis (NMID sama).' }
+    location: { $ref: '#/GeoPoint' }
+
+OutletChangeAccountData:
+  type: object
+  required: [settlementAccountId]
+  additionalProperties: false
+  properties:
+    settlementAccountId: { type: string, format: uuid, description: 'Rekening baru (OUT-05); berlaku sejak dikonfirmasi (BC-52).' }
+
+OutletChangeCreateRequest:
+  type: object
+  required: [type, data]
+  additionalProperties: false
+  properties:
+    type: { type: string, const: CREATE }
+    data: { $ref: '#/OutletCreateData' }
+
+OutletChangeUpdateRequest:
+  type: object
+  required: [type, outletId, data]
+  additionalProperties: false
+  properties:
+    type: { type: string, const: UPDATE }
+    outletId: { type: string, format: uuid }
+    data: { $ref: '#/OutletUpdateData' }
+
+OutletChangeAccountRequest:
+  type: object
+  required: [type, outletId, data]
+  additionalProperties: false
+  properties:
+    type: { type: string, const: CHANGE_ACCOUNT }
+    outletId: { type: string, format: uuid }
+    data: { $ref: '#/OutletChangeAccountData' }
+
+OutletChangeStatusRequest:
+  type: object
+  description: 'DEACTIVATE / ACTIVATE (OUT-06), tanpa `data`.'
+  required: [type, outletId]
+  additionalProperties: false
+  properties:
+    type: { type: string, enum: [DEACTIVATE, ACTIVATE] }
+    outletId: { type: string, format: uuid }
+
+OutletChangeRequest:
+  description: >-
+    Permintaan perubahan outlet (OUT-07). Validasi penuh (nama unik, batas 10 outlet, rekening, outlet aktif terakhir,
+    transaksi PENDING) dijalankan SEBELUM OTP dikirim, sehingga galat muncul di form. Permintaan baru untuk outlet yang
+    sama (atau CREATE baru) menggantikan permintaan lama.
+  oneOf:
+    - $ref: '#/OutletChangeCreateRequest'
+    - $ref: '#/OutletChangeUpdateRequest'
+    - $ref: '#/OutletChangeAccountRequest'
+    - $ref: '#/OutletChangeStatusRequest'
+  discriminator:
+    propertyName: type
+    mapping:
+      CREATE: '#/OutletChangeCreateRequest'
+      UPDATE: '#/OutletChangeUpdateRequest'
+      CHANGE_ACCOUNT: '#/OutletChangeAccountRequest'
+      DEACTIVATE: '#/OutletChangeStatusRequest'
+      ACTIVATE: '#/OutletChangeStatusRequest'
+
+OutletChangePending:
+  type: object
+  description: Perubahan tertunda; data outlet BELUM berubah sampai OTP dikonfirmasi.
+  required: [changeId, type, outletId, expiresAt, emailMasked, summary]
+  properties:
+    changeId: { type: string, format: uuid }
+    type: { $ref: '#/OutletChangeType' }
+    outletId: { type: [string, 'null'], format: uuid, description: null untuk CREATE. }
+    expiresAt: { type: string, format: date-time, description: 'OTP & perubahan tertunda hangus (5 menit sejak dikirim).' }
+    emailMasked: { type: string, example: 'bu***@contoh.id' }
+    summary: { type: string, description: 'Ringkasan yang juga tertulis di email OTP (NOTIF-07).', example: 'Ganti rekening outlet Kopi Senja Tebet ke ••8812' }
+
+OutletChangeConfirmRequest:
+  type: object
+  required: [otp]
+  additionalProperties: false
+  properties:
+    otp: { type: string, pattern: '^[0-9]{6}$', example: '123456' }
+
+# ---------- Analytics per outlet ----------
+OutletRevenueItem:
+  type: object
+  description: Perbandingan antaroutlet (ANL-06), hanya pembayaran SUCCESS (BC-40).
+  required: [outlet, status, total, count]
+  properties:
+    outlet: { $ref: '#/OutletRef' }
+    status: { $ref: '#/OutletStatus' }
+    total: { type: integer }
+    count: { type: integer }
+
+# ---------- Nasabah simulasi (SIM-01..04, SIM-06 v2.2) ----------
+NasabahListItem:
+  type: object
+  required: [userId, name, username, isActive, accountCount, createdAt]
+  properties:
+    userId: { type: string, format: uuid }
+    name: { type: string }
+    username: { type: string }
+    nik: { type: [string, 'null'], description: Selalu termasking (BC-32)., example: '3201********0001' }
+    phone: { type: [string, 'null'] }
+    isActive: { type: boolean, description: Status login nasabah (SIM-03). }
+    accountCount: { type: integer, minimum: 0 }
+    createdAt: { type: string, format: date-time }
+
+NasabahAccountItem:
+  type: object
+  description: Rekening milik nasabah di halaman detail nasabah (SIM-02 v2.2).
+  required: [id, accountNumber, balance, status, usedBy, createdAt]
+  properties:
+    id: { type: string, format: uuid }
+    accountNumber: { type: string }
+    balance: { type: integer }
+    status: { $ref: '#/SimAccountStatus' }
+    usedBy: { type: array, items: { $ref: '#/SimAccountOutletUsage' } }
+    createdAt: { type: string, format: date-time }
+
+Nasabah:
+  type: object
+  description: Detail nasabah untuk SUPER_ADMIN (SIM-02 v2.2).
+  required: [userId, name, username, isActive, mustChangePassword, accounts, createdAt]
+  properties:
+    userId: { type: string, format: uuid }
+    name: { type: string, description: Sekaligus nama pemegang semua rekeningnya. }
+    username: { type: string }
+    nik: { type: [string, 'null'], description: Selalu termasking (BC-32). }
+    address: { type: [string, 'null'] }
+    phone: { type: [string, 'null'] }
+    isActive: { type: boolean }
+    mustChangePassword: { type: boolean }
+    lastLoginAt: { type: [string, 'null'], format: date-time }
+    accounts: { type: array, items: { $ref: '#/NasabahAccountItem' } }
+    createdAt: { type: string, format: date-time }
+    updatedAt: { type: string, format: date-time }
+
+NasabahUpdateRequest:
+  type: object
+  description: Kelola data & login nasabah (SIM-03 v2.2).
+  minProperties: 1
+  additionalProperties: false
+  properties:
+    name: { type: string, minLength: 1, maxLength: 100, description: 'Hanya bila belum ada rekeningnya yang dipakai merchant (409 CONFLICT).' }
+    phone: { type: string, pattern: '^08[0-9]{8,13}$', description: Nomor HP terdaftar (ONB-13). }
+    address: { type: string, minLength: 1, maxLength: 500 }
+    nik: { type: string, pattern: '^[0-9]{16}$', description: 'Hanya untuk melengkapi data lama / bila belum ada rekening yang dipakai merchant; unik (409 NIK_ALREADY_USED).' }
+    isActive: { type: boolean, description: 'false = login nasabah ditolak & sesi dicabut; rekening tidak ikut nonaktif.' }
+
+NasabahAccountCreateRequest:
+  type: object
+  description: Tambah rekening untuk nasabah yang sudah ada (SIM-06). Nama pemegang mengikuti nama nasabah.
+  additionalProperties: false
+  properties:
+    accountNumber: { type: string, pattern: '^[0-9]{10}$', description: 'Opsional; kosong = dibuat otomatis. Unik (409 ACCOUNT_NUMBER_ALREADY_USED).' }
+    initialBalance: { type: integer, minimum: 0, maximum: 1000000000000, default: 0, description: 'Saldo awal (mutasi OPENING_BALANCE).' }

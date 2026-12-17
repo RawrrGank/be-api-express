@@ -85,7 +85,7 @@ const assertAmountWithinLimits = async (amount, field = 'amount') => {
 const MAX_REF_ATTEMPTS = 5;
 
 /** Sisipkan QRIS dinamis PENDING 15 menit. Mengembalikan id. */
-const insertDynamicPayment = async ({ merchant, amount, source, orderId = null, createdBy, notes = null }, conn) => {
+const insertDynamicPayment = async ({ merchant, outletId = null, amount, source, orderId = null, createdBy, notes = null }, conn) => {
   for (let attempt = 1; ; attempt += 1) {
     const id = randomUUID();
     const partnerReferenceNo = generatePartnerReferenceNo();
@@ -102,6 +102,7 @@ const insertDynamicPayment = async ({ merchant, amount, source, orderId = null, 
         {
           id,
           merchantId: merchant.merchantId,
+          outletId,
           orderId,
           source,
           method: PaymentMethod.QRIS,
@@ -123,13 +124,22 @@ const insertDynamicPayment = async ({ merchant, amount, source, orderId = null, 
   }
 };
 
-/** POST /qris/dynamic — Terima Pembayaran (QR-09). Merchant ACTIVE dijamin middleware. */
-export const createDynamicQris = async (authUser, { amount, note }) => {
-  const merchant = await qrisRepo.findMerchantQrisById(await requireMerchantId(authUser));
-  if (!merchant) throw AppError.notFound('QRIS merchant belum tersedia');
+/** POST /qris/dynamic — Terima Pembayaran (QR-09). outletId kosong = outlet utama (BC-48). Merchant ACTIVE dijamin middleware. */
+export const createDynamicQris = async (authUser, { amount, note, outletId }) => {
+  const merchantId = await requireMerchantId(authUser);
+  const merchant = outletId
+    ? await qrisRepo.findOutletQrisForMerchant(merchantId, outletId)
+    : await qrisRepo.findMerchantQrisById(merchantId);
+  if (!merchant) {
+    throw outletId
+      ? AppError.notFound('Outlet tidak ditemukan', ErrorCode.OUTLET_NOT_FOUND)
+      : AppError.notFound('QRIS merchant belum tersedia');
+  }
+  if (merchant.outletStatus !== 'ACTIVE') throw AppError.conflict(ErrorCode.OUTLET_INACTIVE, 'Outlet sedang nonaktif');
   await assertAmountWithinLimits(amount);
   const id = await insertDynamicPayment({
     merchant,
+    outletId: merchant.outletId,
     amount,
     source: PaymentSource.TERIMA_PEMBAYARAN,
     createdBy: authUser.userId,
@@ -142,11 +152,11 @@ export const createDynamicQris = async (authUser, { amount, note }) => {
  * Antarmuka untuk checkout QRIS POS (M5, POS-04). Dipanggil DI DALAM transaksi order (conn), setelah order dibuat.
  * @returns {Promise<{paymentId, status, qrString, validityPeriod, partnerReferenceNo}>}
  */
-export const createForOrder = async (conn, { merchantId, orderId, amount, createdBy }) => {
-  const merchant = await qrisRepo.findMerchantQrisById(merchantId, conn);
+export const createForOrder = async (conn, { merchantId, outletId, orderId, amount, createdBy }) => {
+  const merchant = await qrisRepo.findOutletQrisForMerchant(merchantId, outletId, conn);
   if (!merchant) throw AppError.notFound('QRIS merchant belum tersedia');
   await assertAmountWithinLimits(amount);
-  const id = await insertDynamicPayment({ merchant, amount, source: PaymentSource.POS, orderId, createdBy }, conn);
+  const id = await insertDynamicPayment({ merchant, outletId, amount, source: PaymentSource.POS, orderId, createdBy }, conn);
   const payment = await repo.findPaymentById(id, conn);
   return { ...toOrderPayment(payment), partnerReferenceNo: payment.partnerReferenceNo };
 };
@@ -155,12 +165,13 @@ export const createForOrder = async (conn, { merchantId, orderId, amount, create
  * Antarmuka untuk checkout tunai POS (M5, POS-03): catatan pembayaran CASH langsung SUCCESS (BC-12);
  * tidak muncul di mutasi QRIS maupun analitik (filter method = QRIS).
  */
-export const createCashForOrder = async (conn, { merchantId, orderId, amount, createdBy }) => {
+export const createCashForOrder = async (conn, { merchantId, outletId, orderId, amount, createdBy }) => {
   const id = randomUUID();
   await repo.insertPayment(
     {
       id,
       merchantId,
+      outletId,
       orderId,
       source: PaymentSource.POS,
       method: PaymentMethod.CASH,
@@ -271,7 +282,7 @@ const toUpstreamError = (err) => {
 // ---------------- Endpoint ----------------
 
 /** GET /payments (QR-10): default SUCCESS saja; maksimal 6 bulan ke belakang (BC-39); batas hari WIB (BC-38). */
-export const listPayments = async (authUser, { source, status, dateFrom, dateTo, page, size }) => {
+export const listPayments = async (authUser, { outletId, source, status, dateFrom, dateTo, page, size }) => {
   const merchantId = await requireMerchantId(authUser);
   const earliest = earliestFilterDate(new Date());
   const fromDate = dateFrom ? new Date(`${dateFrom}T00:00:00+07:00`) : earliest;
@@ -284,6 +295,7 @@ export const listPayments = async (authUser, { source, status, dateFrom, dateTo,
 
   const { items, total } = await repo.listPayments({
     merchantId,
+    outletId,
     source,
     status: status ?? P.SUCCESS,
     fromIso: fromDate.toISOString(),

@@ -2,6 +2,9 @@ import { toJakartaIso } from '../../utils/datetime.js';
 
 const iso = (v) => (v ? toJakartaIso(v) : null);
 
+/** components.schemas.OutletRef; null untuk pembayaran lama/CASH tanpa outlet. */
+const outletRef = (p) => (p.outletId ? { id: p.outletId, code: p.outletCode, name: p.outletName } : null);
+
 /** components.schemas.MdrEstimate (hanya pembayaran QRIS). */
 const toMdr = (mdr) =>
   mdr ? { tariffPercent: Number(mdr.ratePercent), mdrAmount: mdr.mdrAmount, netAmount: mdr.netAmount } : undefined;
@@ -18,6 +21,7 @@ export const toPayment = (p, mdr = null) => ({
   partnerReferenceNo: p.partnerReferenceNo ?? null,
   validityPeriod: iso(p.validityPeriod),
   mdr: toMdr(mdr),
+  outlet: outletRef(p),
   createdAt: iso(p.createdAt),
   completedAt: iso(p.completedAt),
   settlementId: p.settlementId ?? null,
@@ -30,6 +34,7 @@ export const toPaymentListItem = (p) => ({
   method: p.method,
   amount: p.amount,
   status: p.status,
+  outlet: outletRef(p),
   createdAt: iso(p.createdAt),
 });
 
@@ -41,6 +46,7 @@ export const toDynamicQris = (p) => ({
   validityPeriod: iso(p.validityPeriod),
   status: p.status,
   partnerReferenceNo: p.partnerReferenceNo,
+  outlet: outletRef(p),
 });
 
 /** components.schemas.OrderPayment — dipakai modul order (M5). */

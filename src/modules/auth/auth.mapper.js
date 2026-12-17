@@ -16,6 +16,11 @@ export const toUserProfile = (user) => ({
   isActive: user.isActive,
   mustChangePassword: user.mustChangePassword,
   lastLoginAt: user.lastLoginAt ? toJakartaIso(user.lastLoginAt) : null,
+  outletId: user.role === 'CASHIER' ? user.outletId ?? null : null,
+  outlet:
+    user.role === 'CASHIER' && user.outletId
+      ? { id: user.outletId, code: user.outletCode, name: user.outletName }
+      : null,
 });
 
 /** components.schemas.TokenPair */

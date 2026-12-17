@@ -8,14 +8,26 @@ import { exec, isoUtc, NOW_UTC, utcParam } from '../../utils/sql.js';
  */
 
 const ACCOUNT_COLUMNS = `
-  a.id, a.user_id, a.account_no_enc, a.holder_name, a.phone, a.nik_enc, a.nik_hash, a.address, a.balance, a.status,
+  a.id, a.user_id, a.account_no_enc, a.holder_name,
+  COALESCE(np.phone, a.phone) AS phone, COALESCE(np.nik_enc, a.nik_enc) AS nik_enc,
+  COALESCE(np.nik_hash, a.nik_hash) AS nik_hash, COALESCE(np.address, a.address) AS address, a.balance, a.status,
   ${isoUtc('a.created_at')} AS created_at, ${isoUtc('a.updated_at')} AS updated_at,
   u.username, u.is_active, u.must_change_password, ${isoUtc('u.last_login_at')} AS last_login_at,
-  m.id AS merchant_id, m.business_name AS merchant_name, m.merchant_code, m.status AS merchant_status`;
+  COALESCE(om.merchant_id, legacy.merchant_id) AS merchant_id,
+  m.business_name AS merchant_name, m.merchant_code, m.status AS merchant_status`;
 
 const ACCOUNT_FROM = `FROM sim_accounts a
   JOIN users u ON u.id = a.user_id
-  LEFT JOIN merchants m ON m.settlement_account_id = a.id`;
+  LEFT JOIN nasabah_profiles np ON np.user_id = a.user_id
+  LEFT JOIN (
+    SELECT settlement_account_id AS account_id, MIN(merchant_id) AS merchant_id
+      FROM outlets WHERE settlement_account_id IS NOT NULL GROUP BY settlement_account_id
+  ) om ON om.account_id = a.id
+  LEFT JOIN (
+    SELECT settlement_account_id AS account_id, MIN(id) AS merchant_id
+      FROM merchants WHERE settlement_account_id IS NOT NULL GROUP BY settlement_account_id
+  ) legacy ON legacy.account_id = a.id
+  LEFT JOIN merchants m ON m.id = COALESCE(om.merchant_id, legacy.merchant_id)`;
 
 const toAccount = (r) =>
   r && {
@@ -125,6 +137,225 @@ export const insertAccount = async (
   );
 };
 
+/** Profil nasabah (M9): identitas orang, lepas dari rekening. Satu baris per user. */
+export const insertNasabahProfile = async (
+  { userId, nikEnc = null, nikHash = null, address = null, phone = null },
+  conn,
+) => {
+  await exec(
+    conn,
+    `INSERT INTO nasabah_profiles (user_id, nik_enc, nik_hash, address, phone)
+     VALUES (:userId, :nikEnc, :nikHash, :address, :phone)`,
+    { userId, nikEnc, nikHash, address, phone },
+  );
+};
+
+export const findNasabahById = async (userId, conn, { forUpdate = false } = {}) => {
+  const { rows } = await exec(
+    conn,
+    `SELECT u.id, u.name, u.username, u.is_active, u.must_change_password,
+            ${isoUtc('u.last_login_at')} AS last_login_at,
+            ${isoUtc('u.created_at')} AS created_at, ${isoUtc('u.updated_at')} AS updated_at,
+            np.nik_enc, np.nik_hash, np.address, np.phone
+       FROM users u LEFT JOIN nasabah_profiles np ON np.user_id = u.id
+      WHERE u.id = :userId AND u.role = 'NASABAH'${forUpdate ? ' FOR UPDATE OF u.name' : ''}`,
+    { userId },
+  );
+  const r = rows[0];
+  return r
+    ? {
+        userId: r.ID,
+        name: r.NAME,
+        username: r.USERNAME,
+        isActive: r.IS_ACTIVE === 1,
+        mustChangePassword: r.MUST_CHANGE_PASSWORD === 1,
+        lastLoginAt: r.LAST_LOGIN_AT ?? null,
+        createdAt: r.CREATED_AT,
+        updatedAt: r.UPDATED_AT,
+        nikEnc: r.NIK_ENC ?? null,
+        nikHash: r.NIK_HASH ?? null,
+        address: r.ADDRESS ?? null,
+        phone: r.PHONE ?? null,
+      }
+    : null;
+};
+
+export const ensureNasabahProfile = async (userId, conn) => {
+  await exec(
+    conn,
+    `INSERT INTO nasabah_profiles (user_id, nik_enc, nik_hash, address, phone)
+     SELECT u.id, a.nik_enc, a.nik_hash, a.address, a.phone
+       FROM users u
+       LEFT JOIN sim_accounts a ON a.id = (
+         SELECT account_id
+           FROM (
+             SELECT id AS account_id
+               FROM sim_accounts
+              WHERE user_id = u.id
+              ORDER BY created_at, id
+           )
+          WHERE ROWNUM = 1
+       )
+      WHERE u.id = :userId AND u.role = 'NASABAH'
+        AND NOT EXISTS (SELECT 1 FROM nasabah_profiles np WHERE np.user_id = u.id)`,
+    { userId },
+  );
+};
+
+export const listNasabah = async ({ q, qHash, qNikHash, isActive, offset, limit }) => {
+  const where = ["u.role = 'NASABAH'"];
+  const binds = {};
+  if (q) {
+    const qConditions = [
+      'UPPER(u.name) LIKE :q',
+      'u.username LIKE :qLower',
+      'EXISTS (SELECT 1 FROM sim_accounts a WHERE a.user_id = u.id AND a.account_no_hash = :qHash)',
+    ];
+    if (qNikHash) qConditions.push('np.nik_hash = :qNikHash');
+    where.push(`(${qConditions.join(' OR ')})`);
+    binds.q = `%${q.toUpperCase()}%`;
+    binds.qLower = `%${q.toLowerCase()}%`;
+    binds.qHash = qHash ?? '-';
+    if (qNikHash) binds.qNikHash = qNikHash;
+  }
+  if (isActive !== undefined) {
+    where.push('u.is_active = :isActive');
+    binds.isActive = isActive ? 1 : 0;
+  }
+  const whereSql = `WHERE ${where.join(' AND ')}`;
+  const [{ rows }, count] = await Promise.all([
+    query(
+      `SELECT u.id, u.name, u.username, u.is_active, np.nik_enc, np.phone,
+              COUNT(a.id) AS account_count, ${isoUtc('u.created_at')} AS created_at
+         FROM users u LEFT JOIN nasabah_profiles np ON np.user_id = u.id
+         LEFT JOIN sim_accounts a ON a.user_id = u.id
+         ${whereSql}
+        GROUP BY u.id, u.name, u.username, u.is_active, np.nik_enc, np.phone, u.created_at
+        ORDER BY u.created_at DESC, u.id
+        OFFSET :offset ROWS FETCH NEXT :limit ROWS ONLY`,
+      { ...binds, offset, limit },
+    ),
+    query(
+      `SELECT COUNT(*) AS n FROM users u LEFT JOIN nasabah_profiles np ON np.user_id = u.id ${whereSql}`,
+      binds,
+    ),
+  ]);
+  return {
+    items: rows.map((r) => ({
+      userId: r.ID,
+      name: r.NAME,
+      username: r.USERNAME,
+      isActive: r.IS_ACTIVE === 1,
+      nikEnc: r.NIK_ENC ?? null,
+      phone: r.PHONE ?? null,
+      accountCount: Number(r.ACCOUNT_COUNT),
+      createdAt: r.CREATED_AT,
+    })),
+    total: count.rows[0].N,
+  };
+};
+
+export const updateNasabahProfile = async (userId, { nikEnc, nikHash, address, phone }, conn) => {
+  const sets = [];
+  const binds = { userId };
+  if (nikEnc !== undefined) {
+    sets.push('nik_enc = :nikEnc', 'nik_hash = :nikHash');
+    binds.nikEnc = nikEnc;
+    binds.nikHash = nikHash;
+  }
+  if (address !== undefined) {
+    sets.push('address = :address');
+    binds.address = address;
+  }
+  if (phone !== undefined) {
+    sets.push('phone = :phone');
+    binds.phone = phone;
+  }
+  if (!sets.length) return;
+  await exec(conn, `UPDATE nasabah_profiles SET ${sets.join(', ')}, updated_at = ${NOW_UTC} WHERE user_id = :userId`, binds);
+  if (nikEnc !== undefined || address !== undefined || phone !== undefined) {
+    const accountSets = [];
+    const accountBinds = { userId };
+    if (nikEnc !== undefined) {
+      accountSets.push('nik_enc = :nikEnc', 'nik_hash = :nikHash');
+      accountBinds.nikEnc = nikEnc;
+      accountBinds.nikHash = nikHash;
+    }
+    if (address !== undefined) {
+      accountSets.push('address = :address');
+      accountBinds.address = address;
+    }
+    if (phone !== undefined) {
+      accountSets.push('phone = :phone');
+      accountBinds.phone = phone;
+    }
+    await exec(conn, `UPDATE sim_accounts SET ${accountSets.join(', ')}, updated_at = ${NOW_UTC} WHERE user_id = :userId`, accountBinds);
+  }
+};
+
+export const updateAccountHolderNames = async (userId, name, conn) => {
+  await exec(conn, `UPDATE sim_accounts SET holder_name = :name, updated_at = ${NOW_UTC} WHERE user_id = :userId`, {
+    userId,
+    name,
+  });
+};
+
+export const accountUsesOutlet = async (userId, conn) => {
+  const { rows } = await exec(
+    conn,
+    `SELECT COUNT(*) AS n
+       FROM outlets o
+       JOIN sim_accounts a ON a.id = o.settlement_account_id
+      WHERE a.user_id = :userId`,
+    { userId },
+  );
+  return rows[0].N > 0;
+};
+
+export const listAccountsForUser = async (userId, conn) => {
+  const { rows } = await exec(
+    conn,
+    `SELECT ${ACCOUNT_COLUMNS} ${ACCOUNT_FROM} WHERE a.user_id = :userId ORDER BY a.created_at, a.id`,
+    { userId },
+  );
+  return rows.map(toAccount);
+};
+
+export const findAccountByUserAndId = async (userId, accountId) => {
+  const account = await findAccountWhere('a.user_id = :userId AND a.id = :accountId', { userId, accountId });
+  return account;
+};
+
+export const listAccountOutletUsages = async (accountIds, conn) => {
+  if (!accountIds.length) return [];
+  const binds = Object.fromEntries(accountIds.map((id, index) => [`id${index}`, id]));
+  const placeholders = accountIds.map((_, index) => `:id${index}`).join(', ');
+  const { rows } = await exec(
+    conn,
+    `SELECT o.settlement_account_id AS account_id, m.business_name AS merchant_name,
+            o.name AS outlet_name, o.code AS outlet_code
+       FROM outlets o JOIN merchants m ON m.id = o.merchant_id
+      WHERE o.settlement_account_id IN (${placeholders})
+      ORDER BY m.business_name, o.name`,
+    binds,
+  );
+  return rows.map((r) => ({
+    accountId: r.ACCOUNT_ID,
+    merchantName: r.MERCHANT_NAME,
+    outletName: r.OUTLET_NAME,
+    outletCode: r.OUTLET_CODE,
+  }));
+};
+
+export const profileNikHashExists = async (nikHash, excludeUserId, conn) => {
+  const { rows } = await exec(
+    conn,
+    'SELECT COUNT(*) AS n FROM nasabah_profiles WHERE nik_hash = :hash AND user_id <> :excludeUserId',
+    { hash: nikHash, excludeUserId: excludeUserId ?? '-' },
+  );
+  return rows[0].N > 0;
+};
+
 export const findAccountById = (id, conn, opts) => findAccountWhere('a.id = :id', { id }, conn, opts);
 
 export const findAccountByUserId = (userId, conn) => findAccountWhere('a.user_id = :userId', { userId }, conn);
@@ -218,6 +449,9 @@ const toMutation = (r) => ({
   description: r.DESCRIPTION,
   settlementId: r.SETTLEMENT_ID,
   merchantName: r.MERCHANT_NAME,
+  outletName: r.OUTLET_NAME,
+  periodStart: r.PERIOD_START,
+  periodEnd: r.PERIOD_END,
   createdAt: r.CREATED_AT,
 });
 
@@ -236,10 +470,13 @@ export const listMutations = async ({ accountId, fromIso, toIso, offset, limit }
   const [{ rows }, count] = await Promise.all([
     query(
       `SELECT mu.id, mu.mutation_type, mu.amount, mu.balance_after, mu.description, mu.settlement_id,
-              m.business_name AS merchant_name, ${isoUtc('mu.created_at')} AS created_at
+              m.business_name AS merchant_name, o.name AS outlet_name,
+              ${isoUtc('s.period_start')} AS period_start, ${isoUtc('s.period_end')} AS period_end,
+              ${isoUtc('mu.created_at')} AS created_at
        FROM sim_account_mutations mu
        LEFT JOIN settlements s ON s.id = mu.settlement_id
        LEFT JOIN merchants m ON m.id = s.merchant_id
+       LEFT JOIN outlets o ON o.id = s.outlet_id
        WHERE ${whereSql}
        ORDER BY mu.created_at DESC, mu.id OFFSET :offset ROWS FETCH NEXT :limit ROWS ONLY`,
       { ...binds, offset, limit },

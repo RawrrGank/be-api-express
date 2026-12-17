@@ -12,7 +12,9 @@ const wibHour = (col) => `TO_NUMBER(TO_CHAR(FROM_TZ(${col}, 'UTC') ${WIB}, 'HH24
 const wibDay = (col) => `TO_CHAR(FROM_TZ(${col}, 'UTC') ${WIB}, 'YYYY-MM-DD')`;
 
 /** Dashboard revenue: total hari ini, 7 hari, 30 hari + rincian harian 7 hari. */
-export const getRevenueSummary = async (merchantId, { today0, since7, since30 }) => {
+export const getRevenueSummary = async (merchantId, { today0, since7, since30, outletId = null }) => {
+  const outletFilter = 'AND (:outletId IS NULL OR outlet_id = :outletId)';
+  const binds = { merchantId, outletId };
   const [agg, daily] = await Promise.all([
     query(
       `SELECT
@@ -24,16 +26,16 @@ export const getRevenueSummary = async (merchantId, { today0, since7, since30 })
          NVL(SUM(CASE WHEN created_at >= ${toQuery(since30)} THEN 1 ELSE 0 END), 0)           AS m_count,
          NVL(AVG(CASE WHEN created_at >= ${toQuery(since30)} THEN amount END), 0)             AS m_avg
        FROM payments
-       WHERE merchant_id = :merchantId AND status = 'SUCCESS' AND created_at >= ${toQuery(since30)}`,
-      { merchantId },
+       WHERE merchant_id = :merchantId AND status = 'SUCCESS' AND created_at >= ${toQuery(since30)} ${outletFilter}`,
+      binds,
     ),
     query(
       `SELECT ${wibDay('created_at')} AS day, COUNT(*) AS cnt, NVL(SUM(amount), 0) AS total
        FROM payments
-       WHERE merchant_id = :merchantId AND status = 'SUCCESS' AND created_at >= ${toQuery(since7)}
+       WHERE merchant_id = :merchantId AND status = 'SUCCESS' AND created_at >= ${toQuery(since7)} ${outletFilter}
        GROUP BY ${wibDay('created_at')}
        ORDER BY day`,
-      { merchantId },
+      binds,
     ),
   ]);
   const r = agg.rows[0];
@@ -52,27 +54,29 @@ export const getRevenueSummary = async (merchantId, { today0, since7, since30 })
 };
 
 /** Distribusi jam (0–23) transaksi SUCCESS 7 hari terakhir. */
-export const getBusyHoursData = async (merchantId, since7) => {
+export const getBusyHoursData = async (merchantId, since7, outletId = null) => {
   const { rows } = await query(
     `SELECT ${wibHour('created_at')} AS h, COUNT(*) AS cnt
      FROM payments
      WHERE merchant_id = :merchantId AND status = 'SUCCESS' AND created_at >= ${toQuery(since7)}
+       AND (:outletId IS NULL OR outlet_id = :outletId)
      GROUP BY ${wibHour('created_at')}
      ORDER BY h`,
-    { merchantId },
+    { merchantId, outletId },
   );
   return rows.map((r) => ({ hour: Number(r.H), count: Number(r.CNT) }));
 };
 
 /** Rincian per sumber dalam rentang tanggal. */
-export const getSourceBreakdown = async (merchantId, fromIso, toIso) => {
+export const getSourceBreakdown = async (merchantId, fromIso, toIso, outletId = null) => {
   const { rows } = await query(
     `SELECT source, NVL(SUM(amount), 0) AS total, COUNT(*) AS cnt
      FROM payments
      WHERE merchant_id = :merchantId AND status = 'SUCCESS'
        AND created_at >= ${toQuery(fromIso)} AND created_at < ${toQuery(toIso)}
+       AND (:outletId IS NULL OR outlet_id = :outletId)
      GROUP BY source`,
-    { merchantId },
+    { merchantId, outletId },
   );
   const map = Object.fromEntries(rows.map((r) => [r.SOURCE, { total: Number(r.TOTAL), count: Number(r.CNT) }]));
   return {
@@ -83,23 +87,25 @@ export const getSourceBreakdown = async (merchantId, fromIso, toIso) => {
 };
 
 /** Rekap bulanan: revenue harian + rincian per sumber + ringkasan POS (order per metode). */
-export const getMonthlyRecap = async (merchantId, { monthStart, monthEnd }) => {
-  const [daily, source, posOrders] = await Promise.all([
+export const getMonthlyRecap = async (merchantId, { monthStart, monthEnd, outletId = null }) => {
+  const outletFilter = 'AND (:outletId IS NULL OR outlet_id = :outletId)';
+  const binds = { merchantId, outletId };
+  const [daily, source, posOrders, byOutlet] = await Promise.all([
     query(
       `SELECT ${wibDay('created_at')} AS day, COUNT(*) AS cnt, NVL(SUM(amount), 0) AS total
        FROM payments
        WHERE merchant_id = :merchantId AND status = 'SUCCESS'
-         AND created_at >= ${toQuery(monthStart)} AND created_at < ${toQuery(monthEnd)}
+         AND created_at >= ${toQuery(monthStart)} AND created_at < ${toQuery(monthEnd)} ${outletFilter}
        GROUP BY ${wibDay('created_at')} ORDER BY day`,
-      { merchantId },
+      binds,
     ),
     query(
       `SELECT source, NVL(SUM(amount), 0) AS total, COUNT(*) AS cnt
        FROM payments
        WHERE merchant_id = :merchantId AND status = 'SUCCESS'
-         AND created_at >= ${toQuery(monthStart)} AND created_at < ${toQuery(monthEnd)}
+         AND created_at >= ${toQuery(monthStart)} AND created_at < ${toQuery(monthEnd)} ${outletFilter}
        GROUP BY source`,
-      { merchantId },
+      binds,
     ),
     query(
       // Hanya order PAID yang dihitung sebagai penjualan (konsisten dengan getSalesReport; BC-40)
@@ -107,15 +113,66 @@ export const getMonthlyRecap = async (merchantId, { monthStart, monthEnd }) => {
        FROM orders
        WHERE merchant_id = :merchantId AND status = 'PAID'
          AND created_at >= ${toQuery(monthStart)} AND created_at < ${toQuery(monthEnd)}
+         AND (:outletId IS NULL OR outlet_id = :outletId)
        GROUP BY method`,
-      { merchantId },
+      binds,
     ),
+    outletId
+      ? Promise.resolve({ rows: [] })
+      : query(
+          `SELECT ot.id AS outlet_id, ot.code AS outlet_code, ot.name AS outlet_name,
+                  NVL(SUM(p.amount), 0) AS total, COUNT(p.id) AS cnt
+           FROM outlets ot
+           LEFT JOIN payments p ON p.outlet_id = ot.id AND p.merchant_id = :merchantId
+             AND p.status = 'SUCCESS' AND p.created_at >= ${toQuery(monthStart)} AND p.created_at < ${toQuery(monthEnd)}
+           WHERE ot.merchant_id = :merchantId
+           GROUP BY ot.id, ot.code, ot.name
+           ORDER BY ot.code`,
+          { merchantId },
+        ),
   ]);
   return {
     daily: daily.rows.map((d) => ({ date: d.DAY, total: Number(d.TOTAL), count: Number(d.CNT) })),
     bySource: Object.fromEntries(source.rows.map((r) => [r.SOURCE, { total: Number(r.TOTAL), count: Number(r.CNT) }])),
     posOrders: Object.fromEntries(posOrders.rows.map((r) => [r.METHOD, { total: Number(r.TOTAL), count: Number(r.CNT) }])),
+    byOutlet: outletId
+      ? null
+      : byOutlet.rows.map((r) => ({
+          outlet: { id: r.OUTLET_ID, code: r.OUTLET_CODE, name: r.OUTLET_NAME },
+          total: Number(r.TOTAL),
+          count: Number(r.CNT),
+        })),
   };
+};
+
+export const getRevenueByOutlet = async (merchantId, fromIso, toIso) => {
+  const { rows } = await query(
+    `SELECT ot.id AS outlet_id, ot.code AS outlet_code, ot.name AS outlet_name, ot.status AS outlet_status,
+            NVL(SUM(p.amount), 0) AS total, COUNT(p.id) AS cnt
+     FROM outlets ot
+     LEFT JOIN payments p ON p.outlet_id = ot.id AND p.merchant_id = :merchantId
+       AND p.status = 'SUCCESS' AND p.created_at >= ${toQuery(fromIso)} AND p.created_at < ${toQuery(toIso)}
+     WHERE ot.merchant_id = :merchantId
+     GROUP BY ot.id, ot.code, ot.name, ot.status
+     HAVING COUNT(p.id) > 0
+     ORDER BY total DESC, ot.code`,
+    { merchantId },
+  );
+  return rows.map((r) => ({
+    outlet: { id: r.OUTLET_ID, code: r.OUTLET_CODE, name: r.OUTLET_NAME },
+    status: r.OUTLET_STATUS,
+    total: Number(r.TOTAL),
+    count: Number(r.CNT),
+  }));
+};
+
+export const findOutletRef = async (merchantId, outletId) => {
+  const { rows } = await query(
+    'SELECT id, code, name FROM outlets WHERE merchant_id = :merchantId AND id = :outletId',
+    { merchantId, outletId },
+  );
+  const row = rows[0];
+  return row ? { id: row.ID, code: row.CODE, name: row.NAME } : null;
 };
 
 // helper: Date|string → literal SQL timestamp bind

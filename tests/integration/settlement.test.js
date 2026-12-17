@@ -15,6 +15,7 @@ const settlementService = await import('../../src/modules/settlement/settlement.
 
 const infraReady = await initInfra('settlement.integration');
 const createdUserIds = new Set();
+const outletByMerchant = new Map();
 
 // ---------------- Fixture ----------------
 
@@ -41,23 +42,38 @@ const merchantWithAccount = async ({ account, status = 'ACTIVE', lastRunDaysAgo 
     },
   );
   await query('UPDATE users SET merchant_id = :m WHERE id = :id', { m: merchantId, id: owner.id });
+  const outletId = randomUUID();
+  await query(
+    `INSERT INTO outlets (id, merchant_id, code, name, nmid, settlement_account_id, status, is_primary)
+     VALUES (:id, :merchantId, :code, :name, :nmid, :accountId, 'ACTIVE', 1)`,
+    {
+      id: outletId,
+      merchantId,
+      code: `S${randomUUID().replaceAll('-', '').slice(0, 8).toUpperCase()}`,
+      name: `Settlement ${uniq()}`,
+      nmid: `ID${randomUUID().replaceAll('-', '').slice(0, 12).toUpperCase()}`,
+      accountId: sim.id,
+    },
+  );
+  outletByMerchant.set(merchantId, outletId);
   const login = await api().post('/auth/login').send({ identifier: owner.email, password: 'rahasia123' });
-  return { ...owner, token: login.body.data.tokens.accessToken, merchantId, sim };
+  return { ...owner, token: login.body.data.tokens.accessToken, merchantId, outletId, sim };
 };
 
 /** Sisipkan pembayaran langsung (status/metode/MDR bebas) untuk merchant. */
 const insertPayment = async (
   merchantId,
-  { amount, method = 'QRIS', status = 'SUCCESS', mdr = 0, source = 'STATIC_QRIS', orderId = null, hoursAgo = 1 },
+  { amount, method = 'QRIS', status = 'SUCCESS', mdr = 0, source = 'STATIC_QRIS', orderId = null, hoursAgo = 1, outletId },
 ) => {
   const id = randomUUID();
+  const selectedOutletId = outletId ?? outletByMerchant.get(merchantId);
   await query(
     `INSERT INTO payments (id, merchant_id, order_id, source, method, amount, status, reference_no, mdr_amount, net_amount,
-       completed_at, paid_at)
+       completed_at, paid_at, outlet_id)
      VALUES (:id, :merchantId, :orderId, :source, :method, :amount, :status, :ref, :mdr, :net,
        SYS_EXTRACT_UTC(SYSTIMESTAMP) - NUMTODSINTERVAL(:hoursAgo, 'HOUR'),
-       SYS_EXTRACT_UTC(SYSTIMESTAMP) - NUMTODSINTERVAL(:hoursAgo, 'HOUR'))`,
-    { id, merchantId, orderId, source, method, amount, status, ref: `REF${randomInt(1e9, 1e10)}`, mdr, net: amount - mdr, hoursAgo },
+       SYS_EXTRACT_UTC(SYSTIMESTAMP) - NUMTODSINTERVAL(:hoursAgo, 'HOUR'), :outletId)`,
+    { id, merchantId, orderId, source, method, amount, status, ref: `REF${randomInt(1e9, 1e10)}`, mdr, net: amount - mdr, hoursAgo, outletId: selectedOutletId },
   );
   return id;
 };
@@ -65,10 +81,11 @@ const insertPayment = async (
 /** Order POS REFUNDED + pembayaran QRIS SUCCESS-nya (BC-43: tidak ikut settlement). */
 const insertRefundedOrderPayment = async (merchantId, amount) => {
   const orderId = randomUUID();
+  const outletId = outletByMerchant.get(merchantId);
   await query(
-    `INSERT INTO orders (id, merchant_id, order_number, status, method, gross_total, net_total)
-     VALUES (:id, :merchantId, :num, 'REFUNDED', 'QRIS', :amount, :amount)`,
-    { id: orderId, merchantId, num: `TRX-${uniq()}`, amount },
+    `INSERT INTO orders (id, merchant_id, outlet_id, order_number, status, method, gross_total, net_total)
+     VALUES (:id, :merchantId, :outletId, :num, 'REFUNDED', 'QRIS', :amount, :amount)`,
+    { id: orderId, merchantId, outletId, num: `TRX-${uniq()}`, amount },
   );
   return insertPayment(merchantId, { amount, source: 'POS', orderId });
 };
@@ -185,7 +202,7 @@ describe('PRD 3.14 — rekening simulasi wondr & settlement (integrasi)', { skip
       assert.equal(dupNo.body.error.code, 'ACCOUNT_NUMBER_ALREADY_USED');
     });
 
-    it('INACTIVE → login nasabah 403 ACCOUNT_INACTIVE & sesi lama dicabut; ACTIVE lagi → bisa login', async () => {
+    it('INACTIVE hanya menonaktifkan rekening, bukan login atau sesi nasabah', async () => {
       const sim = await createSimAccount(createdUserIds);
       const login = await nasabahLogin(sim.username);
       const token = login.body.data.tokens.accessToken;
@@ -194,10 +211,8 @@ describe('PRD 3.14 — rekening simulasi wondr & settlement (integrasi)', { skip
       const off = await api(admin.token).patch(`/backoffice/sim-accounts/${sim.id}`).send({ status: 'INACTIVE' });
       assert.equal(off.status, 200, JSON.stringify(off.body));
       assert.equal(off.body.data.status, 'INACTIVE');
-      assert.equal((await api(token).get('/wondr/account')).status, 401, 'sesi dicabut');
-      const denied = await nasabahLogin(sim.username);
-      assert.equal(denied.status, 403);
-      assert.equal(denied.body.error.code, 'ACCOUNT_INACTIVE');
+      assert.equal((await api(token).get('/wondr/account')).status, 200, 'sesi tetap aktif');
+      assert.equal((await nasabahLogin(sim.username)).status, 200, 'login tetap aktif');
 
       await api(admin.token).patch(`/backoffice/sim-accounts/${sim.id}`).send({ status: 'ACTIVE' });
       assert.equal((await nasabahLogin(sim.username)).status, 200);
@@ -205,7 +220,7 @@ describe('PRD 3.14 — rekening simulasi wondr & settlement (integrasi)', { skip
 
     it('nama tidak bisa diubah bila rekening sudah dipakai merchant (BC-03) → 409', async () => {
       const m = await merchantWithAccount();
-      const res = await api(admin.token).patch(`/backoffice/sim-accounts/${m.sim.id}`).send({ name: 'Nama Lain' });
+      const res = await api(admin.token).patch(`/backoffice/nasabah/${m.sim.userId}`).send({ name: 'Nama Lain' });
       assert.equal(res.status, 409);
       const detail = await api(admin.token).get(`/backoffice/sim-accounts/${m.sim.id}`);
       assert.equal(detail.body.data.merchant.id, m.merchantId);
@@ -226,6 +241,16 @@ describe('PRD 3.14 — rekening simulasi wondr & settlement (integrasi)', { skip
       const [row] = (await query('SELECT nik_enc FROM sim_accounts WHERE id = :id', { id: res.body.data.id })).rows;
       assert.ok(!row.NIK_ENC.includes(data.nik), 'NIK terenkripsi (BC-35)');
 
+      // M9: identitas orang dicatat di nasabah_profiles saat rekening dibuat.
+      const [profile] = (
+        await query('SELECT nik_enc, nik_hash, address FROM nasabah_profiles WHERE user_id = :id', {
+          id: res.body.data.userId,
+        })
+      ).rows;
+      assert.ok(profile, 'nasabah_profiles terisi');
+      assert.equal(profile.ADDRESS, data.address);
+      assert.ok(!profile.NIK_ENC.includes(data.nik), 'NIK profil terenkripsi');
+
       const dup = await api(admin.token).post('/backoffice/sim-accounts').send({ ...base(), nik: data.nik, address: 'X' });
       assert.equal(dup.status, 409);
       assert.equal(dup.body.error.code, 'NIK_ALREADY_USED');
@@ -240,20 +265,22 @@ describe('PRD 3.14 — rekening simulasi wondr & settlement (integrasi)', { skip
       const before = await api(admin.token).get(`/backoffice/sim-accounts/${legacy.id}`);
       assert.equal(before.body.data.nik, null);
       const data = ktp();
-      const upd = await api(admin.token).patch(`/backoffice/sim-accounts/${legacy.id}`).send(data);
+      const upd = await api(admin.token).patch(`/backoffice/nasabah/${legacy.userId}`).send(data);
       assert.equal(upd.status, 200, JSON.stringify(upd.body));
       assert.equal(upd.body.data.nik, `${data.nik.slice(0, 4)}********${data.nik.slice(-4)}`);
       assert.equal(upd.body.data.address, data.address);
+      const account = await api(admin.token).get(`/backoffice/sim-accounts/${legacy.id}`);
+      assert.equal(account.body.data.nik, upd.body.data.nik, 'identitas profil tersinkron ke tampilan rekening');
 
       const other = await createSimAccount(createdUserIds);
-      const clash = await api(admin.token).patch(`/backoffice/sim-accounts/${other.id}`).send({ nik: data.nik });
+      const clash = await api(admin.token).patch(`/backoffice/nasabah/${other.userId}`).send({ nik: data.nik });
       assert.equal(clash.status, 409);
       assert.equal(clash.body.error.code, 'NIK_ALREADY_USED');
 
       const m = await merchantWithAccount({ account: await createSimAccount(createdUserIds, { nik: randomNik() }) });
-      const locked = await api(admin.token).patch(`/backoffice/sim-accounts/${m.sim.id}`).send({ nik: randomNik() });
+      const locked = await api(admin.token).patch(`/backoffice/nasabah/${m.sim.userId}`).send({ nik: randomNik() });
       assert.equal(locked.status, 409);
-      const addr = await api(admin.token).patch(`/backoffice/sim-accounts/${m.sim.id}`).send({ address: 'Alamat baru' });
+      const addr = await api(admin.token).patch(`/backoffice/nasabah/${m.sim.userId}`).send({ address: 'Alamat baru' });
       assert.equal(addr.status, 200, 'alamat tetap bisa diubah');
     });
 
@@ -322,10 +349,10 @@ describe('PRD 3.14 — rekening simulasi wondr & settlement (integrasi)', { skip
       createdUserIds.add(res.body.data.userId);
       assert.equal(res.body.data.phone, hp);
       const hp2 = phone();
-      const upd = await api(admin.token).patch(`/backoffice/sim-accounts/${res.body.data.id}`).send({ phone: hp2 });
+      const upd = await api(admin.token).patch(`/backoffice/nasabah/${res.body.data.userId}`).send({ phone: hp2 });
       assert.equal(upd.body.data.phone, hp2);
       assert.equal((await check({ accountNumber: res.body.data.accountNumber, phone: hp2 })).body.data.phoneMatches, true);
-      const bad = await api(admin.token).patch(`/backoffice/sim-accounts/${res.body.data.id}`).send({ phone: '12345' });
+      const bad = await api(admin.token).patch(`/backoffice/nasabah/${res.body.data.userId}`).send({ phone: '12345' });
       assert.equal(bad.status, 422);
     });
   });
@@ -383,7 +410,7 @@ describe('PRD 3.14 — rekening simulasi wondr & settlement (integrasi)', { skip
       const run = await api(admin.token).post('/backoffice/settlements/run').send({ merchantId: m.merchantId });
       assert.equal(run.status, 200, JSON.stringify(run.body));
       assert.deepEqual({ ...run.body.data, settlementIds: undefined }, {
-        merchantsChecked: 1, succeeded: 1, failed: 0, skipped: 0, settlementIds: undefined,
+        merchantsChecked: 1, outletsChecked: 1, succeeded: 1, failed: 0, skipped: 0, settlementIds: undefined,
       });
       const [settlementId] = run.body.data.settlementIds;
 
@@ -467,6 +494,63 @@ describe('PRD 3.14 — rekening simulasi wondr & settlement (integrasi)', { skip
       const { rows } = await query('SELECT COUNT(*) AS n FROM settlements WHERE merchant_id = :m', { m: m.merchantId });
       assert.equal(Number(rows[0].N), 1);
       takeMails(m.email);
+    });
+
+    it('M9: settlement dipisah per outlet/rekening dan digest hanya sekali per merchant', async () => {
+      const m = await merchantWithAccount();
+      const secondAccount = await createSimAccount(createdUserIds);
+      const secondOutletId = randomUUID();
+      const secondOutletName = `Settlement cabang ${uniq()}`;
+      const secondOutletCode = `S${randomUUID().replaceAll('-', '').slice(0, 8).toUpperCase()}`;
+      await query(
+        `INSERT INTO outlets (id, merchant_id, code, name, nmid, settlement_account_id, status, is_primary)
+         VALUES (:id, :merchantId, :code, :name, :nmid, :accountId, 'ACTIVE', 0)`,
+        {
+          id: secondOutletId,
+          merchantId: m.merchantId,
+          code: secondOutletCode,
+          name: secondOutletName,
+          nmid: `ID${randomUUID().replaceAll('-', '').slice(0, 12).toUpperCase()}`,
+          accountId: secondAccount.id,
+        },
+      );
+      await insertPayment(m.merchantId, { amount: 20_000, mdr: 200, outletId: m.outletId });
+      await insertPayment(m.merchantId, { amount: 30_000, mdr: 300, outletId: secondOutletId });
+
+      const run = await api(admin.token).post('/backoffice/settlements/run').send({ merchantId: m.merchantId });
+      assert.equal(run.status, 200, JSON.stringify(run.body));
+      assert.deepEqual(
+        [run.body.data.outletsChecked, run.body.data.succeeded, run.body.data.failed, run.body.data.skipped],
+        [2, 2, 0, 0],
+      );
+      assert.equal(await balanceOf(m.sim.id), 19_800);
+      assert.equal(await balanceOf(secondAccount.id), 29_700);
+
+      const { rows } = await query(
+        'SELECT outlet_id, sim_account_id FROM settlements WHERE merchant_id = :merchantId',
+        { merchantId: m.merchantId },
+      );
+      assert.deepEqual(
+        rows.map((row) => [row.OUTLET_ID, row.SIM_ACCOUNT_ID]).sort(([a], [b]) => a.localeCompare(b)),
+        [[m.outletId, m.sim.id], [secondOutletId, secondAccount.id]].sort(([a], [b]) => a.localeCompare(b)),
+      );
+      assert.equal((await api(m.token).get(`/settlements?outletId=${secondOutletId}`)).body.data.length, 1);
+
+      const mails = await waitFor(() => {
+        const got = takeMails(m.email);
+        return got.length ? got : null;
+      });
+      assert.equal(mails.length, 1, 'satu email digest untuk dua settlement outlet');
+      assert.match(mails[0].text, new RegExp(`Outlet ${secondOutletCode}`));
+      const notificationCount = await waitFor(async () =>
+        (
+          await query(
+            "SELECT COUNT(*) AS n FROM notifications WHERE user_id = :id AND notif_type = 'SETTLEMENT_SUCCESS'",
+            { id: m.id },
+          )
+        ).rows[0].N,
+      );
+      assert.equal(Number(notificationCount), 1);
     });
 
     it('jadwal 5x sehari (STL-01): sudah diproses setelah jadwal terakhir → dilewati; belum → disettle oleh job', async () => {

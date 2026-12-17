@@ -196,6 +196,7 @@ const processStatic = async (conn, n) => {
     {
       id,
       merchantId: merchant.merchantId,
+      outletId: merchant.outletId, // QRIS statis outlet INACTIVE tetap diterima & disettle (BC-50)
       source: PaymentSource.STATIC_QRIS,
       method: 'QRIS',
       amount: n.amount,

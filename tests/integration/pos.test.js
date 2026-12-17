@@ -42,10 +42,17 @@ const ownerWithMerchant = async ({ loginBeforeMerchant = false } = {}) => {
     },
   );
   await query('UPDATE users SET merchant_id = :merchantId WHERE id = :ownerId', { merchantId, ownerId: owner.id });
+  // M9: outlet utama + QRIS statis tertaut (setara hasil QR-01 Tahap 2).
+  const outletId = randomUUID();
   await query(
-    `INSERT INTO qris_static (id, merchant_id, qr_string, nmid, mcc, city)
-     VALUES (:id, :merchantId, 'QR_TEST', :nmid, '5812', 'JAKARTA')`,
-    { id: randomUUID(), merchantId, nmid },
+    `INSERT INTO outlets (id, merchant_id, code, name, display_name_qris, address, city_code, nmid, status, is_primary)
+     VALUES (:id, :m, :code, 'POS Test', 'POS TEST', 'Jl. Uji', 'JKT', :nmid, 'ACTIVE', 1)`,
+    { id: outletId, m: merchantId, code: `${merchantCode}-01`, nmid },
+  );
+  await query(
+    `INSERT INTO qris_static (id, merchant_id, qr_string, nmid, mcc, city, outlet_id)
+     VALUES (:id, :merchantId, 'QR_TEST', :nmid, '5812', 'JAKARTA', :outletId)`,
+    { id: randomUUID(), merchantId, nmid, outletId },
   );
   if (loginBeforeMerchant) return { ...owner, merchantId };
   const login = await api().post('/auth/login').send({ identifier: owner.email, password: 'rahasia123' });
@@ -375,6 +382,28 @@ describe('M4 POS (integrasi)', { skip: !infraReady && 'Oracle/Redis tidak tersed
   const addProductWithStock = async (owner, categoryId, stock, overrides = {}) => {
     return createProduct(owner, categoryId, { initialStock: stock, ...overrides });
   };
+
+  it('kasir boleh membaca katalog (kategori & produk) tetapi tidak boleh mengubahnya', async () => {
+    const { owner, category } = await ownerWithPos();
+    const product = await addProductWithStock(owner, category.id, 3);
+    const cashier = await createCashier(owner);
+
+    const categories = await api(cashier.token).get('/pos/categories');
+    assert.equal(categories.status, 200, JSON.stringify(categories.body));
+    assert.ok(categories.body.data.some((c) => c.id === category.id));
+
+    const products = await api(cashier.token).get('/pos/products');
+    assert.equal(products.status, 200, JSON.stringify(products.body));
+    assert.ok(products.body.data.some((p) => p.id === product.id));
+
+    const detail = await api(cashier.token).get(`/pos/products/${product.id}`);
+    assert.equal(detail.status, 200, JSON.stringify(detail.body));
+    assert.equal(detail.body.data.stockCurrent, 3);
+
+    assert.equal((await api(cashier.token).post('/pos/categories').send({ name: `X ${uniq()}` })).status, 403);
+    assert.equal((await api(cashier.token).delete(`/pos/products/${product.id}`)).status, 403);
+    assert.equal((await api(cashier.token).get('/pos/cashiers')).status, 403);
+  });
 
   it('checkout tunai: PAID langsung, stok berkurang, kembalian dihitung, error CASH_INSUFFICIENT dan stok habis', async () => {
     const { owner, category } = await ownerWithPos();

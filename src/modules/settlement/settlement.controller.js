@@ -7,7 +7,8 @@ export const listMine = async (req, res) => {
   return paged(res, items, pageInfo);
 };
 
-export const getUpcoming = async (req, res) => ok(res, await settlementService.getUpcoming(req.user));
+export const getUpcoming = async (req, res) =>
+  ok(res, await settlementService.getUpcoming(req.user, req.validated.query));
 
 export const getMine = async (req, res) => ok(res, await settlementService.getMine(req.user, req.params.settlementId));
 

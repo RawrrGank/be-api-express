@@ -51,15 +51,35 @@ export const createSimAccountBody = z.strictObject({
 
 export const updateSimAccountBody = z
   .strictObject({
+    status: z.enum(Object.values(SimAccountStatus)),
+  });
+
+export const nasabahListQuery = paginationQuery.extend({
+  q: z.string().trim().max(100).optional(),
+  isActive: z.enum(['true', 'false']).transform((value) => value === 'true').optional(),
+});
+
+export const nasabahParams = z.strictObject({ userId: z.uuid('userId harus UUID') });
+export const wondrAccountParams = z.strictObject({ accountId: z.uuid('accountId harus UUID') });
+
+export const nasabahUpdateBody = z
+  .strictObject({
     name: name().optional(),
     phone: phoneRule().optional(),
-    nik: nikRule().optional(),
     address: addressRule().optional(),
-    status: z.enum(Object.values(SimAccountStatus)).optional(),
+    nik: nikRule().optional(),
+    isActive: z.boolean().optional(),
   })
-  .refine((b) => Object.values(b).some((v) => v !== undefined), {
-    message: 'Isi minimal satu field (name, phone, nik, address, atau status)',
+  .refine((body) => Object.values(body).some((value) => value !== undefined), {
+    message: 'Isi minimal satu field untuk diperbarui',
   });
+
+export const nasabahAccountCreateBody = z
+  .strictObject({
+    accountNumber: z.string().regex(/^[0-9]{10}$/, 'Nomor rekening harus 10 digit angka').optional(),
+    initialBalance: z.number().int().min(0).max(1_000_000_000_000).default(0),
+  })
+  .default({});
 
 export const resetSimAccountPasswordBody = z.strictObject({
   newPassword: passwordRule(),

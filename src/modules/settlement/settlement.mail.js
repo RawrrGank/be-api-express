@@ -28,9 +28,18 @@ export const buildSettlementEmail = (d) => {
     ['Total bruto', rupiah(d.gross)],
     ['Total MDR', `−${rupiah(d.mdr)}`],
     ['Dana bersih dicairkan', rupiah(d.net)],
-    ['Rekening tujuan', `${account} a.n. ${d.accountHolderName} (wondr simulasi)`],
     ['Waktu pencairan', wib(d.settledAt)],
   ];
+  if (d.outlets?.length) {
+    for (const item of d.outlets) {
+      rows.splice(6, 0, [
+        `Outlet ${item.outlet.code}`,
+        `${rupiah(item.net)} (${item.count} trx) · ${maskDigits(item.accountNumber)} a.n. ${item.accountHolderName}`,
+      ]);
+    }
+  } else {
+    rows.splice(6, 0, ['Rekening tujuan', `${account} a.n. ${d.accountHolderName} (wondr simulasi)`]);
+  }
 
   const subject = `Dana ${rupiah(d.net)} berhasil dicairkan — ${d.businessName}`;
   const text = [

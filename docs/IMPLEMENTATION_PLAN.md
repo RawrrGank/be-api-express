@@ -16,6 +16,7 @@
 | M6 — Analitik & Notifikasi | ✅ Selesai | 4 endpoint analitik + 3 endpoint notifikasi + hooks NOTIF-01/05 (semua 7 tipe notifikasi punya emitter). Test hijau lokal (256/256, Oracle+Redis) & CI. 1 keputusan desain + 1 assertion retry ditangguhkan (bukan blocker — lihat "M6 — Status pengujian") |
 | M7 — Backoffice & Admin | ✅ Selesai | Reference module: 7 endpoint, semua mounted di /reference |
 | M8 — Simulasi rekening wondr & Settlement | ✅ Selesai (BE) | PRD 3.14: 15 endpoint baru, peran NASABAH, settlement 5x sehari (08/11/14/17/20 WIB) + manual, ONB-12, ONB-13, email Brevo (NOTIF-06). Test hijau lokal (299/299). Lihat bagian M8 di §5 |
+| M9 — Multi-outlet & nasabah multi-rekening | ✅ Backend selesai & diverifikasi; rollout data & klien pending | PRD v2.2 §3.15 + revisi 3.14: outlet, OTP email, filter/isolasi, kasir per outlet (termasuk bug login-kasir diperbaiki 16 Des), nasabah multi-rekening, dan settlement per outlet. Migrasi aditif dan backfill tersedia; jalankan backfill + aktifkan `CASHIER_LOGIN_REQUIRE_OUTLET` saat klien siap. Lihat bagian M9 di §5 |
 
 ### M5 — Detail endpoint
 
@@ -60,7 +61,7 @@ Catatan teknis M5:
 ## 1. Konteks & prinsip
 - Backend `be-wondr-merchant`: Express 5, JS ESM, Node ≥22. Kontrak OpenAPI = sumber kebenaran; `src/constants/enums.js` & `error-codes.js` mengikutinya.
 - **Satu fakta satu rumah**: enum/kode galat/envelope hanya didefinisikan di kontrak; kode merujuk, tak menduplikasi.
-- Isolasi data per `merchantId` (BC-31); audit immutable (BC-33); waktu UTC di DB, batas hari WIB (BC-38).
+- Isolasi data per `merchantId` (BC-31), dan sejak M9 kasir juga per `outletId`; audit immutable (BC-33); waktu UTC di DB, batas hari WIB (BC-38).
 
 ## 2. Keputusan terkunci
 | Aspek | Keputusan |
@@ -72,7 +73,8 @@ Catatan teknis M5:
 | Storage | Cloudflare R2 signed URL 5 menit (berkas KYC/KYB privat) |
 | Versioning | URI `/api/v1`, aditif-only dalam v1; breaking → `/api/v2` |
 | Email | Email transaksional lewat **Brevo** HTTP API (`lib/mailer.js`), fire-and-forget setelah commit; test memakai outbox in-memory |
-| Settlement | Simulasi: dana bersih dikreditkan ke rekening simulasi wondr (PRD 3.14), **5 kali sehari** pada jadwal tetap WIB 08/11/14/17/20 + tombol manual SUPER_ADMIN |
+| Settlement | Simulasi: dana bersih dikreditkan ke rekening simulasi wondr (PRD 3.14), **5 kali sehari** pada jadwal tetap WIB 08/11/14/17/20 + tombol manual SUPER_ADMIN. Sejak M9: **per outlet**, ke rekening yang terpasang di outlet saat diproses (BC-52); email/notifikasi diringkas per merchant per jadwal |
+| Outlet (M9) | MID, kode merchant, MCC, skala/MDR, status SUSPENDED, katalog & stok = level **merchant**; NMID, QRIS statis, rekening pencairan, status ACTIVE/INACTIVE, kasir = level **outlet**. Perubahan outlet lewat **perubahan tertunda + OTP email** (Redis), bukan langsung |
 
 ### Rekonsiliasi enum (diterapkan di M0 pada `constants/enums.js`)
 - `PaymentStatus` → `{PENDING,SUCCESS,EXPIRED,CANCELLED,NEEDS_REVIEW}` (buang `FAILED`).
@@ -94,6 +96,7 @@ Catatan teknis M5:
 | POS | `CATEGORIES`, `PRODUCTS`, `PRODUCT_IMAGES`, `STOCK_HISTORY`, `CASHIERS`, `ORDERS`, `ORDER_ITEMS` |
 | Pendukung | `NOTIFICATIONS`, `REF_BUSINESS_TYPES`, `REF_CITIES`, `REF_MDR_TARIFFS`, `REF_NOMINAL_LIMITS` |
 | Simulasi rekening & settlement (M8) | `SIM_ACCOUNTS` (FK `USERS` NASABAH), `SIM_ACCOUNT_MUTATIONS` (append-only), `SETTLEMENTS`; `MERCHANTS.settlement_account_id → SIM_ACCOUNTS` (unik), `MERCHANTS.settlement_last_run_at`, `PAYMENTS.settlement_id → SETTLEMENTS` |
+| Outlet & multi-rekening (M9, rencana) | `OUTLETS` (FK `MERCHANTS`; `code` unik, `nmid` unik, `settlement_account_id → SIM_ACCOUNTS`, `status`, `is_primary`, `settlement_last_run_at`, `version`), `OUTLET_CHANGE_HISTORY` (append-only); `NASABAH_PROFILES` (FK `USERS` NASABAH: `nik_enc/nik_hash` unik, `address`, `phone`) — data diri pindah dari `SIM_ACCOUNTS`; kolom `outlet_id` di `QRIS_STATIC` (unik), `PAYMENTS`, `ORDERS`, `SETTLEMENTS`, `STOCK_HISTORY`, `USERS` (CASHIER). Unik `SIM_ACCOUNTS.user_id`, `SIM_ACCOUNTS.nik_hash`, dan `MERCHANTS.settlement_account_id` dilepas |
 
 Integritas kunci: kolom terenkripsi `USERS/APPLICATIONS.nik`, `MERCHANTS.rekening`, `SIM_ACCOUNTS.account_no_enc` + kolom **hash berkunci** `nik_hash`/`account_no_hash` untuk dedup & pencarian (BC-35/46); FK `ORDERS.payment_id→PAYMENTS`, `PAYMENTS.merchant_id→MERCHANTS`, `ORDER_ITEMS.order_id→ORDERS`; history tables append-only (BC-33).
 
@@ -229,6 +232,106 @@ Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (D
 - **Migrasi data lama**: merchant yang sudah ada tidak punya rekening simulasi → jalankan `npm run sim:backfill -- --apply` setelah `npm run migrate` (dry-run tanpa `--apply`). Pengajuan SUBMITTED/IN_REVIEW dengan rekening tak terdaftar akan ditolak saat APPROVE (422) → verifikator minta revisi field `bankAccount.accountNumber`.
 - **DoD**: ✅ lint kontrak; ✅ unit `tests/unit/settlement.test.js` (22); ✅ integrasi `tests/integration/settlement.test.js` (21) — RBAC, nasabah, ONB-12, ONB-13, idempotensi paralel, jadwal 5x sehari, FAILED, SUSPENDED, isolasi 404, email & notifikasi.
 
+### M9 — Multi-outlet & nasabah multi-rekening `[A+B+C]` ✅ Backend implemented
+
+- **Status implementasi backend** (diperbarui 16 Des 2026):
+  - ✅ Modul outlet dan perubahan OTP; login kasir/POS terikat outlet; routing QRIS, pembayaran, analytics, laporan POS, dan settlement menggunakan konteks outlet.
+  - ✅ Profil nasabah terpisah dari rekening, API multi-rekening, serta alias endpoint rekening lama yang mempertahankan bentuk respons legacy.
+  - ✅ Migrasi aditif, backfill outlet dry-run/apply, tes integrasi backfill, dan tes regresi lintas-domain tersedia.
+  - ✅ **Bug kritis login kasir diperbaiki**: `outletCode` di schema dikonversi ke huruf kecil (`.toLowerCase()`) agar cocok dengan kode outlet yang disimpan huruf kecil (`k7q2-01`). Sebelumnya `.toUpperCase()` membuat setiap perbandingan selalu gagal. Regex Zod diperketat ke `^[a-z0-9]{4}-[0-9]{2}$` sesuai kontrak. Tes regresi unit + integrasi (kode benar/salah/outlet INACTIVE) ditambahkan ke `auth.test.js` dan `outlets.test.js`.
+  - ✅ **Kontrak diperbarui**: `SimAccountStatus` di `schemas.yaml` diperbaiki — deskripsi "nasabah tidak bisa login" dihapus (SIM-03 v2.2 melepas gate itu); `findSimAccountStatus` (dead export) dihapus dari `auth.repository.js`.
+  - ✅ Verifikasi lokal terakhir: `npm test` (seluruh suite), `npm run lint`, dan `npm run lint:api` lulus.
+  - ⏳ Belum diterapkan ke data produksi/shared: jalankan dry-run `npm run outlet:backfill`, periksa semua merchant yang diblokir, lalu jalankan `npm run outlet:backfill -- --apply` saat cutover yang disetujui. Migrasi constraint final (`outlet_id NOT NULL`) belum dibuat; tambahkan dan terapkan hanya setelah backfill target diverifikasi.
+  - ⏳ Handoff dan rilis klien tetap terpisah dari repository backend. `CASHIER_LOGIN_REQUIRE_OUTLET` masih `false` secara default untuk masa transisi; aktifkan setelah klien mengirim `outletCode`.
+
+- **Tujuan**: PRD v2.2 — merchant punya beberapa outlet; NMID/QRIS statis/rekening pencairan/kasir per outlet; dashboard, mutasi, laporan, dan settlement bisa difilter per outlet; setiap perubahan outlet dikonfirmasi OTP email; satu nasabah simulasi punya banyak rekening.
+- **Keputusan (15 Des 2026)** — rinci di PRD §5:
+  - Level **merchant** tetap: MID, kode merchant, MCC/jenis usaha, skala/MDR, status ACTIVE/SUSPENDED, modul POS, **katalog & stok bersama** (BC-51).
+  - Level **outlet**: kode outlet `<kode merchant>-NN` (BC-49), NMID + QRIS statis (BC-48), nama tampilan QRIS + kota (tag 59/60), alamat & lokasi, rekening pencairan, status ACTIVE/INACTIVE (BC-50), kasir (CSH-04). Maks 10 outlet, min 1 aktif (BC-47).
+  - **OTP email** untuk CREATE / UPDATE / CHANGE_ACCOUNT / DEACTIVATE / ACTIVATE outlet (OUT-07, BC-53); tanpa review verifikator. Penempatan kasir tanpa OTP.
+  - **Login kasir** = kode outlet + username + password (AUTH-08); kode salah → 401 `INVALID_CREDENTIALS` generik + dihitung lockout.
+  - **Settlement per outlet** ke rekening yang terpasang saat diproses (BC-52); email + notifikasi `SETTLEMENT_SUCCESS` diringkas per merchant per jadwal (NOTIF-06).
+  - Nomor order `TRX-…` tetap per merchant. QRIS statis outlet INACTIVE tetap diterima & disettle.
+- **Urutan kerja (contract-first)**:
+  1. ✅ **Kontrak** `docs/openapi/**` (+ `npm run bundle:api`, `lint:api`): skema & endpoint di tabel bawah, enum & kode galat baru. Prism mock untuk FE. Selesai 16 Des 2026; keputusan yang dikunci saat menulis kontrak:
+     - Lokasi outlet memakai `location: GeoPoint { lat, lng }` (sama dengan onboarding), bukan `latitude`/`longitude` datar; kota = `cityCode`.
+     - `OutletChangeRequest` = `oneOf` dengan diskriminator `type` (CREATE / UPDATE / CHANGE_ACCOUNT / DEACTIVATE+ACTIVATE). `outletId` wajib selain CREATE.
+     - `OtpPurpose.OUTLET_CHANGE` **tidak** masuk enum publik `OtpPurpose`: enum itu dipakai validasi `/auth/otp/*`, sedangkan OTP outlet terikat `changeId` dan hanya diverifikasi lewat `/outlets/changes/{changeId}/confirm`. Konstanta internal boleh ditambah di `src/constants` tanpa membuka `/auth/otp/verify`.
+     - `CashierLoginRequest.outletCode` sudah `required` di kontrak (target akhir); masa transisi tetap lewat flag server `CASHIER_LOGIN_REQUIRE_OUTLET`.
+     - `Merchant.nmid`/`bankAccountMasked`, `POST /backoffice/sim-accounts`, `…/reset-password`, `GET /wondr/account*` ditandai `deprecated: true`; `SimAccountUpdateRequest` dipersempit jadi `{ status }` (breaking fe-backoffice).
+     - Filter `outletId` dibagi lewat `parameters.yaml#/OutletIdParam` (kosong = semua outlet). Pengecualian `GET /qris/static*`: kosong = outlet utama.
+     - Tambahan di luar tabel: `UserProfile.outletId` + `outlet` (header mode Kasir), `SettlementUpcoming.byOutlet[]`, `SalesReport.outlet` + `byOutlet`, `CashierSalesReportItem.outlet` (satu baris per kasir per outlet), `SimAccountMutation.outletName` + periode, `SettlementRunResult.outletsChecked`.
+     - Peringatan lint `no-ambiguous-paths` (`/outlets/changes/{changeId}` vs `/outlets/{outletId}/history`) di-grandfather di `.redocly.lint-ignore.yaml`.
+  2. **Migrasi skema** (aditif dulu, kolom `outlet_id` nullable) → **backfill** → baru `NOT NULL` + unik di migrasi terpisah.
+  3. Modul baru `outlets` + perubahan modul lain (lihat **Komponen**).
+  4. Klien: fe-web, fe-mobile, fe-backoffice, wondr-qris-simulator (lihat "Status klien" M9).
+- **Migrasi & backfill** (rencana nama file, timestamp menyusul):
+  - `__outlets.sql`: tabel `outlets` (`id, merchant_id, code UNIQUE, name, display_name_qris, address, city_code, latitude, longitude, nmid UNIQUE, settlement_account_id → sim_accounts, status CHECK ACTIVE/INACTIVE, is_primary, settlement_last_run_at, version, created_at, updated_at`), unik `(merchant_id, name)`; `outlet_change_history` (append-only: `outlet_id, change_type, before_json, after_json` dengan rekening termasking, `actor, otp_verified_at, created_at`); kolom `outlet_id` nullable di `qris_static, payments, orders, settlements, stock_history, users`.
+  - `__nasabah_profiles.sql`: tabel `nasabah_profiles` (`user_id PK → users, nik_enc, nik_hash UNIQUE, address, phone`); salin dari `sim_accounts` (satu baris per user); drop unik `ux_sim_accounts_user` & `ux_sim_accounts_nik` (kolom NIK/alamat/HP di `sim_accounts` dibiarkan sementara lalu dibuang di migrasi lanjutan); `sim_accounts.holder_name` tetap sebagai snapshot nama nasabah.
+  - Backfill (script `npm run outlet:backfill`, dry-run default, `--apply`): per merchant ACTIVE/SUSPENDED → 1 outlet utama `-01` dari data merchant + pengajuan APPROVED (alamat, kota, lokasi), **NMID & `qris_static` lama dipindah** (QR tercetak tetap sah), `settlement_account_id` & `settlement_last_run_at` disalin dari `merchants`; isi `outlet_id` semua `payments/orders/settlements/qris_static/stock_history(SALE/RELEASE/REFUND)` + kasir = outlet utama.
+  - `__outlets_not_null.sql` setelah backfill: `outlet_id NOT NULL` di `payments, orders, qris_static, settlements` dan kasir (CHECK `role <> 'CASHIER' OR outlet_id IS NOT NULL`); unik `qris_static.outlet_id` menggantikan `ux_qris_merchant`; drop `ux_merchants_settlement_acct` (kolom `merchants.settlement_account_id`/`nmid` deprecated, dibuang setelah klien pindah).
+- **Endpoint baru**:
+
+| Endpoint | Peran | PRD |
+|---|---|---|
+| `GET /outlets` (filter `status`), `GET /outlets/{id}`, `GET /outlets/{id}/history` | OWNER | OUT-02, OUT-08 |
+| `GET /outlets/eligible-accounts` — rekening aktif milik NIK OWNER, belum dipakai merchant lain (termasking, tanpa saldo) | OWNER | OUT-05 |
+| `POST /outlets/changes` — body `{ type: CREATE\|UPDATE\|CHANGE_ACCOUNT\|DEACTIVATE\|ACTIVATE, outletId?, data? }` → **202** `{ changeId, expiresAt, emailMasked, summary }`; validasi penuh dijalankan **sebelum** OTP dikirim | OWNER | OUT-03..07 |
+| `POST /outlets/changes/{changeId}/resend-otp` → 202 (aturan kirim ulang AUTH-02) | OWNER | OUT-07 |
+| `POST /outlets/changes/{changeId}/confirm` — body `{ otp }` → 200/201 `Outlet` | OWNER | OUT-07 |
+| `DELETE /outlets/changes/{changeId}` → 204 (batal) | OWNER | OUT-07 |
+| `GET /analytics/by-outlet` | OWNER | ANL-06 |
+| `GET/POST /backoffice/nasabah`, `GET/PATCH /backoffice/nasabah/{userId}`, `POST /backoffice/nasabah/{userId}/accounts`, `POST /backoffice/nasabah/{userId}/reset-password` | SUPER_ADMIN | SIM-01..03, SIM-06 |
+| `GET /wondr/accounts`, `GET /wondr/accounts/{accountId}`, `GET /wondr/accounts/{accountId}/mutations` | NASABAH | SIM-04 |
+
+- **Endpoint yang berubah**:
+
+| Endpoint | Perubahan | Sifat |
+|---|---|---|
+| `POST /auth/cashier/login` | Body + `outletCode` (wajib) | **Breaking** — rilis bersama fe-web & fe-mobile; opsi transisi: flag env `CASHIER_LOGIN_REQUIRE_OUTLET` (default `false` selama transisi) |
+| `GET /qris/static`, `GET /qris/static/pdf` | Query `outletId` (kosong = outlet utama); respons + `outlet { id, code, name }` | Aditif |
+| `POST /qris/dynamic` | Body `outletId` (kosong = outlet utama; ditolak bila outlet INACTIVE) | Aditif |
+| `GET /payments`, `GET /payments/{id}`, `GET /analytics/{revenue,busy-hours,by-source,revenue/export}`, `GET /pos/orders`, `GET /pos/reports/{sales,cashiers}`, `GET /settlements*` | Query `outletId` opsional (kosong = semua outlet); item + `outlet { id, code, name }`; `sales` + `byOutlet[]` saat semua outlet | Aditif |
+| `POST /pos/orders/checkout/{cash,qris}`, `POST /pos/cart/validate` | OWNER: body `outletId` (kosong = outlet utama); CASHIER: dari token, body diabaikan | Aditif |
+| `POST /pos/cashiers` | Body + `outletId` (kosong = outlet utama selama transisi, lalu wajib) | Aditif → wajib |
+| `PATCH /pos/cashiers/{id}` | Body + `outletId` (pindah outlet → cabut sesi, CSH-04) | Aditif |
+| `GET /pos/cashiers` | Query `outletId`; item + `outlet` | Aditif |
+| `GET /merchant` | + `outlets[]` ringkas; `nmid`/`bankAccountMasked` = outlet utama (deprecated) | Aditif |
+| `POST /backoffice/sim-accounts`, `POST /backoffice/sim-accounts/{id}/reset-password` | Deprecated → alias ke `/backoffice/nasabah*`. Body `POST /backoffice/nasabah` memakai field `SimAccountCreateRequest` yang sudah ada (`name, username, password, nik, address, phone?, accountNumber?, initialBalance?`); `POST …/{userId}/accounts` = `{ accountNumber?, initialBalance? }` | Deprecated |
+| `PATCH /backoffice/sim-accounts/{id}` | `SimAccountUpdateRequest` dipersempit menjadi `status` rekening saja; `status: INACTIVE` **tidak lagi** menonaktifkan login nasabah (SIM-03 v2.2). `name/phone/nik/address` pindah ke `PATCH /backoffice/nasabah/{userId}` | **Breaking** untuk fe-backoffice — rilis bersama |
+| `PATCH /pos/cashiers/{id}` (`CashierUpdateRequest`) | Saat ini `required: [name]` + `additionalProperties: false` → ubah ke `minProperties: 1` dengan `name?` dan `outletId?` | Aditif |
+| `SimAccountListItem`, `SimAccountAdmin`, `SimAccountMutation` | `merchant`/`merchantName` → + `usedBy[] { merchantName, outletName, outletCode }`; mutasi + `outletName` | Aditif |
+| `GET /wondr/account`, `GET /wondr/account/mutations` | Deprecated → rekening pertama nasabah | Deprecated |
+| `GET /backoffice/settlements`, `POST /backoffice/settlements/run` | Filter `outletId`; item + `outlet`; run tetap per merchant (semua outlet) | Aditif |
+
+- **Enum & kode galat baru** (di kontrak dulu, lalu `src/constants/*`): `OtpPurpose.OUTLET_CHANGE`; `NotificationType.OUTLET_CHANGED`; `OutletStatus {ACTIVE, INACTIVE}`; `OutletChangeType {CREATE, UPDATE, CHANGE_ACCOUNT, DEACTIVATE, ACTIVATE}`. Kode galat: `OUTLET_NOT_FOUND` (404), `OUTLET_NAME_ALREADY_USED` (409), `OUTLET_LIMIT_REACHED` (409), `OUTLET_INACTIVE` (403 login kasir / 409 transaksi), `OUTLET_HAS_PENDING_PAYMENTS` (409), `LAST_ACTIVE_OUTLET` (409), `OUTLET_CHANGE_NOT_FOUND` (404, termasuk kedaluwarsa), `OUTLET_CHANGE_CONFLICT` (409, data outlet berubah sejak permintaan), `BANK_ACCOUNT_NOT_OWNED` (422, rekening bukan milik NIK OWNER). Pakai ulang `OTP_INVALID`, `OTP_EXPIRED`, `OTP_RESEND_LIMIT`, `BANK_ACCOUNT_NOT_FOUND`, `BANK_ACCOUNT_ALREADY_LINKED`.
+- **Komponen**:
+  - **`outlets` (baru)** `[A]`: repository/service/controller/schema/mapper; **perubahan tertunda** di Redis `outlet-change:{changeId}` = `{ merchantId, type, outletId, data, payloadHash, outletVersion }` TTL 5 menit + indeks `outlet-change-active:{merchantId}:{outletId|new}` (permintaan baru menggantikan lama); OTP lewat `auth.otp.js` dengan `OtpPurpose.OUTLET_CHANGE` dan kunci **`changeId`** (bukan email) sehingga OTP terikat ke isi perubahan; `confirm` = cek OTP → `withTransaction`: kunci baris outlet `FOR UPDATE` + cek `version` → terapkan → tulis `outlet_change_history` → commit → email pemberitahuan + notifikasi `OUTLET_CHANGED` (fire-and-forget). CREATE: kode outlet berikutnya + NMID + `buildStaticEmv` dalam satu transaksi. UPDATE nama tampilan/kota → bangun ulang `qr_string` dengan NMID sama.
+  - **`auth`** `[A]`: `cashierLogin` menerima `outletCode`, cek `users.outlet_id` = outlet dengan kode itu, outlet ACTIVE; klaim JWT + `outletId` untuk CASHIER; `requireOutletActive` guard. Hapus `console.log(stored)` di `auth.otp.js#checkOtp` (mencetak hash OTP ke log) sebelum OTP dipakai lebih luas.
+  - **`onboarding` / `backoffice` APPROVE** `[A]`: QR-01 membuat outlet utama (bukan NMID di `merchants`); ONB-12/`assertSettlementAccount` membaca data diri dari `nasabah_profiles`; validasi rekening outlet = aktif + nasabah aktif + `nik_hash` sama dengan NIK OWNER + tidak dipakai merchant lain.
+  - **`wondr`** `[A]`: pisah nasabah vs rekening; endpoint backoffice `/backoffice/nasabah*`; NASABAH multi-rekening; `bank-account/check` (ONB-13) membaca HP dari `nasabah_profiles`.
+  - **`qris` / `webhook` / `payments`** `[B]`: routing statis `findOutletQrisByNmid` (NMID → outlet → merchant); dinamis membawa `outlet_id`; semua query + filter `outletId`.
+  - **`analytics`** `[B]`: filter `outletId` + `by-outlet`; rekap bulanan + kolom outlet.
+  - **`settlement`** `[B]`: iterasi per outlet (`outlets FOR UPDATE SKIP LOCKED`, `settlement_last_run_at` per outlet, baseline `outlets.created_at`); rekening dari outlet; `settlements.outlet_id`; email/notifikasi digest per merchant per jadwal (kumpulkan hasil satu putaran per merchant sebelum kirim).
+  - **`pos`** `[C]`: `orders.outlet_id` dari token kasir / body OWNER; `stock_history.outlet_id` untuk SALE/RELEASE/REFUND; reopen/cancel oleh kasir hanya bila `users.outlet_id = orders.outlet_id`; laporan + `byOutlet`; kasir CRUD + pindah outlet (cabut sesi via `session-revocation`); deaktivasi outlet mengecek PENDING (payments + orders) per outlet.
+  - **Script**: `outlet:backfill`; perbarui `seed-demo-merchant.js` (2 outlet, 2 rekening untuk satu nasabah) & `backfill-sim-accounts.js`.
+- **Dependensi**: M8 (sim accounts, settlement), M2 (APPROVE), M3 (QRIS/webhook), M5 (order), M6 (notifikasi).
+- **Catatan teknis / risiko**:
+  - **Atomik CREATE outlet**: outlet + NMID + QRIS statis + history dalam satu transaksi; tabrakan unik `code`/`nmid` → retry generator (pola retry identitas merchant di APPROVE).
+  - **OTP tak bisa dipakai ulang / disalahgunakan**: OTP dicek dengan `consume`; `payloadHash` dicek ulang saat confirm; `version` outlet mencegah menerapkan perubahan basi (lost update).
+  - **Ganti rekening vs settlement berjalan**: settlement mengunci baris outlet (`SKIP LOCKED`), confirm CHANGE_ACCOUNT mengunci baris yang sama (`FOR UPDATE`) → tidak ada kredit ke rekening setengah-ganti; rekening dibaca di dalam transaksi settlement.
+  - **Kompatibilitas data lama**: semua endpoint dengan `outletId` kosong berperilaku seperti sebelum M9 untuk merchant satu outlet.
+- **Status klien (rencana)**:
+
+| Klien | Pekerjaan | Rujukan |
+|---|---|---|
+| fe-web | Manajemen outlet + OTP, pemilih outlet (dashboard, transaksi, laporan, settlement), QRIS per outlet, form kasir + outlet, login kasir + kode outlet, mode Kasir pilih outlet | `fe-web/docs/HANDOFF-MULTI-OUTLET.md` |
+| fe-mobile | Sama dengan web + pemilih outlet beranda, Terima Pembayaran pilih outlet | `fe-mobile/docs/multi-outlet-handoff.md` |
+| fe-backoffice | Menu Rekening Simulasi → Nasabah (detail + banyak rekening, tambah rekening), filter outlet di Settlement | `fe-backoffice/docs/HANDOFF-NASABAH-MULTI-REKENING.md` |
+| wondr-qris-simulator | Pemilih rekening di halaman nasabah (Iterasi 6/7); QR statis per outlet tetap via NMID | `wondr-qris-simulator/ITERATIONS.md` (Iterasi 7) |
+
+- **DoD implementasi backend**: kontrak lulus `lint:api`; migrasi aditif dan backfill dry-run/apply teruji pada data uji; unit mencakup generator, payload perubahan, settlement per outlet, dan digest; integrasi mencakup outlet, nasabah, auth/POS, pembayaran, analytics, dan settlement; seluruh suite lama tetap hijau untuk merchant satu outlet. **Gate rilis data**: jalankan backfill di lingkungan target, selesaikan merchant yang diblokir, verifikasi hasil, lalu rilis constraint `outlet_id NOT NULL` terpisah dan koordinasikan klien.
+
 ---
 
 ## 6. Pembagian Tim & Paralelisasi (3 track, ciut ke 2)
@@ -238,14 +341,14 @@ Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (D
 ### Track → modul & tabel
 | Track | Modul (`src/modules/`) | Tabel |
 |---|---|---|
-| **A — Identitas & Lifecycle** | `auth, onboarding, merchant, backoffice, reference, wondr` | USERS, SESSIONS, LOGIN_HISTORY, APPLICATIONS(+history,+documents), MERCHANTS(+history), REF_*, SIM_ACCOUNTS(+mutations) |
+| **A — Identitas & Lifecycle** | `auth, onboarding, merchant, backoffice, reference, wondr, outlets` | USERS, SESSIONS, LOGIN_HISTORY, APPLICATIONS(+history,+documents), MERCHANTS(+history), REF_*, SIM_ACCOUNTS(+mutations), NASABAH_PROFILES, OUTLETS(+change history) |
 | **B — Uang** | `qris, payments, webhook, analytics, settlement` | QRIS_STATIC, PAYMENTS, WEBHOOK_LOG, SETTLEMENTS |
 | **C — POS** | `pos-feature, catalog, stock, cashier, orders, notifications` | CATEGORIES, PRODUCTS(+images), STOCK_HISTORY, CASHIERS, ORDERS(+items), NOTIFICATIONS |
 
 **Ciut ke 2 orang**: Dev1 = A+B, Dev2 = C+M6.
 
 ### Critical path
-`M0` → paralel (A:`M1`→`M2` · B:`M3` · C:`M4`) → `M5` (konvergensi: order = pembayaran × POS) → `M6` → `M7` → `M8` (butuh onboarding M2 + pembayaran M3 + notifikasi M6).
+`M0` → paralel (A:`M1`→`M2` · B:`M3` · C:`M4`) → `M5` (konvergensi: order = pembayaran × POS) → `M6` → `M7` → `M8` (butuh onboarding M2 + pembayaran M3 + notifikasi M6) → `M9` (kontrak → migrasi+backfill → A `outlets`/`wondr`/auth kasir ∥ B qris/webhook/analytics/settlement ∥ C pos → klien).
 
 ### Bentrok file (verdict: nyaris nol)
 - **Nol**: `src/modules/<domain>/**`, `docs/openapi/**` path per owner, test per modul.
@@ -263,7 +366,9 @@ Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (D
 | 5 | `cashier` riwayat login (C) → `LOGIN_HISTORY` (A) | Baca via repo/view disepakati; skema LOGIN_HISTORY dibekukan M1 |
 | 6 | `analytics`/laporan (B/C) baca PAYMENTS↔ORDERS | M6 setelah M3 & M5 stabil |
 | 7 | Guard bersama `req.user{userId,role,merchantId}` | Dibuat M0, read-only semua |
-| 8 | `onboarding`/`backoffice` APPROVE (A) → rekening simulasi `wondr` (A) → `settlement` (B) membaca PAYMENTS | `onboardingService.assertSettlementAccount` dipakai di upsert/submit/APPROVE; settlement hanya membaca `merchants.settlement_account_id` |
+| 8 | `onboarding`/`backoffice` APPROVE (A) → rekening simulasi `wondr` (A) → `settlement` (B) membaca PAYMENTS | `onboardingService.assertSettlementAccount` dipakai di upsert/submit/APPROVE; settlement hanya membaca `merchants.settlement_account_id` (M9: `outlets.settlement_account_id`) |
+| 9 | **M9** `outlets` (A) dipakai `qris`/`webhook`/`payments`/`settlement` (B) dan `pos` (C) | Bekukan dulu `outletsRepo.findById/findByNmid/findPrimary(merchantId)` + kolom `outlet_id`; helper bersama `resolveOutletId(req, bodyOutletId)` (CASHIER → token, OWNER → body/utama, validasi milik merchant & ACTIVE) di `middlewares/auth.js` |
+| 10 | **M9** login kasir per outlet (A) ↔ kasir CRUD + pindah outlet (C) | Sepakati `users.outlet_id` + klaim JWT `outletId`; pindah outlet memakai `session-revocation` yang sama dengan nonaktif kasir |
 
 ### DAG task (contoh backbone; tiap task punya `Depends on`/`Blocks`)
 | Task | Depends on | Blocks |
@@ -278,6 +383,8 @@ Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (D
 | `analytics`/laporan | PAYMENTS (B) + ORDERS (C) | — |
 | `sim-accounts` + `bank-account/check` (A) | USERS (NASABAH), migrasi M8 | ONB-12 di onboarding & APPROVE |
 | `settlement` job (B) | PAYMENTS (B), `sim-accounts` (A), notifikasi (C), mailer | riwayat settlement OWNER (mobile/web) |
+| `outlets` + backfill (A, M9) | kontrak M9, migrasi `outlets`/`nasabah_profiles` | routing QRIS per outlet (B), settlement per outlet (B), order/kasir per outlet (C), semua klien |
+| `outlet-change` OTP (A, M9) | `outlets`, `auth.otp.js`, mailer | tambah/ubah/ganti rekening/nonaktif outlet di klien |
 
 ### Konvensi kerja
 - Branch kecil per modul; PR lewat **gate CI** (lihat `docs/TESTING_STRATEGY.md`).
@@ -290,3 +397,4 @@ Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (D
 3. C `M5` setelah B menyerahkan interface pembayaran.
 4. `M6` lalu `M7` saat data & modul stabil.
 5. `M8` (rekening simulasi → ONB-12/13 → settlement + email), lalu klien: fe-backoffice ✅, fe-web, fe-mobile, simulator (lihat "Status klien" di M8).
+6. `M9` (PRD v2.2): kontrak OpenAPI → migrasi aditif + `outlet:backfill` → modul `outlets` + OTP → routing QRIS/pembayaran/settlement per outlet ∥ POS/kasir per outlet → migrasi `NOT NULL` → klien (lihat "Status klien" di M9). Login kasir dengan `outletCode` dirilis serentak dengan fe-web & fe-mobile.

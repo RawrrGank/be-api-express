@@ -22,13 +22,16 @@ const USER_COLUMNS = `
   u.id, u.role, u.name, u.email, u.phone, u.username, u.password_hash,
   u.is_verified, u.is_active, u.must_change_password,
   COALESCE(u.merchant_id, m.id) AS merchant_id,
+  u.outlet_id, o.code AS outlet_code, o.name AS outlet_name, o.status AS outlet_status,
   ${isoUtc('u.last_login_at')} AS last_login_at,
   CASE WHEN u.locked_until > ${NOW_UTC}
        THEN CEIL((CAST(u.locked_until AS DATE) - CAST(${NOW_UTC} AS DATE)) * 86400)
        ELSE 0 END AS lock_remaining_sec`;
 
 // OWNER belum tentu punya users.merchant_id; merchant miliknya dicari lewat merchants.owner_user_id.
-const USER_FROM = `FROM users u LEFT JOIN merchants m ON u.merchant_id IS NULL AND m.owner_user_id = u.id`;
+const USER_FROM = `FROM users u
+  LEFT JOIN merchants m ON u.merchant_id IS NULL AND m.owner_user_id = u.id
+  LEFT JOIN outlets o ON o.id = u.outlet_id`;
 
 const toUser = (row) =>
   row && {
@@ -43,6 +46,10 @@ const toUser = (row) =>
     isActive: row.IS_ACTIVE === 1,
     mustChangePassword: row.MUST_CHANGE_PASSWORD === 1,
     merchantId: row.MERCHANT_ID ?? null,
+    outletId: row.OUTLET_ID ?? null,
+    outletCode: row.OUTLET_CODE ?? null,
+    outletName: row.OUTLET_NAME ?? null,
+    outletStatus: row.OUTLET_STATUS ?? null,
     lastLoginAt: row.LAST_LOGIN_AT ?? null,
     lockRemainingSec: Number(row.LOCK_REMAINING_SEC ?? 0),
   };
@@ -73,12 +80,6 @@ export const findCashierByUsername = (username) =>
 /** Login nasabah rekening simulasi wondr memakai username (SIM-04). */
 export const findNasabahByUsername = (username) =>
   findUserWhere("u.username = :username AND u.role = 'NASABAH'", { username });
-
-/** Status rekening simulasi milik nasabah (null bila belum punya rekening). */
-export const findSimAccountStatus = async (userId) => {
-  const { rows } = await query('SELECT status FROM sim_accounts WHERE user_id = :userId', { userId });
-  return rows[0]?.STATUS ?? null;
-};
 
 /** Kunci baris pengguna sampai transaksi selesai (serialisasi login kasir agar tetap 1 sesi, AUTH-08). */
 export const lockUserRow = async (id, conn) => {
@@ -159,12 +160,53 @@ export const findMerchantFlags = async (merchantId, conn) => {
 
 export const findCashierLoginState = async (id, conn) => {
   const { rows } = await conn.execute(
-    "SELECT merchant_id, is_active FROM users WHERE id = :id AND role = 'CASHIER'",
+    `SELECT u.merchant_id, u.outlet_id, u.is_active, o.code AS outlet_code,
+            o.name AS outlet_name, o.status AS outlet_status
+     FROM users u LEFT JOIN outlets o ON o.id = u.outlet_id
+     WHERE u.id = :id AND u.role = 'CASHIER'`,
     { id },
   );
   return rows[0]
-    ? { merchantId: rows[0].MERCHANT_ID, isActive: rows[0].IS_ACTIVE === 1 }
+    ? {
+        merchantId: rows[0].MERCHANT_ID,
+        outletId: rows[0].OUTLET_ID ?? null,
+        outletCode: rows[0].OUTLET_CODE ?? null,
+        outletName: rows[0].OUTLET_NAME ?? null,
+        outletStatus: rows[0].OUTLET_STATUS ?? null,
+        isActive: rows[0].IS_ACTIVE === 1,
+      }
     : null;
+};
+
+export const findCashierOutlet = async (outletId, merchantId, conn) => {
+  const { rows } = await exec(
+    conn,
+    `SELECT id, code, name, status FROM outlets
+     WHERE id = :outletId AND merchant_id = :merchantId`,
+    { outletId, merchantId },
+  );
+  const row = rows[0];
+  return row ? { id: row.ID, code: row.CODE, name: row.NAME, status: row.STATUS } : null;
+};
+
+export const findPrimaryOutlet = async (merchantId) => {
+  const { rows } = await query(
+    `SELECT id, code, name, status FROM outlets
+     WHERE merchant_id = :merchantId AND is_primary = 1`,
+    { merchantId },
+  );
+  const row = rows[0];
+  return row ? { id: row.ID, code: row.CODE, name: row.NAME, status: row.STATUS } : null;
+};
+
+export const assignCashierOutletIfEmpty = async (userId, outletId, conn) => {
+  const { rowsAffected } = await exec(
+    conn,
+    `UPDATE users SET outlet_id = :outletId, updated_at = ${NOW_UTC}
+     WHERE id = :userId AND role = 'CASHIER' AND outlet_id IS NULL`,
+    { userId, outletId },
+  );
+  return rowsAffected === 1;
 };
 
 // ---------------- Sessions ----------------

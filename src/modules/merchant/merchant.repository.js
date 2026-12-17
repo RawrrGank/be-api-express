@@ -128,12 +128,12 @@ export const linkUserToMerchant = async (userId, merchantId, conn) => {
 };
 
 /** QRIS statis merchant (QR-01) — tepat satu per merchant (ux_qris_merchant). */
-export const insertStaticQris = async ({ id, merchantId, qrString, nmid, mid, mcc, city }, conn) => {
+export const insertStaticQris = async ({ id, merchantId, qrString, nmid, mid, mcc, city, outletId = null }, conn) => {
   await exec(
     conn,
-    `INSERT INTO qris_static (id, merchant_id, qr_string, nmid, mid, mcc, city)
-     VALUES (:id, :merchantId, :qrString, :nmid, :mid, :mcc, :city)`,
-    { id, merchantId, qrString, nmid, mid, mcc, city },
+    `INSERT INTO qris_static (id, merchant_id, qr_string, nmid, mid, mcc, city, outlet_id)
+     VALUES (:id, :merchantId, :qrString, :nmid, :mid, :mcc, :city, :outletId)`,
+    { id, merchantId, qrString, nmid, mid, mcc, city, outletId },
   );
 };
 

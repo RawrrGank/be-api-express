@@ -24,6 +24,7 @@ export const productBody = z.strictObject({
 export const productIdParams = z.strictObject({ productId: uuid });
 export const productImageParams = z.strictObject({ productId: uuid, imageId: uuid });
 export const cashierIdParams = z.strictObject({ cashierId: uuid });
+export const cashierListQuery = z.strictObject({ outletId: uuid.optional() });
 
 export const productUpdateBody = z
   .strictObject({
@@ -65,8 +66,10 @@ export const stockAdjustBody = z
     }
   });
 
-export const cashierCreateBody = z.strictObject({ name });
-export const cashierUpdateBody = z.strictObject({ name });
+export const cashierCreateBody = z.strictObject({ name, outletId: uuid.optional() });
+export const cashierUpdateBody = z
+  .strictObject({ name: name.optional(), outletId: uuid.optional() })
+  .refine((body) => Object.keys(body).length > 0, { message: 'Minimal satu field wajib diisi' });
 export const cashierStatusBody = z.strictObject({ active: z.boolean() });
 export const historyQuery = paginationQuery;
 
@@ -87,6 +90,7 @@ const discountInput = z.strictObject({
 
 export const cartValidateBody = z.strictObject({
   items: z.array(cartItemInput).min(1),
+  outletId: uuid.optional(),
 });
 
 export const checkoutCashBody = z.strictObject({
@@ -94,12 +98,14 @@ export const checkoutCashBody = z.strictObject({
   cashReceived: z.number().int().min(0),
   discount: discountInput.optional(),
   orderNote: z.string().trim().max(500).optional(),
+  outletId: uuid.optional(),
 });
 
 export const checkoutQrisBody = z.strictObject({
   items: z.array(cartItemInput).min(1),
   discount: discountInput.optional(),
   orderNote: z.string().trim().max(500).optional(),
+  outletId: uuid.optional(),
 });
 
 export const orderIdParams = z.strictObject({ orderId: uuid });
@@ -109,6 +115,7 @@ export const listOrdersQuery = paginationQuery
     status: z.enum(Object.values(OrderStatus)).optional(),
     method: z.enum(Object.values(PaymentMethod)).optional(),
     cashierId: uuid.optional(),
+    outletId: uuid.optional(),
     dateFrom: z.iso.date('Format tanggal harus YYYY-MM-DD').optional(),
     dateTo: z.iso.date('Format tanggal harus YYYY-MM-DD').optional(),
   })
@@ -125,6 +132,7 @@ export const reportRangeQuery = z
   .object({
     dateFrom: z.iso.date('Format tanggal harus YYYY-MM-DD').optional(),
     dateTo: z.iso.date('Format tanggal harus YYYY-MM-DD').optional(),
+    outletId: uuid.optional(),
   })
   .refine((q) => !q.dateFrom || !q.dateTo || q.dateFrom <= q.dateTo, {
     path: ['dateTo'],

@@ -32,7 +32,10 @@ log "Build image api"
 $COMPOSE build api
 
 log "Jalankan migrasi"
-$COMPOSE run --rm api node scripts/migrate.js up
+# -T + </dev/null wajib: skrip ini dikirim lewat stdin (`ssh ... bash -s < deploy.sh`). Tanpa itu `compose run`
+# ikut membaca stdin dan "menelan" sisa skrip, sehingga deploy berhenti diam-diam (exit 0) setelah migrasi
+# dan container api tidak pernah diganti.
+$COMPOSE run --rm -T api node scripts/migrate.js up < /dev/null
 
 log "Ganti container api & tunggu sehat"
 if ! $COMPOSE up -d --no-build --wait --wait-timeout 180 api; then

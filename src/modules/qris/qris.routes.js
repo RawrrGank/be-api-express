@@ -8,16 +8,17 @@ import { createDynamicQrisBody, qrisStaticQuery } from '../payments/payments.sch
 import * as paymentsService from '../payments/payments.service.js';
 import * as qrisService from './qris.service.js';
 
-// Di-mount pada /api/v1/qris. Khusus OWNER (matriks hak akses PRD §2).
+// Di-mount pada /api/v1/qris. QRIS statis: OWNER + CASHIER (kasir dikunci ke outlet penempatannya);
+// QRIS dinamis: khusus OWNER (matriks hak akses PRD §2).
 const router = Router();
 
-router.use(authenticate, requireRole(Role.OWNER));
+router.use(authenticate);
 
-router.get('/static', validate({ query: qrisStaticQuery }), async (req, res) =>
+router.get('/static', requireRole(Role.OWNER, Role.CASHIER), validate({ query: qrisStaticQuery }), async (req, res) =>
   ok(res, await qrisService.getStaticQris(req.user, req.validated.query.outletId)),
 );
 
-router.get('/static/pdf', validate({ query: qrisStaticQuery }), async (req, res) => {
+router.get('/static/pdf', requireRole(Role.OWNER, Role.CASHIER), validate({ query: qrisStaticQuery }), async (req, res) => {
   const { fileName, buffer } = await qrisService.getStaticQrisPdf(req.user, req.validated.query.outletId);
   res
     .status(200)
@@ -30,7 +31,7 @@ router.get('/static/pdf', validate({ query: qrisStaticQuery }), async (req, res)
 });
 
 // BC-04: merchant SUSPENDED tidak bisa membuat QRIS dinamis baru.
-router.post('/dynamic', requireMerchantActive, validate({ body: createDynamicQrisBody }), async (req, res) => {
+router.post('/dynamic', requireRole(Role.OWNER), requireMerchantActive, validate({ body: createDynamicQrisBody }), async (req, res) => {
   const data = await paymentsService.createDynamicQris(req.user, req.validated.body);
   return created(res, data, `${env.apiPrefix}/payments/${data.paymentId}`);
 });

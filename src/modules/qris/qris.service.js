@@ -1,3 +1,4 @@
+import { Role } from '../../constants/enums.js';
 import { ErrorCode } from '../../constants/error-codes.js';
 import { AppError } from '../../utils/app-error.js';
 import { buildStaticQrisPdf } from '../../utils/qris-pdf.js';
@@ -7,8 +8,14 @@ import * as qrisRepo from './qris.repository.js';
 /**
  * QRIS statis per outlet (QR-02, QR-12, BC-48). outletId kosong = outlet utama. Tetap bisa dilihat saat
  * merchant SUSPENDED (BC-04: hanya lihat data; pembayaran ke QRIS statis tetap tercatat & disettle).
+ * CASHIER selalu mendapat QRIS outlet penempatannya (klaim JWT menang atas outletId dari request).
  */
-const findOwnStaticQris = async (authUser, outletId) => {
+const findOwnStaticQris = async (authUser, requestedOutletId) => {
+  let outletId = requestedOutletId;
+  if (authUser.role === Role.CASHIER) {
+    if (!authUser.outletId) throw AppError.forbidden('Outlet kasir tidak ditemukan', ErrorCode.OUTLET_INACTIVE);
+    outletId = authUser.outletId;
+  }
   const merchantId = await resolveMerchantId(authUser);
   const m = !merchantId
     ? null

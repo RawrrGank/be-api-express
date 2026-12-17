@@ -2156,12 +2156,12 @@ paths:
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
 
-  # ================= QRIS (B2, OWNER) =================
+  # ================= QRIS (B2; statis: OWNER + CASHIER, dinamis: OWNER) =================
   /qris/static:
     get:
       operationId: getStaticQris
       summary: QRIS statis outlet
-      description: QR statis outlet + nama tampilan QRIS + NMID outlet (QR-02 v2.2). Tiap outlet punya QR & NMID sendiri (BC-48). 404 bila merchant belum ACTIVE atau outlet tidak ditemukan (OUTLET_NOT_FOUND).
+      description: QR statis outlet + nama tampilan QRIS + NMID outlet (QR-02 v2.2). Tiap outlet punya QR & NMID sendiri (BC-48). 404 bila merchant belum ACTIVE atau outlet tidak ditemukan (OUTLET_NOT_FOUND). Peran OWNER dan CASHIER; CASHIER selalu mendapat QR outlet penempatannya (`outletId` diabaikan).
       tags: [QRIS]
       security:
         - bearerAuth: []
@@ -2185,6 +2185,7 @@ paths:
                     properties:
                       data: { $ref: './openapi/components/schemas.yaml#/QrisStatic' }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
@@ -2192,7 +2193,7 @@ paths:
     get:
       operationId: downloadStaticQrisPdf
       summary: Unduh QRIS statis (PDF siap cetak)
-      description: PDF per outlet berisi QR outlet + logo QRIS + nama tampilan QRIS + nama outlet + NMID outlet (QR-12 v2.2).
+      description: PDF per outlet berisi QR outlet + logo QRIS + nama tampilan QRIS + nama outlet + NMID outlet (QR-12 v2.2). Peran OWNER dan CASHIER; CASHIER selalu mendapat QR outlet penempatannya (`outletId` diabaikan).
       tags: [QRIS]
       security:
         - bearerAuth: []
@@ -2211,6 +2212,7 @@ paths:
             application/pdf:
               schema: { type: string, format: binary }
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 

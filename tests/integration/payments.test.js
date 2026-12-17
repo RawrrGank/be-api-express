@@ -177,7 +177,7 @@ describe('M3 Pembayaran & QRIS (integrasi)', { skip: !infraReady && 'Oracle/Redi
       assert.equal(res.body.subarray(0, 5).toString(), '%PDF-');
     });
 
-    it('belum punya merchant → 404; kasir/verifikator → 403', async () => {
+    it('belum punya merchant → 404; verifikator → 403', async () => {
       const owner = await createUser(createdUserIds);
       assert.equal((await api(owner.token).get('/qris/static')).status, 404);
       const verifier = await createUser(createdUserIds, { role: 'VERIFIER' });
@@ -564,6 +564,35 @@ describe('M3 Pembayaran & QRIS (integrasi)', { skip: !infraReady && 'Oracle/Redi
       assert.equal(cabang.body.data.outlet.id, second.outletId);
       assert.equal(cabang.body.data.nmid, second.nmid);
       assert.equal((await api(owner.token).get(`/qris/static?outletId=${randomUUID()}`)).status, 404);
+    });
+
+    it('kasir: GET /qris/static & /pdf = QRIS outlet penempatan (outletId request diabaikan); POST /qris/dynamic → 403', async () => {
+      const owner = await merchantOwner();
+      const second = await addOutlet(owner.merchantId);
+      const { hashPassword } = await import('../../src/utils/password.js');
+      const cashierId = randomUUID();
+      const username = `${runId.slice(0, 4)}.q${randomInt(1e6)}`;
+      await query(
+        `INSERT INTO users (id, merchant_id, outlet_id, role, name, username, password_hash, is_verified)
+         VALUES (:id, :m, :o, 'CASHIER', 'Sari', :u, :h, 1)`,
+        { id: cashierId, m: owner.merchantId, o: second.outletId, u: username, h: await hashPassword('kasir12345') },
+      );
+      createdUserIds.add(cashierId);
+      await query('UPDATE merchants SET pos_active = 1 WHERE id = :id', { id: owner.merchantId });
+      const login = await api().post('/auth/cashier/login').send({ username, password: 'kasir12345' });
+      assert.equal(login.status, 200, JSON.stringify(login.body));
+      const cashier = api(login.body.data.tokens.accessToken);
+
+      const own = await cashier.get('/qris/static');
+      assert.equal(own.status, 200, JSON.stringify(own.body));
+      assert.equal(own.body.data.outlet.id, second.outletId);
+      assert.equal(own.body.data.nmid, second.nmid);
+      const other = await cashier.get(`/qris/static?outletId=${owner.outletId}`);
+      assert.equal(other.body.data.outlet.id, second.outletId, 'klaim outlet kasir menang');
+      const pdf = await cashier.get('/qris/static/pdf');
+      assert.equal(pdf.status, 200);
+      assert.match(pdf.headers['content-disposition'], new RegExp(`qris-${second.nmid}\\.pdf`));
+      assert.equal((await cashier.post('/qris/dynamic').send({ amount: 10000 })).status, 403);
     });
 
     it('POST /qris/dynamic: default outlet utama; outletId cabang → payment.outlet_id cabang + ref', async () => {

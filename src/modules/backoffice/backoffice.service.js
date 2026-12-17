@@ -331,6 +331,13 @@ export const listMerchants = async ({ status, page, size }) => {
  * PATCH /backoffice/merchants/{id}/status (BC-04, BC-33). SUSPENDED → sesi kasir dicabut (kasir tak bisa login);
  * OWNER tetap bisa masuk untuk melihat data.
  */
+/** GET /backoffice/merchants/{merchantId} — profil merchant (header halaman outlet backoffice). */
+export const getMerchant = async (merchantId) => {
+  const merchant = await merchantRepo.findMerchantById(merchantId);
+  if (!merchant) throw AppError.notFound('Merchant tidak ditemukan');
+  return toMerchant(merchant);
+};
+
 export const setMerchantStatus = async (actorId, merchantId, { status, reason }) => {
   await withTransaction(async (conn) => {
     const merchant = await merchantRepo.findMerchantById(merchantId, conn, { forUpdate: true });

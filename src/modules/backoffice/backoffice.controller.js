@@ -34,5 +34,7 @@ export const listMerchants = async (req, res) => {
   return paged(res, items, pageInfo);
 };
 
+export const getMerchant = async (req, res) => ok(res, await backofficeService.getMerchant(req.params.merchantId));
+
 export const setMerchantStatus = async (req, res) =>
   ok(res, await backofficeService.setMerchantStatus(req.user.userId, req.params.merchantId, req.validated.body));

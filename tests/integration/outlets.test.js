@@ -139,6 +139,29 @@ describe('M9 multi-outlet — endpoint baca (integrasi)', { skip: !infraReady &&
     );
   });
 
+  it('GET /merchant: outlets[] ringkas; nmid & bankAccountMasked mengikuti outlet utama (WEB-05 v2.2)', async () => {
+    const m = await approvedMerchantWithOutlet();
+    const res = await api(m.token).get('/merchant');
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    const merchant = res.body.data;
+    assert.equal(merchant.outlets.length, 1);
+    const [o] = merchant.outlets;
+    assert.deepEqual(
+      { id: o.id, code: o.code, nmid: o.nmid, status: o.status, isPrimary: o.isPrimary },
+      { id: m.outletId, code: `${m.code}-01`, nmid: m.nmid, status: 'ACTIVE', isPrimary: true },
+    );
+    assert.match(o.settlementAccount.accountNumberMasked, /\*/);
+    assert.equal(Object.hasOwn(o.settlementAccount, 'balance'), false, 'saldo tidak dibocorkan');
+
+    // Rekening outlet utama diganti (OUT-05) → field deprecated level merchant ikut outlet, bukan kolom lama merchants.
+    const other = await createSimAccount(createdUserIds, { nik: randomNik(), holderName: 'Rina Lestari' });
+    await query('UPDATE outlets SET settlement_account_id = :a WHERE id = :id', { a: other.id, id: m.outletId });
+    const after = (await api(m.token).get('/merchant')).body.data;
+    assert.equal(after.bankAccountMasked, after.outlets[0].settlementAccount.accountNumberMasked);
+    assert.equal(after.accountHolderName, 'Rina Lestari');
+    assert.notEqual(after.bankAccountMasked, merchant.bankAccountMasked);
+  });
+
   it('RBAC: tanpa token → 401; non-OWNER → 403', async () => {
     const admin = await createUser(createdUserIds, { role: 'SUPER_ADMIN' });
     assert.equal((await api().get('/outlets')).status, 401);

@@ -335,7 +335,7 @@ export const listMerchants = async ({ status, page, size }) => {
 export const getMerchant = async (merchantId) => {
   const merchant = await merchantRepo.findMerchantById(merchantId);
   if (!merchant) throw AppError.notFound('Merchant tidak ditemukan');
-  return toMerchant(merchant);
+  return toMerchant(merchant, await outletRepo.listByMerchant(merchantId));
 };
 
 export const setMerchantStatus = async (actorId, merchantId, { status, reason }) => {
@@ -355,5 +355,5 @@ export const setMerchantStatus = async (actorId, merchantId, { status, reason })
       await authService.revokeAllSessions(cashierId, RevokeReason.ACCOUNT_DISABLED);
     }
   }
-  return toMerchant(await merchantRepo.findMerchantById(merchantId));
+  return toMerchant(await merchantRepo.findMerchantById(merchantId), await outletRepo.listByMerchant(merchantId));
 };

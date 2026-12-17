@@ -234,13 +234,14 @@ Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (D
 
 ### M9 — Multi-outlet & nasabah multi-rekening `[A+B+C]` ✅ Backend implemented
 
-- **Status implementasi backend** (diperbarui 16 Des 2026):
+- **Status implementasi backend** (diperbarui 17 Des 2026):
   - ✅ Modul outlet dan perubahan OTP; login kasir/POS terikat outlet; routing QRIS, pembayaran, analytics, laporan POS, dan settlement menggunakan konteks outlet.
   - ✅ Profil nasabah terpisah dari rekening, API multi-rekening, serta alias endpoint rekening lama yang mempertahankan bentuk respons legacy.
   - ✅ Migrasi aditif, backfill outlet dry-run/apply, tes integrasi backfill, dan tes regresi lintas-domain tersedia.
   - ✅ **Bug kritis login kasir diperbaiki**: `outletCode` di schema dikonversi ke huruf kecil (`.toLowerCase()`) agar cocok dengan kode outlet yang disimpan huruf kecil (`k7q2-01`). Sebelumnya `.toUpperCase()` membuat setiap perbandingan selalu gagal. Regex Zod diperketat ke `^[a-z0-9]{4}-[0-9]{2}$` sesuai kontrak. Tes regresi unit + integrasi (kode benar/salah/outlet INACTIVE) ditambahkan ke `auth.test.js` dan `outlets.test.js`.
   - ✅ **Kontrak diperbarui**: `SimAccountStatus` di `schemas.yaml` diperbaiki — deskripsi "nasabah tidak bisa login" dihapus (SIM-03 v2.2 melepas gate itu); `findSimAccountStatus` (dead export) dihapus dari `auth.repository.js`.
   - ✅ Verifikasi lokal terakhir: `npm test` (seluruh suite), `npm run lint`, dan `npm run lint:api` lulus.
+  - ✅ **Dirilis ke VPS 17 Des 2026** (4 migrasi M9 diterapkan lewat deploy CI). Menyusul di hari yang sama: endpoint outlet backoffice (lihat tabel endpoint baru) dan **`GET /merchant` + `outlets[]`** (sebelumnya tertulis di kontrak tetapi belum diimplementasikan); `nmid`/`bankAccountMasked`/`accountHolderName` level merchant kini dibaca dari outlet utama, dengan fallback ke kolom lama untuk merchant yang belum di-backfill. Hal yang sama berlaku untuk `GET /backoffice/merchants/{merchantId}`.
   - ⏳ Belum diterapkan ke data produksi/shared: jalankan dry-run `npm run outlet:backfill`, periksa semua merchant yang diblokir, lalu jalankan `npm run outlet:backfill -- --apply` saat cutover yang disetujui. Migrasi constraint final (`outlet_id NOT NULL`) belum dibuat; tambahkan dan terapkan hanya setelah backfill target diverifikasi.
   - ⏳ Handoff dan rilis klien tetap terpisah dari repository backend. `CASHIER_LOGIN_REQUIRE_OUTLET` masih `false` secara default untuk masa transisi; aktifkan setelah klien mengirim `outletCode`.
 

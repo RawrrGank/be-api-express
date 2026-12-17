@@ -10,6 +10,20 @@ export const listOutletsQuery = z.strictObject({
 
 export const outletHistoryQuery = paginationQuery;
 
+// --- Backoffice: outlet per merchant (components.schemas.OutletStatusRequest). ---
+
+export const merchantOutletParams = z.strictObject({ merchantId: z.uuid('merchantId harus UUID') });
+export const merchantOutletItemParams = z.strictObject({
+  merchantId: z.uuid('merchantId harus UUID'),
+  outletId: z.uuid('outletId harus UUID'),
+});
+
+/** Alasan wajib: perubahan admin tanpa OTP harus bisa diaudit (BC-33). */
+export const outletStatusBody = z.strictObject({
+  status: z.enum(Object.values(OutletStatus)),
+  reason: z.string().trim().min(1, 'Alasan wajib diisi').max(500, 'Alasan maksimal 500 karakter'),
+});
+
 // --- Perubahan outlet via OTP (OUT-07). Discriminated union sesuai components.schemas.OutletChangeRequest. ---
 
 const outletName = () => z.string().trim().min(3, 'Nama outlet minimal 3 karakter').max(40, 'Nama outlet maksimal 40 karakter');

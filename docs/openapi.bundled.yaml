@@ -1671,6 +1671,258 @@ paths:
           $ref: '#/components/responses/ValidationError'
         '500':
           $ref: '#/components/responses/InternalError'
+  /backoffice/merchants/{merchantId}:
+    get:
+      operationId: getBackofficeMerchant
+      summary: Detail merchant (backoffice)
+      description: Profil merchant untuk backoffice (header halaman outlet). VERIFIER & SUPER_ADMIN.
+      tags:
+        - Backoffice
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: merchantId
+          in: path
+          description: ID merchant (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Detail merchant.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Merchant'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /backoffice/merchants/{merchantId}/outlets:
+    get:
+      operationId: listBackofficeMerchantOutlets
+      summary: Daftar outlet merchant (backoffice)
+      description: Semua outlet satu merchant (maks 10, BC-47), outlet utama lebih dulu; bentuk sama dengan `GET /outlets` (OUT-02). Rekening termasking. VERIFIER & SUPER_ADMIN.
+      tags:
+        - Backoffice
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: merchantId
+          in: path
+          description: ID merchant (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          description: Filter status outlet. Kosong = aktif & nonaktif.
+          required: false
+          schema:
+            $ref: '#/components/schemas/OutletStatus'
+      responses:
+        '200':
+          description: Daftar outlet.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        maxItems: 10
+                        items:
+                          $ref: '#/components/schemas/OutletListItem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /backoffice/merchants/{merchantId}/outlets/{outletId}:
+    get:
+      operationId: getBackofficeMerchantOutlet
+      summary: Detail outlet merchant (backoffice)
+      description: Detail outlet + lokasi, QRIS statis, dan kasir (OUT-02). Outlet milik merchant lain → 404 OUTLET_NOT_FOUND. VERIFIER & SUPER_ADMIN.
+      tags:
+        - Backoffice
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: merchantId
+          in: path
+          description: ID merchant (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: outletId
+          in: path
+          description: ID outlet (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Detail outlet.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Outlet'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /backoffice/merchants/{merchantId}/outlets/{outletId}/history:
+    get:
+      operationId: listBackofficeOutletHistory
+      summary: Riwayat perubahan outlet (backoffice)
+      description: Perubahan outlet yang diterapkan, terbaru dulu (OUT-08), termasuk perubahan status oleh admin (`otpVerifiedAt` null). VERIFIER & SUPER_ADMIN.
+      tags:
+        - Backoffice
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: merchantId
+          in: path
+          description: ID merchant (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: outletId
+          in: path
+          description: ID outlet (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/SizeParam'
+      responses:
+        '200':
+          description: Daftar berpaginasi.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PaginatedEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/OutletChangeHistoryItem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /backoffice/merchants/{merchantId}/outlets/{outletId}/status:
+    patch:
+      operationId: setBackofficeOutletStatus
+      summary: Nonaktifkan / aktifkan outlet (backoffice)
+      description: 'SUPER_ADMIN menonaktifkan atau mengaktifkan kembali outlet tanpa OTP (pengecualian OUT-06/07 untuk penanganan operasional). Aturan tetap berlaku: minimal satu outlet aktif (409 LAST_ACTIVE_OUTLET, BC-47) dan tidak ada transaksi PENDING (409 OUTLET_HAS_PENDING_PAYMENTS). Status sama → 409 CONFLICT. Dicatat di riwayat outlet dengan alasan dan `otpVerifiedAt` null; sesi kasir outlet dicabut saat dinonaktifkan; OWNER menerima email + notifikasi OUTLET_CHANGED.'
+      tags:
+        - Backoffice
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: merchantId
+          in: path
+          description: ID merchant (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: outletId
+          in: path
+          description: ID outlet (UUID).
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OutletStatusRequest'
+      responses:
+        '200':
+          description: Status outlet diperbarui.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Outlet'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /backoffice/nasabah:
     get:
       operationId: listNasabah
@@ -6400,12 +6652,16 @@ components:
           example:
             settlementAccount: 9876**8812
         actorName:
-          type: string
-          description: Pelaku (OWNER).
+          type:
+            - string
+            - 'null'
+          description: Pelaku (OWNER, atau SUPER_ADMIN untuk perubahan status dari backoffice).
         otpVerifiedAt:
-          type: string
+          type:
+            - string
+            - 'null'
           format: date-time
-          description: Bukti perubahan sudah diverifikasi OTP (OUT-08).
+          description: Bukti perubahan sudah diverifikasi OTP (OUT-08); null = perubahan status oleh SUPER_ADMIN dari backoffice (alasan di `after.reason`).
         createdAt:
           type: string
           format: date-time
@@ -6705,6 +6961,21 @@ components:
         reason:
           type: string
           description: Alasan (dicatat di audit; BC-33).
+    OutletStatusRequest:
+      type: object
+      description: Ubah status outlet dari backoffice (SUPER_ADMIN, tanpa OTP).
+      required:
+        - status
+        - reason
+      additionalProperties: false
+      properties:
+        status:
+          $ref: '#/components/schemas/OutletStatus'
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: Alasan (dicatat di riwayat outlet; BC-33).
     NasabahListItem:
       type: object
       required:

@@ -33,3 +33,22 @@ export const cancelChange = async (req, res) => {
   await outletsService.cancelChange(req.user, req.params.changeId);
   return noContent(res);
 };
+
+// Backoffice — /backoffice/merchants/{merchantId}/outlets (VERIFIER & SUPER_ADMIN; ubah status: SUPER_ADMIN).
+
+export const adminListOutlets = async (req, res) =>
+  ok(res, await outletsService.adminListOutlets(req.validated.params.merchantId, req.validated.query));
+
+export const adminGetOutlet = async (req, res) =>
+  ok(res, await outletsService.adminGetOutlet(req.validated.params.merchantId, req.validated.params.outletId));
+
+export const adminListHistory = async (req, res) => {
+  const { merchantId, outletId } = req.validated.params;
+  const { items, pageInfo } = await outletsService.adminListHistory(merchantId, outletId, req.validated.query);
+  return paged(res, items, pageInfo);
+};
+
+export const adminSetOutletStatus = async (req, res) => {
+  const { merchantId, outletId } = req.validated.params;
+  return ok(res, await outletsService.adminSetOutletStatus(req.user.userId, merchantId, outletId, req.validated.body));
+};

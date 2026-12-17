@@ -314,4 +314,104 @@ describe('M9 multi-outlet — endpoint baca (integrasi)', { skip: !infraReady &&
     assert.equal(res.status, 403);
     assert.equal(res.body.error.code, 'OUTLET_INACTIVE');
   });
+  // ---------------- Backoffice: outlet per merchant (lihat + aktif/nonaktif tanpa OTP) ----------------
+
+  /** Outlet kedua (non-utama) langsung via SQL, untuk uji nonaktif (BC-47 butuh ≥ 2 outlet aktif). */
+  const addSecondOutlet = async (m) => {
+    const id = randomUUID();
+    await query(
+      `INSERT INTO outlets (id, merchant_id, code, name, display_name_qris, address, city_code, latitude, longitude,
+         nmid, settlement_account_id, status, is_primary)
+       VALUES (:id, :m, :code, 'Cabang Dua', 'CABANG DUA', 'Jl. Dua', '3174', -6.3, 106.9, :nmid, :acct, 'ACTIVE', 0)`,
+      { id, m: m.merchantId, code: `${m.code}-02`, nmid: `ID10${String(randomInt(1e10, 1e11))}`, acct: m.sim.id },
+    );
+    return id;
+  };
+
+  const bo = (merchantId, rest = '') => `/backoffice/merchants/${merchantId}/outlets${rest}`;
+
+  it('BO: VERIFIER & SUPER_ADMIN melihat daftar, detail, riwayat outlet merchant; OWNER → 403', async () => {
+    const m = await approvedMerchantWithOutlet();
+    const verifier = await createUser(createdUserIds, { role: 'VERIFIER' });
+    const admin = await createUser(createdUserIds, { role: 'SUPER_ADMIN' });
+    for (const u of [verifier, admin]) {
+      const list = await api(u.token).get(bo(m.merchantId));
+      assert.equal(list.status, 200, JSON.stringify(list.body));
+      assert.deepEqual(list.body.data.map((o) => o.code), [`${m.code}-01`]);
+      assert.match(list.body.data[0].settlementAccount.accountNumberMasked, /\*/);
+      const detail = await api(u.token).get(bo(m.merchantId, `/${m.outletId}`));
+      assert.equal(detail.status, 200);
+      assert.ok(detail.body.data.qrString);
+      assert.equal((await api(u.token).get(bo(m.merchantId, `/${m.outletId}/history`))).status, 200);
+    }
+    const merchant = await api(admin.token).get(`/backoffice/merchants/${m.merchantId}`);
+    assert.equal(merchant.status, 200);
+    assert.equal(merchant.body.data.merchantCode, m.code);
+    assert.equal((await api(m.token).get(bo(m.merchantId))).status, 403);
+  });
+
+  it('BO: merchant tak dikenal → 404; outlet merchant lain → 404 OUTLET_NOT_FOUND', async () => {
+    const [a, b] = [await approvedMerchantWithOutlet(), await approvedMerchantWithOutlet()];
+    const admin = await createUser(createdUserIds, { role: 'SUPER_ADMIN' });
+    assert.equal((await api(admin.token).get(bo(randomUUID()))).status, 404);
+    const res = await api(admin.token).get(bo(a.merchantId, `/${b.outletId}`));
+    assert.equal(res.status, 404);
+    assert.equal(res.body.error.code, 'OUTLET_NOT_FOUND');
+  });
+
+  it('BO: SUPER_ADMIN nonaktifkan outlet tanpa OTP → riwayat (alasan, otpVerifiedAt null) + email OWNER; aktifkan lagi', async () => {
+    const m = await approvedMerchantWithOutlet();
+    const second = await addSecondOutlet(m);
+    const admin = await createUser(createdUserIds, { role: 'SUPER_ADMIN' });
+
+    const off = await api(admin.token).patch(bo(m.merchantId, `/${second}/status`)).send({ status: 'INACTIVE', reason: 'Indikasi fraud' });
+    assert.equal(off.status, 200, JSON.stringify(off.body));
+    assert.equal(off.body.data.status, 'INACTIVE');
+    assert.equal(off.body.data.version, 2);
+
+    const hist = await api(admin.token).get(bo(m.merchantId, `/${second}/history`));
+    assert.equal(hist.body.data[0].changeType, 'DEACTIVATE');
+    assert.equal(hist.body.data[0].otpVerifiedAt, null);
+    assert.equal(hist.body.data[0].after.reason, 'Indikasi fraud');
+    assert.equal(hist.body.data[0].after.source, 'BACKOFFICE');
+    assert.ok(hist.body.data[0].actorName);
+    assert.ok(takeMails(m.email).some((mm) => /dinonaktifkan oleh admin/.test(mm.text)), 'OWNER diberi tahu');
+
+    const again = await api(admin.token).patch(bo(m.merchantId, `/${second}/status`)).send({ status: 'INACTIVE', reason: 'x' });
+    assert.equal(again.status, 409);
+
+    const on = await api(admin.token).patch(bo(m.merchantId, `/${second}/status`)).send({ status: 'ACTIVE', reason: 'Selesai diperiksa' });
+    assert.equal(on.status, 200, JSON.stringify(on.body));
+    assert.equal(on.body.data.status, 'ACTIVE');
+  });
+
+  it('BO: nonaktifkan satu-satunya outlet aktif → 409 LAST_ACTIVE_OUTLET; ada PENDING → 409 OUTLET_HAS_PENDING_PAYMENTS', async () => {
+    const m = await approvedMerchantWithOutlet();
+    const admin = await createUser(createdUserIds, { role: 'SUPER_ADMIN' });
+    const last = await api(admin.token).patch(bo(m.merchantId, `/${m.outletId}/status`)).send({ status: 'INACTIVE', reason: 'uji' });
+    assert.equal(last.status, 409);
+    assert.equal(last.body.error.code, 'LAST_ACTIVE_OUTLET');
+
+    const second = await addSecondOutlet(m);
+    await query(
+      `INSERT INTO payments (id, merchant_id, outlet_id, source, method, amount, status)
+       VALUES (:id, :m, :o, 'POS', 'CASH', 10000, 'PENDING')`,
+      { id: randomUUID(), m: m.merchantId, o: second },
+    );
+    const pending = await api(admin.token).patch(bo(m.merchantId, `/${second}/status`)).send({ status: 'INACTIVE', reason: 'uji' });
+    assert.equal(pending.status, 409);
+    assert.equal(pending.body.error.code, 'OUTLET_HAS_PENDING_PAYMENTS');
+  });
+
+  it('BO: ubah status — VERIFIER → 403; tanpa alasan → 422', async () => {
+    const m = await approvedMerchantWithOutlet();
+    const second = await addSecondOutlet(m);
+    const verifier = await createUser(createdUserIds, { role: 'VERIFIER' });
+    const admin = await createUser(createdUserIds, { role: 'SUPER_ADMIN' });
+    assert.equal(
+      (await api(verifier.token).patch(bo(m.merchantId, `/${second}/status`)).send({ status: 'INACTIVE', reason: 'x' })).status,
+      403,
+    );
+    assert.equal((await api(admin.token).patch(bo(m.merchantId, `/${second}/status`)).send({ status: 'INACTIVE' })).status, 422);
+  });
 });

@@ -731,6 +731,15 @@ MerchantStatusRequest:
     status: { $ref: '#/MerchantStatus' }
     reason: { type: string, description: Alasan (dicatat di audit; BC-33). }
 
+OutletStatusRequest:
+  type: object
+  description: Ubah status outlet dari backoffice (SUPER_ADMIN, tanpa OTP).
+  required: [status, reason]
+  additionalProperties: false
+  properties:
+    status: { $ref: '#/OutletStatus' }
+    reason: { type: string, minLength: 1, maxLength: 500, description: Alasan (dicatat di riwayat outlet; BC-33). }
+
 MerchantListItem:
   type: object
   required: [id, status]
@@ -1773,8 +1782,11 @@ OutletChangeHistoryItem:
       additionalProperties: true
       description: Nilai field sesudah perubahan.
       example: { settlementAccount: '9876**8812' }
-    actorName: { type: string, description: Pelaku (OWNER). }
-    otpVerifiedAt: { type: string, format: date-time, description: Bukti perubahan sudah diverifikasi OTP (OUT-08). }
+    actorName: { type: [string, 'null'], description: 'Pelaku (OWNER, atau SUPER_ADMIN untuk perubahan status dari backoffice).' }
+    otpVerifiedAt:
+      type: [string, 'null']
+      format: date-time
+      description: Bukti perubahan sudah diverifikasi OTP (OUT-08); null = perubahan status oleh SUPER_ADMIN dari backoffice (alasan di `after.reason`).
     createdAt: { type: string, format: date-time }
 
 EligibleSettlementAccount:

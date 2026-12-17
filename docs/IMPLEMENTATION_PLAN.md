@@ -283,6 +283,8 @@ Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (D
 | `GET /analytics/by-outlet` | OWNER | ANL-06 |
 | `GET/POST /backoffice/nasabah`, `GET/PATCH /backoffice/nasabah/{userId}`, `POST /backoffice/nasabah/{userId}/accounts`, `POST /backoffice/nasabah/{userId}/reset-password` | SUPER_ADMIN | SIM-01..03, SIM-06 |
 | `GET /wondr/accounts`, `GET /wondr/accounts/{accountId}`, `GET /wondr/accounts/{accountId}/mutations` | NASABAH | SIM-04 |
+| `GET /backoffice/merchants/{merchantId}`, `GET /backoffice/merchants/{merchantId}/outlets` (+ `/{outletId}`, `/{outletId}/history`) | VERIFIER, SUPER_ADMIN | OUT-02, OUT-08 (dilihat backoffice, ditambahkan 17 Des 2026) |
+| `PATCH /backoffice/merchants/{merchantId}/outlets/{outletId}/status` — `{ status, reason }`, **tanpa OTP**; aturan BC-47 & PENDING tetap; riwayat `otpVerifiedAt` null + `after.reason`; cabut sesi kasir; email + notif OWNER | SUPER_ADMIN | Pengecualian OUT-06/07 & BC-50 (keputusan 17 Des 2026, penanganan operasional) |
 
 - **Endpoint yang berubah**:
 

@@ -3,6 +3,7 @@ import { NotificationType, OutletChangeType, OutletStatus, SimAccountStatus } fr
 import { OtpPurposeInternal } from '../../constants/enums.js';
 import { ErrorCode } from '../../constants/error-codes.js';
 import { sendMail } from '../../lib/mailer.js';
+import { RevokeReason } from '../../lib/session-revocation.js';
 import { withTransaction } from '../../lib/oracle.js';
 import { AppError } from '../../utils/app-error.js';
 import { toJakartaIso } from '../../utils/datetime.js';
@@ -12,6 +13,7 @@ import { isUniqueViolation } from '../../utils/sql.js';
 import { buildStaticEmv } from '../../utils/qris.js';
 import * as otpStore from '../auth/auth.otp.js';
 import { findUserById } from '../auth/auth.repository.js';
+import * as authService from '../auth/auth.service.js';
 import * as merchantRepo from '../merchant/merchant.repository.js';
 import { sendNotification } from '../notifications/notifications.service.js';
 import {
@@ -442,4 +444,85 @@ export const confirmChange = async (authUser, changeId, { otp }) => {
   );
 
   return { outlet: await loadOutlet(outletId, merchantId), created: pending.type === OutletChangeType.CREATE };
+};
+
+// ---------------- Backoffice (M9 lanjutan) ----------------
+//
+// VERIFIER & SUPER_ADMIN melihat outlet merchant mana pun; SUPER_ADMIN bisa menonaktifkan/mengaktifkan outlet TANPA OTP
+// (penanganan fraud/operasional). Ini pengecualian dari OUT-06/07 & BC-50 (status outlet diatur OWNER); aturan bisnis
+// tetap sama (BC-47 min 1 aktif, tolak bila ada PENDING) dan dicatat di riwayat dengan otpVerifiedAt = null + alasan.
+
+const requireMerchant = async (merchantId) => {
+  const merchant = await merchantRepo.findMerchantById(merchantId);
+  if (!merchant) throw AppError.notFound('Merchant tidak ditemukan');
+  return merchant;
+};
+
+export const adminListOutlets = async (merchantId, { status }) => {
+  await requireMerchant(merchantId);
+  return (await repo.listByMerchant(merchantId, status)).map(toOutletListItem);
+};
+
+export const adminGetOutlet = async (merchantId, outletId) => {
+  await requireMerchant(merchantId);
+  return loadOutlet(outletId, merchantId);
+};
+
+export const adminListHistory = async (merchantId, outletId, { page, size }) => {
+  await requireMerchant(merchantId);
+  if (!(await repo.findByIdForMerchant(outletId, merchantId))) throw outletNotFound();
+  const { items, total } = await repo.listHistory(outletId, toOffset({ page, size }));
+  return { items: items.map(toOutletChangeHistoryItem), pageInfo: { page, size, total } };
+};
+
+/** PATCH /backoffice/merchants/{merchantId}/outlets/{outletId}/status — SUPER_ADMIN, tanpa OTP. */
+export const adminSetOutletStatus = async (actorId, merchantId, outletId, { status, reason }) => {
+  const merchant = await requireMerchant(merchantId);
+  const changeType = status === OutletStatus.INACTIVE ? OutletChangeType.DEACTIVATE : OutletChangeType.ACTIVATE;
+  let outletName;
+
+  await withTransaction(async (conn) => {
+    const outlet = await repo.lockOutlet(outletId, merchantId, conn);
+    if (!outlet) throw outletNotFound();
+    outletName = outlet.name;
+    if (outlet.status === status)
+      throw AppError.conflict(ErrorCode.CONFLICT, status === OutletStatus.ACTIVE ? 'Outlet sudah aktif' : 'Outlet sudah nonaktif');
+    if (status === OutletStatus.INACTIVE) {
+      if ((await repo.countActiveOutlets(merchantId, conn)) <= 1)
+        throw AppError.conflict(ErrorCode.LAST_ACTIVE_OUTLET, 'Minimal satu outlet aktif (BC-47)');
+      if (await repo.hasPendingTransactions(outlet.id, conn))
+        throw AppError.conflict(ErrorCode.OUTLET_HAS_PENDING_PAYMENTS, 'Masih ada transaksi PENDING di outlet ini');
+    }
+    await repo.updateOutlet(outlet.id, { status }, conn);
+    await repo.insertOutletHistory(
+      {
+        id: randomUUID(),
+        outletId: outlet.id,
+        changeType,
+        beforeJson: JSON.stringify({ status: outlet.status }),
+        afterJson: JSON.stringify({ status, reason, source: 'BACKOFFICE' }),
+        actor: actorId,
+        otpVerifiedAt: null,
+      },
+      conn,
+    );
+  });
+
+  // Setelah commit (fire-and-forget): cabut sesi kasir outlet yang dinonaktifkan (OUT-06) & beri tahu OWNER (NOTIF-07).
+  if (status === OutletStatus.INACTIVE) {
+    for (const cashier of await repo.listCashiers(outletId)) {
+      await authService.revokeAllSessions(cashier.id, RevokeReason.ACCOUNT_DISABLED).catch(() => {});
+    }
+  }
+  const summary = `Outlet "${outletName}" ${status === OutletStatus.INACTIVE ? 'dinonaktifkan' : 'diaktifkan kembali'} oleh admin wondr. Alasan: ${reason}`;
+  const owner = merchant.ownerUserId ? await findUserById(merchant.ownerUserId) : null;
+  if (owner?.email) {
+    sendMail({ to: owner.email, toName: owner.name, subject: 'Status outlet wondr Merchant berubah', text: summary }).catch(() => {});
+  }
+  if (merchant.ownerUserId) {
+    sendNotification(merchant.ownerUserId, NotificationType.OUTLET_CHANGED, 'Status outlet berubah', summary, `/outlets/${outletId}`).catch(
+      () => {},
+    );
+  }
+  return loadOutlet(outletId, merchantId);
 };

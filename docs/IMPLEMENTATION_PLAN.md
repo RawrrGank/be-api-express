@@ -129,6 +129,9 @@ Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (D
 - **Komponen**: `/qris/static(/pdf)`, `/qris/dynamic` (Terima Pembayaran), `/payments` (mutasi/detail/inquiry/cancel), **webhook SNAP** `/snap/v1.0/access-token/b2b` + `/qr-mpm-payment-notify` (verifikasi tanda tangan, idempotensi X-EXTERNAL-ID), klien inquiry `qr-mpm-query`, **job expiry tiap menit (QR-06)**, estimasi MDR.
 - **Dependensi**: M0; data merchant dari M2 (uji pakai fixture/mock).
 - **DoD**: verifikasi HMAC-SHA512 + SHA256withRSA; idempotensi (callback ganda); dinamis nominal-match → NEEDS_REVIEW (QR-13); statis any-nominal (QR-07); job expiry → EXPIRED + rilis stok; uji round half-up.
+- **Batas cakupan MDR (QR-08)**: hanya **kategori Reguler** (UMI/UKE/UME) yang diimplementasikan, dengan `scale` diturunkan dari omzet (PP 7/2021; `TURNOVER_BRACKETS`). **Di luar cakupan** — sesuai SP BI 28/159/DKom (berlaku 1 Okt 2026):
+  - **Usaha Besar (UBE)** tidak dimodelkan sebagai skala tersendiri; merchant sebesar apa pun jatuh ke `MENENGAH`. Tarifnya identik (0,7% di atas Rp100rb) sehingga perhitungan tetap benar, hanya labelnya yang tidak dibedakan.
+  - **Kategori Khusus** (Pendidikan 0,6%; SPBU 0,4%; BLU/PSO/G2P/P2G 0%) tidak didukung. Alasan: tarif khusus **berbasis sektor/MCC**, ditetapkan acquirer di back-office lewat **jalur onboarding korporat** — bukan alur self-onboarding merchant UMKM (KTP + rekening + omzet) yang dimodelkan capstone ini. Baik wondr Merchant maupun Livin' Merchant tidak mengekspos kategori khusus sebagai pilihan merchant di app. Mendukungnya menuntut model MDR diubah dari *by-scale* ke *by-MCC* + verifikasi legal institusi.
 
 ### M4 — POS inti `[C]`
 - **Tujuan**: katalog, stok, kasir.

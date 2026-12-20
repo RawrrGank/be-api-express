@@ -18,29 +18,31 @@ const sample = {
   posOrders: { CASH: { total: 60000, count: 1 }, QRIS: { total: 30000, count: 1 } },
 };
 
+const isValidPdf = (buf) => {
+  assert.ok(Buffer.isBuffer(buf));
+  const s = buf.toString('latin1');
+  assert.ok(s.startsWith('%PDF-'));
+  assert.ok(s.trimEnd().endsWith('%%EOF'));
+};
+
 describe('recap-pdf.buildRecapPdf (ANL-03)', () => {
-  const pdf = buildRecapPdf(sample);
-  const asLatin1 = pdf.toString('latin1');
-
-  it('mengembalikan Buffer PDF 1.4 yang diakhiri %%EOF', () => {
-    assert.ok(Buffer.isBuffer(pdf));
-    assert.ok(asLatin1.startsWith('%PDF-1.4'));
-    assert.ok(asLatin1.trimEnd().endsWith('%%EOF'));
+  it('mengembalikan Buffer PDF yang valid', async () => {
+    isValidPdf(await buildRecapPdf(sample));
   });
 
-  it('offset xref sejajar dengan jumlah objek (struktur valid)', () => {
-    const size = Number(asLatin1.match(/\/Size (\d+)/)[1]);
-    const nObj = (asLatin1.match(/\d+ 0 obj/g) ?? []).length;
-    assert.equal(size, nObj + 1); // +1 untuk free object 0
+  it('kosong (tanpa data) tetap menghasilkan PDF valid', async () => {
+    isValidPdf(await buildRecapPdf({ merchantName: '', month: '2026-12', monthLabel: 'Desember 2026', daily: [], bySource: {}, posOrders: {} }));
   });
 
-  it('kosong (tanpa data) tetap menghasilkan PDF valid', () => {
-    const empty = buildRecapPdf({ merchantName: '', month: '2026-12', monthLabel: 'Desember 2026', daily: [], bySource: {}, posOrders: {} });
-    assert.ok(empty.toString('latin1').startsWith('%PDF-1.4'));
+  it('nama dengan karakter non-ASCII tidak merusak PDF', async () => {
+    isValidPdf(await buildRecapPdf({ ...sample, merchantName: 'Kopi Señor (é) ☕' }));
   });
 
-  it('karakter non-ASCII pada nama merchant tidak merusak stream', () => {
-    const out = buildRecapPdf({ ...sample, merchantName: 'Kopi Señor (é) \\test' });
-    assert.ok(out.toString('latin1').includes('%%EOF'));
+  it('rekap bulan penuh tidak terpotong: banyak hari tetap PDF valid & lebih besar (multi-halaman)', async () => {
+    const daily = Array.from({ length: 60 }, (_, i) => ({ date: `2026-12-${String((i % 28) + 1).padStart(2, '0')}`, total: 100000 + i, count: i + 1 }));
+    const big = await buildRecapPdf({ ...sample, daily });
+    isValidPdf(big);
+    const small = await buildRecapPdf(sample);
+    assert.ok(big.length > small.length);
   });
 });

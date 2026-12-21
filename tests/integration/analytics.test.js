@@ -40,7 +40,7 @@ const merchantOwner = async ({ status = 'ACTIVE' } = {}) => {
 /** Seed baris payments dengan created_at (UTC) eksplisit — kunci uji batas WIB. */
 const seedPayment = (
   merchantId,
-  { amount, source = 'POS', method = 'CASH', status = 'SUCCESS', createdAtUtc, outletId = outletByMerchant.get(merchantId) },
+  { amount, source = 'POS', method = 'QRIS', status = 'SUCCESS', createdAtUtc, outletId = outletByMerchant.get(merchantId) },
 ) =>
   query(
     `INSERT INTO payments (id, merchant_id, outlet_id, source, method, amount, status, created_at)
@@ -94,7 +94,7 @@ describe('M6 Analytics (integrasi)', { skip: !infraReady && 'Oracle/Redis tidak 
     const { merchantId } = await merchantOwner();
     await seedPayment(merchantId, { amount: 100, createdAtUtc: '2026-06-15T16:30:00.000Z' }); // 23 WIB
     await seedPayment(merchantId, { amount: 100, createdAtUtc: '2026-06-15T17:30:00.000Z' }); // 0 WIB
-    const rows = await analyticsRepo.getBusyHoursData(merchantId, new Date('2026-06-09T17:00:00.000Z'));
+    const rows = await analyticsRepo.getBusyHoursData(merchantId, new Date('2026-06-09T17:00:00.000Z'), new Date('2026-06-16T17:00:00.000Z'));
     const byHour = Object.fromEntries(rows.map((r) => [r.hour, r.count]));
     assert.equal(byHour[23], 1);
     assert.equal(byHour[0], 1);
@@ -128,12 +128,83 @@ describe('M6 Analytics (integrasi)', { skip: !infraReady && 'Oracle/Redis tidak 
     const recent = new Date(Date.now() - 6 * 60 * 60 * 1000).toISOString();
     await seedPayment(owner.merchantId, { amount: 1000, source: 'STATIC_QRIS', method: 'QRIS', createdAtUtc: recent });
     await seedPayment(owner.merchantId, { amount: 2000, source: 'TERIMA_PEMBAYARAN', method: 'QRIS', createdAtUtc: recent });
-    await seedPayment(owner.merchantId, { amount: 3000, source: 'POS', method: 'CASH', createdAtUtc: recent });
+    await seedPayment(owner.merchantId, { amount: 3000, source: 'POS', method: 'QRIS', createdAtUtc: recent });
     const res = await api(owner.token).get('/analytics/by-source');
     assert.equal(res.status, 200);
     assert.equal(res.body.data.staticQris.total, 1000);
     assert.equal(res.body.data.receivePayment.total, 2000);
     assert.equal(res.body.data.pos.total, 3000);
+  });
+
+  it('Tunai tidak dihitung sebagai uang masuk di revenue, by-source, busy-hours, by-outlet, dan rekap (POS-03)', async () => {
+    const owner = await merchantOwner();
+    const recent = new Date(Date.now() - 6 * 60 * 60 * 1000).toISOString();
+    await seedPayment(owner.merchantId, { amount: 5000, source: 'POS', method: 'QRIS', createdAtUtc: recent });
+    await seedPayment(owner.merchantId, { amount: 16000, source: 'POS', method: 'CASH', createdAtUtc: recent });
+
+    const revenue = await api(owner.token).get('/analytics/revenue');
+    assert.equal(revenue.status, 200, JSON.stringify(revenue.body));
+    assert.equal(revenue.body.data.last30DaysTotal, 5000);
+    assert.equal(revenue.body.data.transactionCount, 1);
+    assert.equal(revenue.body.data.daily.reduce((s, d) => s + d.total, 0), 5000);
+
+    const bySource = await api(owner.token).get('/analytics/by-source');
+    assert.deepEqual(bySource.body.data.pos, { total: 5000, count: 1 });
+
+    const busy = await api(owner.token).get('/analytics/busy-hours');
+    assert.equal(busy.body.data.hours.reduce((s, x) => s + x.count, 0), 1);
+
+    const byOutlet = await api(owner.token).get('/analytics/by-outlet');
+    assert.deepEqual(byOutlet.body.data.map((r) => [r.total, r.count]), [[5000, 1]]);
+
+    const month = new Date(Date.parse(recent) + 7 * 60 * 60 * 1000).toISOString().slice(0, 7); // bulan WIB
+    const csv = await api(owner.token).get(`/analytics/revenue/export?month=${month}&format=csv`);
+    assert.equal(csv.status, 200);
+    assert.match(csv.text, /Total Penerimaan \(Rp\),5000\r\n/);
+    assert.match(csv.text, /POS Kasir,5000,1/);
+  });
+
+  it('GET /analytics/revenue & busy-hours: filter dateFrom/dateTo + isi 0 untuk hari kosong', async () => {
+    const owner = await merchantOwner();
+    const today = new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10); // tanggal WIB
+    const tenDaysAgo = new Date(Date.now() + 7 * 60 * 60 * 1000 - 10 * 86_400_000).toISOString().slice(0, 10);
+    // 10 hari lalu, 05:00 UTC = 12:00 WIB
+    await seedPayment(owner.merchantId, { amount: 8000, createdAtUtc: `${tenDaysAgo}T05:00:00.000Z` });
+
+    const single = await api(owner.token).get(`/analytics/revenue?dateFrom=${tenDaysAgo}&dateTo=${tenDaysAgo}`);
+    assert.equal(single.status, 200, JSON.stringify(single.body));
+    assert.equal(single.body.data.dateFrom, tenDaysAgo);
+    assert.deepEqual(single.body.data.daily, [{ date: tenDaysAgo, total: 8000, count: 1 }]);
+
+    const span = await api(owner.token).get(`/analytics/revenue?dateFrom=${tenDaysAgo}&dateTo=${today}`);
+    assert.equal(span.body.data.daily.length, 11);
+    assert.equal(span.body.data.daily[0].date, tenDaysAgo);
+    assert.equal(span.body.data.daily.at(-1).date, today);
+    assert.equal(span.body.data.daily.reduce((s, d) => s + d.total, 0), 8000);
+
+    const defaultDaily = await api(owner.token).get('/analytics/revenue');
+    assert.equal(defaultDaily.body.data.daily.length, 7);
+    assert.equal(defaultDaily.body.data.dateTo, today);
+    assert.equal(defaultDaily.body.data.daily.reduce((s, d) => s + d.total, 0), 0, 'di luar 7 hari bawaan');
+
+    const busy = await api(owner.token).get(`/analytics/busy-hours?dateFrom=${tenDaysAgo}&dateTo=${tenDaysAgo}`);
+    assert.equal(busy.status, 200, JSON.stringify(busy.body));
+    assert.equal(busy.body.data.hours[12].count, 1);
+    const busyDefault = await api(owner.token).get('/analytics/busy-hours');
+    assert.equal(busyDefault.body.data.hours.reduce((s, x) => s + x.count, 0), 0);
+
+    const bySource = await api(owner.token).get(`/analytics/by-source?dateFrom=${tenDaysAgo}&dateTo=${tenDaysAgo}`);
+    assert.equal(bySource.body.data.pos.total, single.body.data.daily[0].total, 'daily konsisten dengan by-source');
+  });
+
+  it('Filter tanggal analytics: dateTo < dateFrom, > 6 bulan, atau masa depan → 422', async () => {
+    const owner = await merchantOwner();
+    const tomorrow = new Date(Date.now() + 7 * 60 * 60 * 1000 + 86_400_000).toISOString().slice(0, 10);
+    for (const path of ['/analytics/revenue', '/analytics/busy-hours', '/analytics/by-source', '/analytics/by-outlet']) {
+      assert.equal((await api(owner.token).get(`${path}?dateFrom=2026-06-10&dateTo=2026-06-01`)).status, 422, path);
+      assert.equal((await api(owner.token).get(`${path}?dateFrom=2000-01-01`)).status, 422, path);
+      assert.equal((await api(owner.token).get(`${path}?dateTo=${tomorrow}`)).status, 422, path);
+    }
   });
 
   it('GET /analytics/by-source: format tanggal salah → 422', async () => {
@@ -144,7 +215,7 @@ describe('M6 Analytics (integrasi)', { skip: !infraReady && 'Oracle/Redis tidak 
 
   it('GET /analytics/revenue/export: CSV & PDF', async () => {
     const owner = await merchantOwner();
-    await seedPayment(owner.merchantId, { amount: 4200, source: 'POS', method: 'CASH' });
+    await seedPayment(owner.merchantId, { amount: 4200, source: 'POS', method: 'QRIS' });
     const now = new Date();
     const month = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
 

@@ -66,7 +66,7 @@ export const findOutletQrisForMerchant = async (merchantId, outletId, conn) => {
 };
 
 /** Routing callback QRIS statis (QR-07): NMID → outlet → merchant (BC-48). */
-export const findMerchantQrisByNmid = async (nmid, conn) => {
-  const { rows } = await exec(conn, `SELECT ${COLUMNS} ${FROM} WHERE q.nmid = :nmid`, { nmid });
+export const findMerchantQrisByNmid = async (nmid, conn, { forUpdate = false } = {}) => {
+  const { rows } = await exec(conn, `SELECT ${COLUMNS} ${FROM} WHERE q.nmid = :nmid${forUpdate ? ' FOR UPDATE OF q.id' : ''}`, { nmid });
   return toMerchantQris(rows[0]) ?? null;
 };

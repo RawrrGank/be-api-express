@@ -96,6 +96,32 @@ export const createUser = async ({ id, role, name, email, phone, passwordHash },
   );
 };
 
+/**
+ * Registrasi ulang atas data yang belum terverifikasi (AUTH-01): nomor HP dilepas dari akun belum terverifikasi lain,
+ * lalu akun belum terverifikasi dengan email ini diambil alih (nama/HP/password baru). Mengembalikan id akun yang
+ * diambil alih, atau null bila tidak ada. Akun terverifikasi tidak pernah tersentuh.
+ */
+export const reclaimUnverified = async ({ email, phone, name, passwordHash }, conn) => {
+  await exec(
+    conn,
+    `UPDATE users SET phone = NULL, updated_at = ${NOW_UTC}
+     WHERE phone = :phone AND is_verified = 0 AND role = 'OWNER' AND (email IS NULL OR email <> :email)`,
+    { phone, email },
+  );
+  const { rows } = await exec(
+    conn,
+    `SELECT id FROM users WHERE email = :email AND is_verified = 0 AND role = 'OWNER' FOR UPDATE`,
+    { email },
+  );
+  if (!rows[0]) return null;
+  await exec(
+    conn,
+    `UPDATE users SET name = :name, phone = :phone, password_hash = :passwordHash, updated_at = ${NOW_UTC} WHERE id = :id`,
+    { id: rows[0].ID, name, phone, passwordHash },
+  );
+  return rows[0].ID;
+};
+
 export const markVerified = async (id, conn) => {
   await exec(conn, `UPDATE users SET is_verified = 1, updated_at = ${NOW_UTC} WHERE id = :id`, { id }, { autoCommit: !conn });
 };

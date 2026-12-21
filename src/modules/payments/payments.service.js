@@ -6,6 +6,7 @@ import { emitPaymentEvent } from '../../lib/payment-events.js';
 import { inquiryPayment, isProviderConfigured, ProviderError } from '../../lib/qris-provider.js';
 import { AppError } from '../../utils/app-error.js';
 import { earliestFilterDate } from '../../utils/datetime.js';
+import { parseSnapAmount } from '../../utils/money.js';
 import { toOffset } from '../../utils/pagination.js';
 import { buildDynamicEmv } from '../../utils/qris.js';
 import { isUniqueViolation } from '../../utils/sql.js';
@@ -261,13 +262,28 @@ export const emitAll = (events) => {
   for (const ev of events) if (ev) emitPaymentEvent(...ev);
 };
 
-/** Inquiry penyedia → { paid, paidInTime, paidTime } untuk pembayaran QRIS dinamis. */
+/** Nominal inquiry "10000.00" → rupiah; null bila penyedia tidak mengirim nominal. Format rusak = tidak cocok (NaN). */
+const inquiryAmount = (amountValue) => {
+  if (amountValue == null) return null;
+  try {
+    return parseSnapAmount(String(amountValue));
+  } catch {
+    return Number.NaN;
+  }
+};
+
+/** Inquiry penyedia → { paid, paidInTime, paidTime, paidAmount, amountMismatch } untuk pembayaran QRIS dinamis. */
 const inquire = async (payment) => {
   const result = await inquiryPayment({ partnerReferenceNo: payment.partnerReferenceNo, referenceNo: payment.referenceNo });
   const paid = result.status === SNAP_STATUS_SUCCESS;
+  // QR-13: nominal beda tidak boleh melunasi tagihan (sama dengan jalur webhook). Nominal tidak dikirim → percaya status.
+  const paidAmount = inquiryAmount(result.amountValue);
+  const amountMismatch = paid && paidAmount !== null && paidAmount !== payment.amount;
   return {
     paid,
-    paidInTime: paid && paidWithinValidity(result.paidTime, payment.validityPeriod),
+    amountMismatch,
+    paidAmount: amountMismatch ? paidAmount : payment.amount,
+    paidInTime: paid && !amountMismatch && paidWithinValidity(result.paidTime, payment.validityPeriod),
     paidTime: result.paidTime,
     referenceNo: result.raw?.originalReferenceNo ?? result.raw?.referenceNo ?? null,
   };
@@ -411,9 +427,11 @@ export const expireOne = async (paymentId) => {
           merchantId: locked.merchantId,
           source: locked.source,
           relatedPaymentId: locked.id,
-          amount: locked.amount,
+          amount: Number.isFinite(result.paidAmount) ? result.paidAmount : locked.amount,
           referenceNo: result.referenceNo,
-          reason: 'Dibayar setelah masa berlaku QR (QR-03)',
+          reason: result.amountMismatch
+            ? 'Nominal inquiry berbeda dengan tagihan (QR-13)'
+            : 'Dibayar setelah masa berlaku QR (QR-03)',
         }),
       );
     }

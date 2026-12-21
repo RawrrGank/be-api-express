@@ -575,6 +575,53 @@ describe('M4 POS (integrasi)', { skip: !infraReady && 'Oracle/Redis tidak tersed
     await query('DELETE FROM orders WHERE id = :id', { id: expiredOrderId });
   });
 
+  it('batal & refund ganda bersamaan: hanya satu yang berhasil, stok kembali tepat sekali', async () => {
+    const { owner, category } = await ownerWithPos();
+    const product = await addProductWithStock(owner, category.id, 10);
+    const stock = async () => (await api(owner.token).get(`/pos/products/${product.id}`)).body.data.stockCurrent;
+
+    const qris = await api(owner.token).post('/pos/orders/checkout/qris').send({ items: [{ productId: product.id, quantity: 3 }] });
+    assert.equal(qris.status, 201, JSON.stringify(qris.body));
+    const cancels = await Promise.all([1, 2].map(() => api(owner.token).post(`/pos/orders/${qris.body.data.id}/cancel`)));
+    assert.deepEqual(cancels.map((r) => r.status).sort(), [200, 409]);
+    assert.equal(await stock(), 10, 'reservasi dilepas tepat sekali');
+
+    const cash = await api(owner.token).post('/pos/orders/checkout/cash').send({ items: [{ productId: product.id, quantity: 2 }], cashReceived: 50_000 });
+    assert.equal(cash.status, 201, JSON.stringify(cash.body));
+    const refunds = await Promise.all([1, 2].map(() => api(owner.token).post(`/pos/orders/${cash.body.data.id}/refund`).send({ reason: 'uji' })));
+    assert.deepEqual(refunds.map((r) => r.status).sort(), [200, 422]);
+    assert.equal(await stock(), 10, 'stok refund dikembalikan tepat sekali');
+  });
+
+  it('batal ditolak bila pembayarannya sudah lunas duluan (webhook menang balapan) → order tidak jadi CANCELLED', async () => {
+    const { owner, category } = await ownerWithPos();
+    const product = await addProductWithStock(owner, category.id, 5);
+    const res = await api(owner.token).post('/pos/orders/checkout/qris').send({ items: [{ productId: product.id, quantity: 1 }] });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    // Keadaan sesaat ketika webhook sudah melunasi pembayaran tetapi order belum terbaca ulang oleh request batal.
+    await query(`UPDATE payments SET status = 'SUCCESS' WHERE id = :id`, { id: res.body.data.payment.paymentId });
+
+    const cancel = await api(owner.token).post(`/pos/orders/${res.body.data.id}/cancel`);
+    assert.equal(cancel.status, 409, JSON.stringify(cancel.body));
+    const order = (await query('SELECT status FROM orders WHERE id = :id', { id: res.body.data.id })).rows[0];
+    assert.equal(order.STATUS, 'PENDING');
+    assert.equal((await api(owner.token).get(`/pos/products/${product.id}`)).body.data.stockCurrent, 4, 'stok tidak dilepas');
+  });
+
+  it('refund order dengan produk sama di beberapa baris mengembalikan seluruh qty', async () => {
+    const { owner, category } = await ownerWithPos();
+    const product = await addProductWithStock(owner, category.id, 10);
+    const res = await api(owner.token).post('/pos/orders/checkout/cash').send({
+      items: [{ productId: product.id, quantity: 2 }, { productId: product.id, quantity: 3 }],
+      cashReceived: 100_000,
+    });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    assert.equal((await api(owner.token).get(`/pos/products/${product.id}`)).body.data.stockCurrent, 5);
+    const refund = await api(owner.token).post(`/pos/orders/${res.body.data.id}/refund`).send({ reason: 'uji' });
+    assert.equal(refund.status, 200, JSON.stringify(refund.body));
+    assert.equal((await api(owner.token).get(`/pos/products/${product.id}`)).body.data.stockCurrent, 10);
+  });
+
   it('validasi keranjang: sukses, stok tidak cukup, produk tidak aktif, produk tidak ditemukan', async () => {
     const { owner, category } = await ownerWithPos();
     const inStock = await addProductWithStock(owner, category.id, 3, { sellPrice: 5_000 });

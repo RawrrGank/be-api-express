@@ -745,47 +745,69 @@ export const listOrders = async ({ merchantId, cashierId, outletId, status, meth
   };
 };
 
-export const updateOrderStatus = async (orderId, { status, refundReason, refundBy, refundedAt }, conn) => {
+/** Ubah status order. `fromStatus` = transisi bersyarat (cegah request ganda); true bila baris berubah. */
+export const updateOrderStatus = async (orderId, { status, fromStatus, refundReason, refundBy, refundedAt }, conn) => {
   const setClauses = ['status = :status'];
-  const binds = { orderId, status };
+  const binds = { orderId, status, ...(fromStatus ? { fromStatus } : {}) };
   if (refundReason != null) { setClauses.push('refund_reason = :refundReason'); binds.refundReason = refundReason; }
   if (refundBy != null) { setClauses.push('refund_by = :refundBy'); binds.refundBy = refundBy; }
   if (refundedAt != null) {
     setClauses.push(`refunded_at = ${utcParam('refundedAt')}`);
     binds.refundedAt = toUtcParam(refundedAt);
   }
-  await exec(conn, `UPDATE orders SET ${setClauses.join(', ')} WHERE id = :orderId`, binds);
+  const { rowsAffected } = await exec(
+    conn,
+    `UPDATE orders SET ${setClauses.join(', ')} WHERE id = :orderId${fromStatus ? ' AND status = :fromStatus' : ''}`,
+    binds,
+  );
+  return rowsAffected === 1;
 };
 
-/** Kembalikan stok order yang sudah PAID (REFUND movement). */
-export const refundOrderStock = async (orderId, actor, note, conn) => {
+/**
+ * Kembalikan stok order (REFUND/RELEASE). Qty dijumlah per produk (keranjang boleh memuat produk yang sama di
+ * beberapa baris) dan produk dikunci satu per satu dengan urutan id tetap agar tidak saling deadlock.
+ */
+const returnOrderStock = async (orderId, { type, actor, note }, conn) => {
   const { rows } = await exec(
     conn,
-    `SELECT oi.product_id, oi.quantity, o.merchant_id, o.outlet_id, p.stock_current, p.unlimited_stock
+    `SELECT oi.product_id, SUM(oi.quantity) AS quantity, o.merchant_id, o.outlet_id
      FROM order_items oi
      JOIN orders o ON o.id = oi.order_id
-     JOIN products p ON p.id = oi.product_id
      WHERE oi.order_id = :orderId AND oi.product_id IS NOT NULL
-     FOR UPDATE OF p.stock_current`,
+     GROUP BY oi.product_id, o.merchant_id, o.outlet_id
+     ORDER BY oi.product_id`,
     { orderId },
   );
   for (const r of rows) {
-    if (r.UNLIMITED_STOCK === 1) continue;
     const productId = r.PRODUCT_ID;
     const qty = Number(r.QUANTITY);
-    const merchantId = r.MERCHANT_ID;
-    const stockBefore = Number(r.STOCK_CURRENT);
+    const { rows: pRows } = await exec(
+      conn,
+      'SELECT stock_current, unlimited_stock FROM products WHERE id = :productId FOR UPDATE',
+      { productId },
+    );
+    if (!pRows[0] || pRows[0].UNLIMITED_STOCK === 1) continue;
+    const stockBefore = Number(pRows[0].STOCK_CURRENT);
     const stockAfter = stockBefore + qty;
     await exec(conn, `UPDATE products SET stock_current = :stockAfter, updated_at = ${NOW_UTC} WHERE id = :productId`, { stockAfter, productId });
     await exec(
       conn,
       `INSERT INTO stock_history
          (id, product_id, merchant_id, outlet_id, movement_type, quantity, stock_before, stock_after, actor, note, order_id)
-       VALUES (:id, :productId, :merchantId, :outletId, 'REFUND', :qty, :stockBefore, :stockAfter, :actor, :note, :orderId)`,
-      { id: randomUUID(), productId, merchantId, outletId: r.OUTLET_ID, qty, stockBefore, stockAfter, actor, note: note ?? null, orderId },
+       VALUES (:id, :productId, :merchantId, :outletId, :type, :qty, :stockBefore, :stockAfter, :actor, :note, :orderId)`,
+      {
+        id: randomUUID(), productId, merchantId: r.MERCHANT_ID, outletId: r.OUTLET_ID, type, qty,
+        stockBefore, stockAfter, actor, note: note ?? null, orderId,
+      },
     );
   }
 };
+
+/** Kembalikan stok order yang sudah PAID (REFUND movement). */
+export const refundOrderStock = (orderId, actor, note, conn) => returnOrderStock(orderId, { type: 'REFUND', actor, note }, conn);
+
+/** Lepas reservasi stok order POS (SALE → RELEASE) saat order CANCELLED/EXPIRED via webhook/job. */
+export const releaseOrderStock = (orderId, conn) => returnOrderStock(orderId, { type: 'RELEASE', actor: 'SYSTEM', note: null }, conn);
 
 /** Laporan penjualan agregat untuk rentang tanggal. */
 export const getSalesReport = async (merchantId, fromIso, toIso, outletId = null) => {
@@ -915,37 +937,4 @@ export const getCashierReport = async (merchantId, fromIso, toIso, outletId = nu
     cashTotal: Number(r.CASH_TOTAL),
     outlet: r.OUTLET_ID ? { id: r.OUTLET_ID, code: r.OUTLET_CODE, name: r.OUTLET_NAME } : null,
   }));
-};
-
-/** Lepas reservasi stok order POS (SALE → RELEASE) saat order CANCELLED/EXPIRED via webhook/job. */
-export const releaseOrderStock = async (orderId, conn) => {
-  const { rows } = await exec(
-    conn,
-    `SELECT oi.product_id, oi.quantity, o.merchant_id, o.outlet_id
-     FROM order_items oi
-     JOIN orders o ON o.id = oi.order_id
-     WHERE oi.order_id = :orderId AND oi.product_id IS NOT NULL`,
-    { orderId },
-  );
-  for (const r of rows) {
-    const productId = r.PRODUCT_ID;
-    const qty = Number(r.QUANTITY);
-    const merchantId = r.MERCHANT_ID;
-    const { rows: pRows } = await exec(
-      conn,
-      `SELECT stock_current, unlimited_stock FROM products WHERE id = :productId FOR UPDATE`,
-      { productId },
-    );
-    if (!pRows[0] || pRows[0].UNLIMITED_STOCK === 1) continue;
-    const stockBefore = Number(pRows[0].STOCK_CURRENT);
-    const stockAfter = stockBefore + qty;
-    await exec(conn, `UPDATE products SET stock_current = :stockAfter, updated_at = ${NOW_UTC} WHERE id = :productId`, { stockAfter, productId });
-    await exec(
-      conn,
-      `INSERT INTO stock_history
-         (id, product_id, merchant_id, outlet_id, movement_type, quantity, stock_before, stock_after, actor, note, order_id)
-       VALUES (:id, :productId, :merchantId, :outletId, 'RELEASE', :qty, :stockBefore, :stockAfter, 'SYSTEM', NULL, :orderId)`,
-      { id: randomUUID(), productId, merchantId, outletId: r.OUTLET_ID, qty, stockBefore, stockAfter, orderId },
-    );
-  }
 };

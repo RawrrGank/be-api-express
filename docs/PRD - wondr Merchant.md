@@ -8,6 +8,8 @@ PRD v2 hanya memuat kebutuhan fungsional (FR) dan business constraint untuk apli
 
 **Pembaruan 15 Des 2026 (v2.2):** satu merchant kini bisa punya **beberapa outlet**. Setiap outlet punya QRIS statis dan NMID sendiri serta rekening pencairan yang dipilih dari rekening milik OWNER. Menambah atau mengubah outlet, termasuk mengganti rekening, wajib diverifikasi dengan OTP email. Dashboard, mutasi, laporan, dan settlement bisa dilihat per outlet. Kasir ditempatkan di satu outlet dan login memakai kode outlet tersebut. Satu nasabah simulasi bisa punya beberapa rekening. Lihat bagian 3.15 (OUT-01 sampai OUT-09), CSH-04, SIM-06, ANL-06, NOTIF-07, bagian 4.7 (BC-47 sampai BC-53), revisi pada BC-01, BC-03, BC-10, BC-45, AUTH-05, AUTH-07, AUTH-08, SIM-01 sampai SIM-04, STL-01 sampai STL-05, NOTIF-06, dan keputusan di bagian 5. Requirement yang direvisi ditandai *(v2.2)*.
 
+**Pembaruan 21 Des 2026 (v2.3):** stok kini dicatat **per outlet**. Kategori, produk, dan harga tetap satu katalog per merchant, tetapi jumlah stok, stok menipis, dan riwayat stok terpisah untuk setiap outlet. Penjualan, reservasi QRIS, pelepasan reservasi, dan refund hanya memengaruhi stok outlet tempat order dibuat. Kasir bisa melihat stok outletnya dan mencatat stok masuk di outletnya. Transfer stok antaroutlet tetap di luar cakupan. Lihat PRD-10, POS-18, revisi pada PRD-04 sampai PRD-06, PRD-09, POS-01 sampai POS-05, POS-10, BC-23, BC-28, BC-51, tabel hak akses dan notifikasi, serta keputusan di bagian 5. Requirement yang direvisi ditandai *(v2.3)*.
+
 Prioritas memakai MoSCoW: **M** = inti, produk tidak berfungsi tanpanya; **S** = penting, tetapi produk tetap berfungsi tanpanya; **C** = nilai tambah.
 
 ## 1. Ruang lingkup
@@ -39,7 +41,7 @@ Backoffice mengirim keputusan pengajuan lewat API internal berisi status (IN\_RE
 - Semua fitur untuk pembeli (customer).
 - Integrasi produksi: e-KYC, Dukcapil/OSS, switching QRIS atau PJSP asli, serta settlement dana sungguhan. Settlement **simulasi** ke rekening simulasi masuk cakupan (bagian 3.14).
 - Varian produk, promo, mode offline, cetak struk ke printer thermal, dan pengelolaan kas laci per shift.
-- Untuk multi-outlet *(v2.2)*: stok per outlet, transfer stok antaroutlet, harga atau katalog berbeda per outlet, peran manajer outlet, MID atau jenis usaha (MCC) berbeda per outlet, dan peninjauan verifikator untuk outlet tambahan. Katalog dan stok berlaku bersama untuk seluruh outlet (BC-51).
+- Untuk multi-outlet *(v2.2, direvisi v2.3)*: transfer stok antaroutlet, harga atau katalog berbeda per outlet, batas stok minimum berbeda per outlet, peran manajer outlet, MID atau jenis usaha (MCC) berbeda per outlet, dan peninjauan verifikator untuk outlet tambahan. Katalog dan harga berlaku bersama untuk seluruh outlet, sedangkan stok dicatat per outlet (BC-51).
 - Peran pengguna merchant selain OWNER dan CASHIER, misalnya Manajer atau Admin. Peran NASABAH hanya ada untuk simulasi rekening (bagian 3.14) dan tidak punya akses ke aplikasi merchant.
 - PIN untuk ganti kasir di perangkat bersama; kasir login dengan username dan password (AUTH-08).
 - Penyelesaian pembayaran berstatus NEEDS\_REVIEW. Di produksi, kasus ini mengikuti alur pengaduan BNI sesuai ketentuan perlindungan konsumen Bank Indonesia.
@@ -63,7 +65,8 @@ Ada dua role di sisi merchant. OWNER dan CASHIER sama-sama bisa memakai mobile d
 | Analitik uang masuk | Ringkasan dan grafik 7 hari, per outlet atau semua outlet | Lengkap, per outlet atau semua outlet | Tidak |
 | Kelola outlet dan rekening pencairan outlet (dengan OTP email) | Ya | Ya | Tidak |
 | Aktivasi / nonaktivasi modul POS | Ya | Ya | Tidak |
-| Kategori, produk, stok, riwayat stok | Ya | Ya | Tidak, hanya lihat di grid POS |
+| Kategori dan produk | Ya | Ya | Tidak, hanya lihat di grid POS |
+| Stok dan riwayat stok *(v2.3)* | Ya, semua outlet: stok masuk dan koreksi | Ya, semua outlet: stok masuk dan koreksi | Lihat stok outletnya dan catat stok masuk di outletnya (POS-18); tidak bisa koreksi |
 | Kelola akun kasir dan penempatan outlet-nya | Ya | Ya | Tidak |
 | Transaksi di mode Kasir | Ya, setelah memilih outlet | Ya, setelah memilih outlet | Ya, hanya di outlet tempat ia ditempatkan |
 | Riwayat transaksi POS | Semua kasir, per outlet atau semua outlet | Semua kasir, per outlet atau semua outlet | Milik sendiri |
@@ -159,7 +162,7 @@ Daftar kejadian yang memicu notifikasi:
 | Status pengajuan berubah (NOTIF-01) | OWNER | In-app, email, push | Setiap perubahan status |
 | Pembayaran QRIS berhasil dari QRIS statis, Terima Pembayaran, atau checkout POS (NOTIF-03) | OWNER | Push, in-app | Setiap pembayaran |
 | Pembayaran checkout QRIS berhasil (NOTIF-03) | Pengguna yang membuka layar checkout | Layar mode Kasir | Setiap order QRIS |
-| Stok menipis (PRD-06) | OWNER | In-app | Sekali setiap kali stok turun melewati batas |
+| Stok menipis (PRD-06) *(v2.3)* | OWNER | In-app, menyebut nama outlet | Sekali setiap kali stok suatu outlet turun melewati batas |
 | Settlement berhasil (NOTIF-06) | OWNER | In-app, email | Satu ringkasan per jadwal settlement untuk semua outlet (maks. 5 kali sehari) |
 | OTP perubahan outlet (OUT-07, NOTIF-07) | OWNER | Email | Setiap permintaan tambah, ubah, ganti rekening, nonaktifkan, atau aktifkan outlet |
 | Perubahan outlet diterapkan (NOTIF-07) | OWNER | In-app, email | Setiap perubahan outlet yang berhasil dikonfirmasi |
@@ -198,18 +201,19 @@ Mutasi pembayaran di web mengikuti QR-10 dan QR-11 (bagian 3.4).
 
 ### 3.9 POS: katalog dan stok (mobile & web)
 
-Semua kebutuhan di bagian 3.9–3.11 hanya untuk OWNER pada merchant yang modul POS-nya aktif. Kebutuhan ini tersedia di aplikasi mobile dan web, kecuali import CSV (PRD-09) yang hanya di web. Kategori, produk, harga, dan stok berlaku bersama untuk seluruh outlet merchant (BC-51): penjualan dari outlet mana pun mengurangi stok yang sama, dan riwayat stok mencatat outlet asal order untuk tipe SALE, RELEASE, dan REFUND *(v2.2)*.
+Semua kebutuhan di bagian 3.9–3.11 hanya untuk OWNER pada merchant yang modul POS-nya aktif, kecuali stok masuk oleh kasir dari mode Kasir (POS-18). Kebutuhan ini tersedia di aplikasi mobile dan web, kecuali import CSV (PRD-09) yang hanya di web. Kategori, produk, dan harga berlaku bersama untuk seluruh outlet merchant, sedangkan stok dicatat per outlet (BC-51) *(v2.3)*: setiap outlet punya jumlah stok sendiri, penjualan hanya mengurangi stok outlet tempat order dibuat, dan setiap catatan riwayat stok menyebut outletnya.
 
 | ID | Kebutuhan | Prioritas | Kriteria penerimaan |
 | --- | --- | --- | --- |
 | PRD-01 | CRUD kategori produk | M | Nama kategori unik per merchant; kategori yang masih berisi produk tidak bisa dihapus |
 | PRD-02 | CRUD produk | M | Field: nama, SKU (opsional, unik per merchant, dibuat otomatis jika kosong), kategori (wajib), harga jual (minimal Rp1), harga modal (opsional), satuan, deskripsi, foto (maksimal 3, masing-masing 2 MB); produk yang sudah pernah terjual tidak bisa dihapus, hanya dinonaktifkan |
 | PRD-03 | Aktif/nonaktif produk | M | Produk nonaktif tidak muncul di mode Kasir tetapi tetap tampil di riwayat transaksi |
-| PRD-04 | Manajemen stok | M | Stok awal diisi saat membuat produk; pemilik bisa menambah stok masuk dan mengoreksi stok dengan catatan wajib; stok tidak boleh negatif; ada opsi “tanpa stok” untuk produk jasa atau tak terbatas; stok dan jumlah di keranjang selalu bilangan bulat |
-| PRD-05 | Riwayat pergerakan stok | M | Setiap perubahan tercatat: tipe (IN, SALE, ADJUSTMENT, RELEASE, REFUND), jumlah, stok sebelum/sesudah, pelaku, waktu, dan referensi order jika ada; refund dicatat sebagai tipe REFUND dengan referensi order |
-| PRD-06 | Peringatan stok menipis | S | Batas minimum diatur per produk; produk dengan stok ≤ batas ditandai di daftar produk dan memicu notifikasi in-app ke OWNER sekali setiap kali stok turun melewati batas, bukan di setiap transaksi |
+| PRD-04 | Manajemen stok *(v2.3)* | M | Stok awal diisi saat membuat produk dan masuk ke outlet yang dipilih (default outlet utama); pemilik memilih outlet lalu menambah stok masuk atau mengoreksi stok outlet itu dengan catatan wajib; stok setiap outlet tidak boleh negatif; ada opsi “tanpa stok” untuk produk jasa atau tak terbatas, dan mengubah produk menjadi “tanpa stok” menolkan stoknya di semua outlet; stok dan jumlah di keranjang selalu bilangan bulat |
+| PRD-05 | Riwayat pergerakan stok *(v2.3)* | M | Setiap perubahan tercatat: outlet, tipe (IN, SALE, ADJUSTMENT, RELEASE, REFUND), jumlah, stok outlet sebelum/sesudah, pelaku, waktu, dan referensi order jika ada; refund dicatat sebagai tipe REFUND dengan referensi order; OWNER bisa memfilter riwayat per outlet atau melihat semua outlet |
+| PRD-06 | Peringatan stok menipis *(v2.3)* | S | Batas minimum diatur per produk dan berlaku untuk setiap outlet; produk dengan stok outlet ≤ batas ditandai di daftar produk outlet itu dan di daftar stok menipis (per outlet atau semua outlet aktif), dan memicu notifikasi in-app ke OWNER yang menyebut nama outlet, sekali setiap kali stok outlet itu turun melewati batas, bukan di setiap transaksi |
 | PRD-07 | Pencarian dan filter produk | M | Cari nama/SKU, filter kategori dan status; paginasi 20 item |
-| PRD-09 | Import produk dari CSV | C | Template CSV disediakan; baris galat dilaporkan tanpa membatalkan baris yang valid |
+| PRD-09 | Import produk dari CSV *(v2.3)* | C | Template CSV disediakan; baris galat dilaporkan tanpa membatalkan baris yang valid; stok awal dari CSV masuk ke outlet utama |
+| PRD-10 | Stok per outlet *(v2.3)* | M | Daftar dan detail produk menampilkan stok outlet terpilih (default outlet utama), dan OWNER bisa mengganti outlet; detail produk juga menampilkan total stok semua outlet serta stok setiap outlet beserta tanda stok menipis. Outlet baru mulai dengan stok 0 untuk semua produk. Outlet nonaktif tetap menyimpan stoknya dan stoknya tetap bisa dikoreksi OWNER. Stok tidak bisa dipindahkan antaroutlet; pemindahan fisik dicatat manual sebagai koreksi di outlet asal dan stok masuk di outlet tujuan |
 
 ### 3.10 POS: akun kasir (mobile & web)
 
@@ -226,7 +230,7 @@ Semua kebutuhan di bagian 3.9–3.11 hanya untuk OWNER pada merchant yang modul 
 | ID | Kebutuhan | Prioritas | Kriteria penerimaan |
 | --- | --- | --- | --- |
 | POS-07 | Riwayat transaksi semua kasir *(v2.2)* | M | Filter outlet, tanggal, status, metode bayar, dan kasir; detail menampilkan outlet, item dengan harga saat transaksi, kasir, metode bayar, status, dan nomor referensi pembayaran |
-| POS-10 | Refund transaksi lunas | M | Hanya OWNER, dari mobile atau web; alasan wajib; status berubah ke REFUNDED; stok dikembalikan dan tercatat di riwayat stok dengan referensi order; untuk QRIS hanya berupa pencatatan, tanpa pengembalian dana sungguhan; refund order QRIS tidak mengubah status pembayarannya (tetap SUCCESS), dan mutasi serta analitik uang masuk tetap menghitungnya; refund hanya untuk seluruh order, paling lambat 7 hari kalender (WIB) setelah tanggal transaksi |
+| POS-10 | Refund transaksi lunas | M | Hanya OWNER, dari mobile atau web; alasan wajib; status berubah ke REFUNDED; stok dikembalikan ke outlet tempat order dibuat *(v2.3)* dan tercatat di riwayat stok dengan referensi order; untuk QRIS hanya berupa pencatatan, tanpa pengembalian dana sungguhan; refund order QRIS tidak mengubah status pembayarannya (tetap SUCCESS), dan mutasi serta analitik uang masuk tetap menghitungnya; refund hanya untuk seluruh order, paling lambat 7 hari kalender (WIB) setelah tanggal transaksi |
 | POS-08 | Laporan penjualan *(v2.2)* | M | Per outlet atau semua outlet (OUT-09), per hari atau rentang tanggal; saat “Semua outlet” dipilih, ditambah rincian penjualan bersih dan jumlah transaksi per outlet; penjualan kotor dan bersih, jumlah transaksi, rincian tunai dan QRIS, 5 produk terlaris; pembayaran QRIS di luar kasir (QRIS statis dan Terima Pembayaran) ditampilkan sebagai baris terpisah dan tidak dijumlahkan ke total penjualan. Laporan menampilkan penjualan kotor, refund, dan penjualan bersih (penjualan kotor, yaitu harga item sebelum diskon, dikurangi diskon dan refund). Order yang direfund tetap dihitung di penjualan kotor pada tanggal transaksinya, sedangkan refund dicatat sebagai baris terpisah pada tanggal refund. Rincian tunai dan QRIS serta 5 produk terlaris memakai angka bersih |
 | POS-12 | Rincian penjualan per kasir *(v2.2)* | S | Penjualan bersih, jumlah transaksi, dan total tunai per kasir untuk rentang tanggal dan outlet terpilih (angka dihitung dari outlet tempat order dibuat, sehingga kasir yang dipindah bisa muncul di dua outlet), sebagai acuan pencocokan kas manual; OWNER yang bertransaksi di mode Kasir tampil sebagai baris tersendiri; refund tampil di baris OWNER karena OWNER yang melakukannya, dan angka kasir order asal tidak berubah |
 | POS-11 | Perkiraan laba kotor | C | Penjualan bersih dikurangi harga modal, dihitung hanya untuk produk yang harga modalnya diisi |
@@ -237,18 +241,19 @@ Dipakai CASHIER, dan OWNER lewat menu “Kasir”, di aplikasi mobile maupun web
 
 | ID | Kebutuhan | Prioritas | Kriteria penerimaan |
 | --- | --- | --- | --- |
-| POS-01 | Grid produk dengan pencarian dan tab kategori | M | Hanya produk aktif; produk yang stoknya habis tampil abu-abu dan tidak bisa dipilih |
-| POS-02 | Keranjang | M | Tambah/kurangi jumlah, hapus item, catatan per pesanan; jumlah tidak boleh melebihi stok tersedia; saat checkout, harga, status, dan stok produk diambil dari data server terbaru, dan jika ada yang berubah checkout ditolak dengan pesan lalu keranjang diperbarui |
-| POS-03 | Checkout tunai | M | Input uang diterima (tidak boleh kurang dari total) dengan tombol cepat “Uang pas”; kembalian dihitung otomatis; transaksi langsung PAID dan stok berkurang; checkout tunai membuat catatan pembayaran dengan metode TUNAI yang tidak muncul di mutasi QRIS maupun analitik uang masuk; selesai dalam ≤ 4 klik atau ketukan setelah produk dipilih; jika beberapa checkout bersamaan memperebutkan stok yang sama, hanya checkout yang masih mendapat stok tersedia yang berhasil; yang lain ditolak dengan pesan stok tidak cukup yang menyebut produknya, dan keranjangnya tetap utuh. Stok tersedia adalah stok dikurangi reservasi order QRIS yang masih PENDING |
-| POS-04 | Checkout QRIS | M | Membuat order PENDING dan QR dinamis yang bisa ditampilkan layar penuh agar mudah dipindai pembeli, dengan hitung mundur 15 menit; stok direservasi sampai lunas, dibatalkan, atau kedaluwarsa; jika beberapa checkout bersamaan memperebutkan stok yang sama, hanya checkout yang masih mendapat stok tersedia yang berhasil; yang lain ditolak dengan pesan stok tidak cukup yang menyebut produknya, dan keranjangnya tetap utuh. Stok tersedia adalah stok dikurangi reservasi order QRIS yang masih PENDING |
+| POS-01 | Grid produk dengan pencarian dan tab kategori *(v2.3)* | M | Hanya produk aktif; stok yang ditampilkan adalah stok outlet tempat mode Kasir dibuka; produk yang stok outletnya habis tampil abu-abu dan tidak bisa dipilih |
+| POS-02 | Keranjang | M | Tambah/kurangi jumlah, hapus item, catatan per pesanan; jumlah tidak boleh melebihi stok tersedia di outlet tersebut *(v2.3)*; saat checkout, harga, status, dan stok produk diambil dari data server terbaru, dan jika ada yang berubah checkout ditolak dengan pesan lalu keranjang diperbarui |
+| POS-03 | Checkout tunai | M | Input uang diterima (tidak boleh kurang dari total) dengan tombol cepat “Uang pas”; kembalian dihitung otomatis; transaksi langsung PAID dan stok berkurang; checkout tunai membuat catatan pembayaran dengan metode TUNAI yang tidak muncul di mutasi QRIS maupun analitik uang masuk; selesai dalam ≤ 4 klik atau ketukan setelah produk dipilih; jika beberapa checkout bersamaan memperebutkan stok yang sama, hanya checkout yang masih mendapat stok tersedia yang berhasil; yang lain ditolak dengan pesan stok tidak cukup yang menyebut produknya, dan keranjangnya tetap utuh. Stok tersedia adalah stok outlet tempat order dibuat dikurangi reservasi order QRIS outlet itu yang masih PENDING *(v2.3)* |
+| POS-04 | Checkout QRIS | M | Membuat order PENDING dan QR dinamis yang bisa ditampilkan layar penuh agar mudah dipindai pembeli, dengan hitung mundur 15 menit; stok direservasi sampai lunas, dibatalkan, atau kedaluwarsa; jika beberapa checkout bersamaan memperebutkan stok yang sama, hanya checkout yang masih mendapat stok tersedia yang berhasil; yang lain ditolak dengan pesan stok tidak cukup yang menyebut produknya, dan keranjangnya tetap utuh. Stok tersedia adalah stok outlet tempat order dibuat dikurangi reservasi order QRIS outlet itu yang masih PENDING *(v2.3)* |
 | POS-14 | Cek status pembayaran manual | S | Tombol “Cek status” memanggil inquiry qr-mpm-query ke penyedia jika layar belum berubah, misalnya saat koneksi real-time terputus; jika hasilnya 00, status diperbarui seperti callback valid; berlaku juga di layar Terima Pembayaran (QR-09) |
-| POS-05 | Batalkan transaksi pending | M | Status menjadi CANCELLED dan stok yang direservasi dilepas; bisa dilakukan kasir pembuat order atau OWNER dan tercatat di riwayat order; order QRIS PENDING tidak bisa diubah ke tunai, kasir membatalkannya lalu checkout ulang dengan tunai |
+| POS-05 | Batalkan transaksi pending | M | Status menjadi CANCELLED dan stok yang direservasi dilepas kembali ke outlet tempat order dibuat *(v2.3)*; bisa dilakukan kasir pembuat order atau OWNER dan tercatat di riwayat order; order QRIS PENDING tidak bisa diubah ke tunai, kasir membatalkannya lalu checkout ulang dengan tunai |
 | POS-06 | Struk digital *(v2.2)* | M | Berisi nama merchant, nama dan alamat outlet, nomor transaksi (format TRX-YYYYMMDD-NNNN, urutan direset setiap hari per merchant), nama kasir, item, total, metode bayar, uang diterima dan kembalian (tunai), waktu; bisa diunduh sebagai gambar/PDF dan dicetak lewat dialog cetak browser; di mobile, struk bisa dibagikan lewat menu bagikan perangkat |
 | POS-13 | Riwayat transaksi milik sendiri | M | CASHIER hanya melihat transaksi yang ia buat, dengan filter tanggal dan status; bisa membuka ulang struk; tidak ada aksi refund |
 | POS-15 | Tampilan untuk layar kasir | S | Mode Kasir nyaman dipakai di ponsel dan tablet lewat aplikasi mobile, serta di desktop dan tablet lanskap dengan lebar layar mulai 1024 px lewat web |
 | POS-16 | Ganti kasir dengan cepat | S | Tombol logout selalu terlihat di mode Kasir; logout tetap bisa dilakukan saat ada order QRIS yang menunggu pembayaran, dan order itu tetap PENDING serta bisa dibuka lagi lewat POS-17 |
 | POS-17 | Buka kembali order QRIS PENDING | M | Order QRIS berstatus PENDING bisa dibuka lagi dari riwayat transaksi oleh kasir pembuatnya (selama ia masih ditempatkan di outlet order itu, CSH-04) atau OWNER, dan QR ditampilkan ulang dengan sisa masa berlakunya; sesi yang berakhir (logout, aplikasi ditutup, atau login di perangkat lain) tidak membatalkan order |
 | POS-09 | Diskon per transaksi | C | Diskon nominal atau persen; tidak boleh membuat total negatif; order dengan total Rp0 setelah diskon hanya bisa diselesaikan lewat checkout tunai karena QRIS minimal Rp1 (BC-37) |
+| POS-18 | Stok masuk dari mode Kasir *(v2.3)* | S | CASHIER bisa melihat stok produk di outletnya, riwayat stok outletnya, dan daftar stok menipis outletnya, serta mencatat stok masuk (tipe IN, jumlah lebih dari 0, catatan opsional) misalnya saat menerima barang dari pemasok. Stok masuk selalu tercatat di outlet penempatan kasir (CSH-04) dengan kasir sebagai pelaku. Kasir tidak bisa mengoreksi stok (ADJUSTMENT), mengubah batas minimum, atau melihat stok outlet lain |
 
 ### 3.13 Sistem: penerimaan pembayaran
 
@@ -348,7 +353,7 @@ Aturan di bawah berlaku untuk semua requirement di bagian 3. Kalau ada kebutuhan
 | BC-20 | Fungsi POS tersedia di aplikasi mobile dan web dengan aturan yang sama; perbedaannya hanya pada tampilan |
 | BC-21 | POS tidak bisa dinonaktifkan selama masih ada order QRIS PENDING. Saat POS nonaktif, akun kasir dinonaktifkan dan data produk serta penjualan tetap tersimpan. Saat diaktifkan lagi, data itu muncul kembali, sedangkan akun kasir tetap nonaktif sampai diaktifkan pemilik satu per satu |
 | BC-22 | Status order hanya boleh berpindah: tunai langsung PAID; QRIS PENDING → PAID, EXPIRED, atau CANCELLED; PAID → REFUNDED oleh OWNER. Transisi lain ditolak |
-| BC-23 | Stok tidak boleh negatif. Checkout QRIS mereservasi stok, PAID membuatnya final, EXPIRED dan CANCELLED melepasnya, REFUNDED mengembalikannya. Produk bertanda “tanpa stok” tidak mengikuti aturan stok |
+| BC-23 | Stok tidak boleh negatif. Checkout QRIS mereservasi stok, PAID membuatnya final, EXPIRED dan CANCELLED melepasnya, REFUNDED mengembalikannya. Semua pergerakan itu terjadi pada stok outlet tempat order dibuat *(v2.3)*. Produk bertanda “tanpa stok” tidak mengikuti aturan stok |
 | BC-24 | Nama, harga jual, dan harga modal produk di order adalah nilai saat transaksi; perubahan produk tidak mengubah order, struk, atau riwayat yang sudah ada |
 | BC-25 | Produk yang pernah terjual dan kategori yang masih berisi produk tidak bisa dihapus |
 
@@ -358,7 +363,7 @@ Aturan di bawah berlaku untuk semua requirement di bagian 3. Kalau ada kebutuhan
 | --- | --- |
 | BC-26 | Akun kasir hanya ada pada merchant yang mengaktifkan POS, dibuat dan dikelola OWNER, dengan username unik secara global yang dibuat sistem (AUTH-05), dan selalu ditempatkan di tepat satu outlet merchant tersebut (CSH-04) *(v2.2)* |
 | BC-27 | CASHIER bisa login di aplikasi mobile maupun web, di ponsel pribadi atau perangkat toko, hanya dengan kode outlet tempat ia ditempatkan (AUTH-08), dan hanya membuka mode Kasir outlet itu serta riwayat transaksi yang ia buat sendiri *(v2.2)* |
-| BC-28 | CASHIER tidak bisa mengubah harga, stok, atau data merchant, tidak bisa melakukan refund, dan tidak bisa melihat mutasi, analitik, maupun laporan penjualan |
+| BC-28 | CASHIER tidak bisa mengubah harga atau data merchant, tidak bisa mengoreksi stok, tidak bisa melakukan refund, dan tidak bisa melihat mutasi, analitik, maupun laporan penjualan. Satu-satunya perubahan stok yang boleh dilakukan CASHIER adalah mencatat stok masuk di outlet penempatannya (POS-18) *(v2.3)* |
 | BC-29 | Menu POS (katalog, stok, akun kasir, refund, dan laporan penjualan) hanya tersedia untuk OWNER |
 
 ### 4.6 Data dan keamanan
@@ -384,7 +389,7 @@ Aturan di bawah berlaku untuk semua requirement di bagian 3. Kalau ada kebutuhan
 | BC-48 | Setiap outlet punya kode outlet, NMID, dan QRIS statis sendiri yang unik secara global. Setiap pembayaran dan order tercatat pada tepat satu outlet: QRIS statis lewat NMID outlet, Terima Pembayaran lewat outlet yang dipilih OWNER, dan checkout POS lewat outlet kasir atau outlet yang dipilih OWNER |
 | BC-49 | Kode outlet berformat `<kode merchant>-<nomor urut 2 digit>` (mis. `k7q2-01`), dibuat sistem, dan tidak bisa diubah maupun dipakai ulang |
 | BC-50 | Status outlet hanya ACTIVE atau INACTIVE dan diatur OWNER (OUT-06), terpisah dari status merchant (BC-04). Outlet INACTIVE tidak bisa membuat QRIS dinamis, checkout POS, atau menerima login kasir, tetapi pembayaran ke QRIS statis-nya tetap tercatat dan disettle |
-| BC-51 | Kategori, produk, harga, dan stok berlaku bersama untuk seluruh outlet satu merchant; stok per outlet di luar cakupan |
+| BC-51 | Kategori, produk, harga, status aktif produk, dan batas stok minimum berlaku bersama untuk seluruh outlet satu merchant. Jumlah stok dicatat per outlet *(v2.3)*: stok satu outlet tidak bisa dipakai untuk transaksi di outlet lain, dan transfer stok antaroutlet di luar cakupan |
 | BC-52 | Settlement mengkreditkan rekening yang terpasang pada outlet saat settlement diproses, bukan saat pembayaran terjadi. Penggantian rekening tidak mengubah settlement yang sudah selesai |
 | BC-53 | Menambah outlet, mengubah data outlet, mengganti rekening pencairan outlet, serta menonaktifkan atau mengaktifkan kembali outlet hanya berlaku setelah diverifikasi dengan OTP yang dikirim ke email OWNER (OUT-07). Menempatkan atau memindahkan kasir tidak memerlukan OTP |
 
@@ -473,6 +478,8 @@ Requirement terkait sudah ditulis memakai usulan di bawah. Kalau tim memilih lai
 - [x] Katalog dan stok dibuat per merchant atau per outlet?
 
   Diputuskan 15 Des 2026 (v2.2, usulan default; bisa ditinjau ulang): per merchant, berlaku bersama untuk semua outlet (BC-51). Stok per outlet dan transfer stok di luar cakupan iterasi ini karena dampaknya besar ke reservasi stok, peringatan stok menipis, dan import CSV.
+
+  Ditinjau ulang 21 Des 2026 (v2.3): katalog dan harga tetap per merchant, tetapi **stok per outlet** (BC-51, PRD-10). Stok lama dipindahkan ke outlet utama, dan outlet lain mulai dari 0. Kasir boleh mencatat stok masuk di outletnya (POS-18). Transfer stok antaroutlet tetap di luar cakupan; pemindahan fisik dicatat manual sebagai koreksi dan stok masuk. Batas stok minimum per outlet dan pemilihan outlet untuk import CSV ditunda ke iterasi berikutnya.
 - [x] Bagaimana kasir “login sesuai outlet”?
 
   Diputuskan 15 Des 2026 (v2.2, usulan default; bisa ditinjau ulang): kasir ditempatkan di satu outlet (CSH-04) dan login dengan kode outlet + username + password (AUTH-08). Kode outlet yang tidak cocok ditolak dengan pesan umum agar tidak membocorkan penempatan kasir. Alternatif yang tidak dipilih: outlet ditentukan otomatis dari akun tanpa input kode.

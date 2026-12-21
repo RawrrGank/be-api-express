@@ -1,12 +1,31 @@
 import { randomUUID } from 'node:crypto';
 import { query } from '../../lib/oracle.js';
-import { exec, isoUtc, NOW_UTC, toUtcParam, utcParam } from '../../utils/sql.js';
+import { exec, isoUtc, isUniqueViolation, NOW_UTC, toUtcParam, utcParam } from '../../utils/sql.js';
 
 const CATEGORY_COLUMNS = `c.id, c.merchant_id, c.name, ${isoUtc('c.created_at')} AS created_at`;
 const PRODUCT_COLUMNS = `
   p.id, p.merchant_id, p.category_id, p.name, p.sku, p.sell_price, p.cost_price, p.unit, p.description,
-  p.active, p.stock_current, p.unlimited_stock, p.min_stock_threshold, p.ever_sold,
+  p.active, p.unlimited_stock, p.min_stock_threshold, p.ever_sold,
   ${isoUtc('p.created_at')} AS created_at, ${isoUtc('p.updated_at')} AS updated_at`;
+
+// Stok per outlet: stok outlet terpilih (baris belum ada = 0) + total seluruh outlet merchant.
+const STOCK_COLUMNS = `,
+  NVL((SELECT s.stock_current FROM outlet_product_stock s
+        WHERE s.product_id = p.id AND s.outlet_id = :stockOutletId), 0) AS stock_current,
+  NVL((SELECT SUM(s.stock_current) FROM outlet_product_stock s WHERE s.product_id = p.id), 0) AS stock_total`;
+
+const productColumns = (outletId) => (outletId ? `${PRODUCT_COLUMNS}${STOCK_COLUMNS}` : PRODUCT_COLUMNS);
+const stockBinds = (outletId) => (outletId ? { stockOutletId: outletId } : {});
+
+/** Bind list untuk klausa IN (...). */
+const inList = (ids, prefix = 'id') => {
+  const binds = {};
+  const placeholders = ids.map((id, i) => {
+    binds[`${prefix}${i}`] = id;
+    return `:${prefix}${i}`;
+  });
+  return { binds, sql: placeholders.join(', ') };
+};
 
 const toCategoryRow = (r) =>
   r && {
@@ -29,7 +48,8 @@ const toProductRow = (r) =>
     unit: r.UNIT,
     description: r.DESCRIPTION,
     active: r.ACTIVE === 1,
-    stockCurrent: r.STOCK_CURRENT,
+    stockCurrent: r.STOCK_CURRENT ?? null,
+    stockTotal: r.STOCK_TOTAL ?? null,
     unlimitedStock: r.UNLIMITED_STOCK === 1,
     minStockThreshold: r.MIN_STOCK_THRESHOLD,
     everSold: r.EVER_SOLD === 1,
@@ -134,25 +154,26 @@ const productFilters = ({ merchantId, search, categoryId, active }) => {
   return { where: clauses.join(' AND '), binds };
 };
 
-export const listProducts = async ({ merchantId, search, categoryId, active, offset, limit }) => {
+export const listProducts = async ({ merchantId, outletId, search, categoryId, active, offset, limit }) => {
   const { where, binds } = productFilters({ merchantId, search, categoryId, active });
   const [{ rows }, count] = await Promise.all([
     query(
-      `SELECT ${PRODUCT_COLUMNS} FROM products p WHERE ${where}
+      `SELECT ${productColumns(outletId)} FROM products p WHERE ${where}
        ORDER BY LOWER(p.name), p.id OFFSET :offset ROWS FETCH NEXT :limit ROWS ONLY`,
-      { ...binds, offset, limit },
+      { ...binds, ...stockBinds(outletId), offset, limit },
     ),
     query(`SELECT COUNT(*) AS n FROM products p WHERE ${where}`, binds),
   ]);
   return { items: rows.map(toProductRow), total: Number(count.rows[0].N) };
 };
 
-export const findProduct = async (merchantId, productId, conn, { forUpdate = false } = {}) => {
+/** `outletId` mengisi stockCurrent (stok outlet itu) & stockTotal; tanpa outletId kolom stok tidak dibaca. */
+export const findProduct = async (merchantId, productId, conn, { forUpdate = false, outletId = null } = {}) => {
   const { rows } = await exec(
     conn,
-    `SELECT ${PRODUCT_COLUMNS} FROM products p
-     WHERE p.merchant_id = :merchantId AND p.id = :productId${forUpdate ? ' FOR UPDATE OF p.stock_current' : ''}`,
-    { merchantId, productId },
+    `SELECT ${productColumns(forUpdate ? null : outletId)} FROM products p
+     WHERE p.merchant_id = :merchantId AND p.id = :productId${forUpdate ? ' FOR UPDATE OF p.id' : ''}`,
+    { merchantId, productId, ...stockBinds(forUpdate ? null : outletId) },
   );
   return toProductRow(rows[0]) ?? null;
 };
@@ -168,19 +189,19 @@ export const insertProduct = async (
     costPrice,
     unit,
     description,
-    initialStock,
     unlimitedStock,
     minStockThreshold,
   },
   conn,
 ) => {
+  // Stok tidak lagi di products (kolom stock_current deprecated); stok awal ditulis ke outlet_product_stock.
   await exec(
     conn,
     `INSERT INTO products
-       (id, merchant_id, category_id, name, sku, sell_price, cost_price, unit, description, stock_current,
+       (id, merchant_id, category_id, name, sku, sell_price, cost_price, unit, description,
         unlimited_stock, min_stock_threshold)
      VALUES
-       (:id, :merchantId, :categoryId, :name, :sku, :sellPrice, :costPrice, :unit, :description, :initialStock,
+       (:id, :merchantId, :categoryId, :name, :sku, :sellPrice, :costPrice, :unit, :description,
         :unlimitedStock, :minStockThreshold)`,
     {
       id,
@@ -192,7 +213,6 @@ export const insertProduct = async (
       costPrice: costPrice ?? null,
       unit,
       description: description ?? null,
-      initialStock,
       unlimitedStock: unlimitedStock ? 1 : 0,
       minStockThreshold: minStockThreshold ?? null,
     },
@@ -204,7 +224,7 @@ export const updateProduct = async ({ merchantId, productId, ...product }, conn)
     conn,
     `UPDATE products SET category_id = :categoryId, name = :name, sku = :sku, sell_price = :sellPrice,
        cost_price = :costPrice, unit = :unit, description = :description, unlimited_stock = :unlimitedStock,
-       min_stock_threshold = :minStockThreshold, stock_current = :stockCurrent, updated_at = ${NOW_UTC}
+       min_stock_threshold = :minStockThreshold, updated_at = ${NOW_UTC}
      WHERE merchant_id = :merchantId AND id = :productId`,
     {
       merchantId,
@@ -218,7 +238,6 @@ export const updateProduct = async ({ merchantId, productId, ...product }, conn)
       description: product.description ?? null,
       unlimitedStock: product.unlimitedStock ? 1 : 0,
       minStockThreshold: product.minStockThreshold ?? null,
-      stockCurrent: product.stockCurrent,
     },
   );
   return rowsAffected === 1;
@@ -234,13 +253,99 @@ export const setProductStatus = async (merchantId, productId, active, conn) => {
   return rowsAffected === 1;
 };
 
-export const setStockCurrent = async (merchantId, productId, stockCurrent, conn) => {
+// ---------------- Stok per outlet ----------------
+// Urutan kunci di semua alur: baris products dulu, lalu baris outlet_product_stock (urut product_id),
+// supaya checkout, adjust, ubah produk, release, dan refund tidak saling deadlock.
+
+/**
+ * Pastikan baris stok (outlet, produk) ada (stok 0 bila baru), lalu kunci.
+ * Mengembalikan Map<productId, stokSaatIni>. Panggil di dalam transaksi setelah baris produk dikunci.
+ */
+export const lockOutletStocks = async (merchantId, outletId, productIds, conn) => {
+  const ids = [...new Set(productIds)].sort();
+  if (!ids.length) return new Map();
+  for (const productId of ids) {
+    try {
+      await exec(
+        conn,
+        `INSERT INTO outlet_product_stock (id, merchant_id, outlet_id, product_id)
+         SELECT :id, :merchantId, :outletId, :productId FROM dual
+          WHERE NOT EXISTS (
+            SELECT 1 FROM outlet_product_stock WHERE outlet_id = :outletId AND product_id = :productId)`,
+        { id: randomUUID(), merchantId, outletId, productId },
+      );
+    } catch (err) {
+      // Transaksi lain baru saja membuat baris yang sama; cukup pakai baris itu.
+      if (!isUniqueViolation(err, 'UX_OPS_OUTLET_PRODUCT')) throw err;
+    }
+  }
+  const { binds, sql } = inList(ids);
+  const { rows } = await exec(
+    conn,
+    `SELECT product_id, stock_current FROM outlet_product_stock
+      WHERE outlet_id = :outletId AND product_id IN (${sql})
+      ORDER BY product_id FOR UPDATE`,
+    { outletId, ...binds },
+  );
+  return new Map(rows.map((r) => [r.PRODUCT_ID, Number(r.STOCK_CURRENT)]));
+};
+
+export const setOutletStock = async (outletId, productId, stockCurrent, conn) => {
   await exec(
     conn,
-    `UPDATE products SET stock_current = :stockCurrent, updated_at = ${NOW_UTC}
-     WHERE merchant_id = :merchantId AND id = :productId`,
-    { merchantId, productId, stockCurrent },
+    `UPDATE outlet_product_stock SET stock_current = :stockCurrent, updated_at = ${NOW_UTC}
+      WHERE outlet_id = :outletId AND product_id = :productId`,
+    { outletId, productId, stockCurrent },
   );
+};
+
+/** Baca stok satu outlet tanpa lock (validasi keranjang). Produk tanpa baris = 0. */
+export const findOutletStocks = async (outletId, productIds) => {
+  if (!productIds.length) return new Map();
+  const { binds, sql } = inList(productIds);
+  const { rows } = await query(
+    `SELECT product_id, stock_current FROM outlet_product_stock
+      WHERE outlet_id = :outletId AND product_id IN (${sql})`,
+    { outletId, ...binds },
+  );
+  return new Map(rows.map((r) => [r.PRODUCT_ID, Number(r.STOCK_CURRENT)]));
+};
+
+/** Kunci semua baris stok > 0 milik produk (dipakai saat produk diubah menjadi tanpa stok). */
+export const lockPositiveOutletStocksOfProduct = async (productId, conn) => {
+  const { rows } = await exec(
+    conn,
+    `SELECT outlet_id, stock_current FROM outlet_product_stock
+      WHERE product_id = :productId AND stock_current > 0
+      ORDER BY outlet_id FOR UPDATE`,
+    { productId },
+  );
+  return rows.map((r) => ({ outletId: r.OUTLET_ID, stockCurrent: Number(r.STOCK_CURRENT) }));
+};
+
+export const deleteOutletStocksOfProduct = async (productId, conn) => {
+  await exec(conn, 'DELETE FROM outlet_product_stock WHERE product_id = :productId', { productId });
+};
+
+/** Stok produk di setiap outlet merchant (outlet tanpa baris = 0); outlet utama dulu. */
+export const listProductOutletStocks = async (merchantId, productId) => {
+  const { rows } = await query(
+    `SELECT o.id, o.code, o.name, o.status, NVL(s.stock_current, 0) AS stock_current
+       FROM outlets o
+       LEFT JOIN outlet_product_stock s ON s.outlet_id = o.id AND s.product_id = :productId
+      WHERE o.merchant_id = :merchantId
+      ORDER BY o.is_primary DESC, o.code, o.id`,
+    { merchantId, productId },
+  );
+  return rows.map((r) => ({
+    outlet: { id: r.ID, code: r.CODE, name: r.NAME, status: r.STATUS },
+    stockCurrent: Number(r.STOCK_CURRENT),
+  }));
+};
+
+export const findOutletSummary = async (outletId) => {
+  const { rows } = await query('SELECT id, code, name FROM outlets WHERE id = :outletId', { outletId });
+  return rows[0] ? { id: rows[0].ID, code: rows[0].CODE, name: rows[0].NAME } : null;
 };
 
 export const deleteProduct = async (merchantId, productId, conn) => {
@@ -336,18 +441,20 @@ export const insertStockHistory = async (
   );
 };
 
-export const listStockHistory = async ({ merchantId, productId, offset, limit }) => {
-  const where = 'merchant_id = :merchantId AND product_id = :productId';
-  const binds = { merchantId, productId };
+export const listStockHistory = async ({ merchantId, productId, outletId, offset, limit }) => {
+  const where = `h.merchant_id = :merchantId AND h.product_id = :productId${outletId ? ' AND h.outlet_id = :outletId' : ''}`;
+  const binds = { merchantId, productId, ...(outletId ? { outletId } : {}) };
   const [{ rows }, count] = await Promise.all([
     query(
-      `SELECT id, movement_type, quantity, stock_before, stock_after, actor, note, order_id,
-              ${isoUtc('created_at')} AS created_at
-       FROM stock_history WHERE ${where}
-       ORDER BY created_at DESC, id DESC OFFSET :offset ROWS FETCH NEXT :limit ROWS ONLY`,
+      `SELECT h.id, h.movement_type, h.quantity, h.stock_before, h.stock_after, h.actor, h.note, h.order_id,
+              h.outlet_id, o.code AS outlet_code, o.name AS outlet_name,
+              ${isoUtc('h.created_at')} AS created_at
+       FROM stock_history h LEFT JOIN outlets o ON o.id = h.outlet_id
+       WHERE ${where}
+       ORDER BY h.created_at DESC, h.id DESC OFFSET :offset ROWS FETCH NEXT :limit ROWS ONLY`,
       { ...binds, offset, limit },
     ),
-    query(`SELECT COUNT(*) AS n FROM stock_history WHERE ${where}`, binds),
+    query(`SELECT COUNT(*) AS n FROM stock_history h WHERE ${where}`, binds),
   ]);
   return {
     items: rows.map((r) => ({
@@ -359,25 +466,40 @@ export const listStockHistory = async ({ merchantId, productId, offset, limit })
       actor: r.ACTOR,
       note: r.NOTE,
       orderId: r.ORDER_ID,
+      outletId: r.OUTLET_ID ?? null,
+      outletCode: r.OUTLET_CODE ?? null,
+      outletName: r.OUTLET_NAME ?? null,
       createdAt: r.CREATED_AT,
     })),
     total: Number(count.rows[0].N),
   };
 };
 
-export const listLowStock = async (merchantId) => {
+/**
+ * Produk × outlet yang stoknya ≤ ambang minimum produk. Tanpa outletId: semua outlet AKTIF merchant;
+ * dengan outletId: hanya outlet itu (boleh nonaktif).
+ */
+export const listLowStock = async (merchantId, outletId = null) => {
   const { rows } = await query(
-    `SELECT id, name, stock_current, min_stock_threshold FROM products
-     WHERE merchant_id = :merchantId AND unlimited_stock = 0
-       AND min_stock_threshold IS NOT NULL AND stock_current <= min_stock_threshold
-     ORDER BY stock_current, LOWER(name), id`,
-    { merchantId },
+    `SELECT p.id, p.name, NVL(s.stock_current, 0) AS stock_current, p.min_stock_threshold,
+            o.id AS outlet_id, o.code AS outlet_code, o.name AS outlet_name
+       FROM products p
+       JOIN outlets o ON o.merchant_id = p.merchant_id
+       LEFT JOIN outlet_product_stock s ON s.product_id = p.id AND s.outlet_id = o.id
+      WHERE p.merchant_id = :merchantId AND p.unlimited_stock = 0
+        AND p.min_stock_threshold IS NOT NULL AND NVL(s.stock_current, 0) <= p.min_stock_threshold
+        AND ${outletId ? 'o.id = :outletId' : "o.status = 'ACTIVE'"}
+      ORDER BY NVL(s.stock_current, 0), LOWER(p.name), p.id, o.code`,
+    { merchantId, ...(outletId ? { outletId } : {}) },
   );
   return rows.map((r) => ({
     productId: r.ID,
     name: r.NAME,
     stockCurrent: r.STOCK_CURRENT,
     minStockThreshold: r.MIN_STOCK_THRESHOLD,
+    outletId: r.OUTLET_ID,
+    outletCode: r.OUTLET_CODE,
+    outletName: r.OUTLET_NAME,
   }));
 };
 
@@ -556,20 +678,17 @@ export const findProductsByIds = async (productIds, merchantId) => {
   return rows.map(toProductRow);
 };
 
-/** Lock batch produk dalam transaksi; mencegah race condition stok saat checkout. */
+/** Lock batch produk dalam transaksi (urut id); stok outlet dikunci sesudahnya lewat lockOutletStocks. */
 export const findProductsForCheckout = async (productIds, merchantId, conn) => {
   if (!productIds.length) return [];
-  const binds = { merchantId };
-  const placeholders = productIds.map((id, i) => {
-    binds[`id${i}`] = id;
-    return `:id${i}`;
-  });
+  const { binds, sql } = inList(productIds);
   const { rows } = await exec(
     conn,
     `SELECT ${PRODUCT_COLUMNS} FROM products p
-     WHERE p.merchant_id = :merchantId AND p.id IN (${placeholders.join(', ')})
-     FOR UPDATE OF p.stock_current`,
-    binds,
+     WHERE p.merchant_id = :merchantId AND p.id IN (${sql})
+     ORDER BY p.id
+     FOR UPDATE OF p.id`,
+    { merchantId, ...binds },
   );
   return rows.map(toProductRow);
 };
@@ -757,35 +876,49 @@ export const updateOrderStatus = async (orderId, { status, refundReason, refundB
   await exec(conn, `UPDATE orders SET ${setClauses.join(', ')} WHERE id = :orderId`, binds);
 };
 
-/** Kembalikan stok order yang sudah PAID (REFUND movement). */
-export const refundOrderStock = async (orderId, actor, note, conn) => {
+/**
+ * Kembalikan stok item order ke outlet tempat order dibuat (order lama tanpa outlet → outlet utama).
+ * Dipakai REFUND (order PAID) dan RELEASE (reservasi QRIS dilepas). Produk tanpa stok dilewati.
+ */
+const restoreOrderStock = async (orderId, type, actor, note, conn) => {
   const { rows } = await exec(
     conn,
-    `SELECT oi.product_id, oi.quantity, o.merchant_id, o.outlet_id, p.stock_current, p.unlimited_stock
-     FROM order_items oi
-     JOIN orders o ON o.id = oi.order_id
-     JOIN products p ON p.id = oi.product_id
-     WHERE oi.order_id = :orderId AND oi.product_id IS NOT NULL
-     FOR UPDATE OF p.stock_current`,
+    `SELECT oi.product_id, oi.quantity, o.merchant_id,
+            NVL(o.outlet_id, (SELECT ot.id FROM outlets ot
+                               WHERE ot.merchant_id = o.merchant_id AND ot.is_primary = 1)) AS outlet_id
+       FROM order_items oi
+       JOIN orders o ON o.id = oi.order_id
+      WHERE oi.order_id = :orderId AND oi.product_id IS NOT NULL`,
     { orderId },
   );
-  for (const r of rows) {
-    if (r.UNLIMITED_STOCK === 1) continue;
-    const productId = r.PRODUCT_ID;
-    const qty = Number(r.QUANTITY);
-    const merchantId = r.MERCHANT_ID;
-    const stockBefore = Number(r.STOCK_CURRENT);
+  if (!rows.length || !rows[0].OUTLET_ID) return;
+  const merchantId = rows[0].MERCHANT_ID;
+  const outletId = rows[0].OUTLET_ID;
+  const qtyMap = new Map();
+  for (const r of rows) qtyMap.set(r.PRODUCT_ID, (qtyMap.get(r.PRODUCT_ID) ?? 0) + Number(r.QUANTITY));
+
+  const { binds, sql } = inList([...qtyMap.keys()]);
+  const { rows: productRows } = await exec(
+    conn,
+    `SELECT id, unlimited_stock FROM products WHERE id IN (${sql}) ORDER BY id FOR UPDATE`,
+    binds,
+  );
+  const limitedIds = productRows.filter((r) => r.UNLIMITED_STOCK !== 1).map((r) => r.ID);
+  const stocks = await lockOutletStocks(merchantId, outletId, limitedIds, conn);
+  for (const productId of limitedIds) {
+    const qty = qtyMap.get(productId);
+    const stockBefore = stocks.get(productId);
     const stockAfter = stockBefore + qty;
-    await exec(conn, `UPDATE products SET stock_current = :stockAfter, updated_at = ${NOW_UTC} WHERE id = :productId`, { stockAfter, productId });
-    await exec(
+    await setOutletStock(outletId, productId, stockAfter, conn);
+    await insertStockHistory(
+      { id: randomUUID(), productId, merchantId, type, quantity: qty, stockBefore, stockAfter, actor, note, orderId, outletId },
       conn,
-      `INSERT INTO stock_history
-         (id, product_id, merchant_id, outlet_id, movement_type, quantity, stock_before, stock_after, actor, note, order_id)
-       VALUES (:id, :productId, :merchantId, :outletId, 'REFUND', :qty, :stockBefore, :stockAfter, :actor, :note, :orderId)`,
-      { id: randomUUID(), productId, merchantId, outletId: r.OUTLET_ID, qty, stockBefore, stockAfter, actor, note: note ?? null, orderId },
     );
   }
 };
+
+/** Kembalikan stok order yang sudah PAID (REFUND movement). */
+export const refundOrderStock = (orderId, actor, note, conn) => restoreOrderStock(orderId, 'REFUND', actor, note, conn);
 
 /** Laporan penjualan agregat untuk rentang tanggal. */
 export const getSalesReport = async (merchantId, fromIso, toIso, outletId = null) => {
@@ -918,34 +1051,4 @@ export const getCashierReport = async (merchantId, fromIso, toIso, outletId = nu
 };
 
 /** Lepas reservasi stok order POS (SALE → RELEASE) saat order CANCELLED/EXPIRED via webhook/job. */
-export const releaseOrderStock = async (orderId, conn) => {
-  const { rows } = await exec(
-    conn,
-    `SELECT oi.product_id, oi.quantity, o.merchant_id, o.outlet_id
-     FROM order_items oi
-     JOIN orders o ON o.id = oi.order_id
-     WHERE oi.order_id = :orderId AND oi.product_id IS NOT NULL`,
-    { orderId },
-  );
-  for (const r of rows) {
-    const productId = r.PRODUCT_ID;
-    const qty = Number(r.QUANTITY);
-    const merchantId = r.MERCHANT_ID;
-    const { rows: pRows } = await exec(
-      conn,
-      `SELECT stock_current, unlimited_stock FROM products WHERE id = :productId FOR UPDATE`,
-      { productId },
-    );
-    if (!pRows[0] || pRows[0].UNLIMITED_STOCK === 1) continue;
-    const stockBefore = Number(pRows[0].STOCK_CURRENT);
-    const stockAfter = stockBefore + qty;
-    await exec(conn, `UPDATE products SET stock_current = :stockAfter, updated_at = ${NOW_UTC} WHERE id = :productId`, { stockAfter, productId });
-    await exec(
-      conn,
-      `INSERT INTO stock_history
-         (id, product_id, merchant_id, outlet_id, movement_type, quantity, stock_before, stock_after, actor, note, order_id)
-       VALUES (:id, :productId, :merchantId, :outletId, 'RELEASE', :qty, :stockBefore, :stockAfter, 'SYSTEM', NULL, :orderId)`,
-      { id: randomUUID(), productId, merchantId, outletId: r.OUTLET_ID, qty, stockBefore, stockAfter, orderId },
-    );
-  }
-};
+export const releaseOrderStock = (orderId, conn) => restoreOrderStock(orderId, 'RELEASE', 'SYSTEM', null, conn);

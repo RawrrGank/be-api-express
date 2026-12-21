@@ -101,6 +101,16 @@ const applyCandidate = async (conn, candidate) => {
       WHERE merchant_id = :merchantId AND role = 'CASHIER' AND outlet_id IS NULL`,
     binds,
   );
+  // Stok per outlet: stok lama (products.stock_current, deprecated) masuk ke outlet utama.
+  await conn.execute(
+    `INSERT INTO outlet_product_stock (id, merchant_id, outlet_id, product_id, stock_current)
+     SELECT LOWER(REGEXP_REPLACE(RAWTOHEX(SYS_GUID()), '^(.{8})(.{4})(.{4})(.{4})(.{12})$', '\\1-\\2-\\3-\\4-\\5')),
+            p.merchant_id, :outletId, p.id, p.stock_current
+       FROM products p
+      WHERE p.merchant_id = :merchantId AND p.unlimited_stock = 0 AND p.stock_current > 0
+        AND NOT EXISTS (SELECT 1 FROM outlet_product_stock s WHERE s.outlet_id = :outletId AND s.product_id = p.id)`,
+    binds,
+  );
 };
 
 const summarize = (candidates, apply, log) => {

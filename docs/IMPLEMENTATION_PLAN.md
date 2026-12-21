@@ -3,7 +3,7 @@
 > Rencana implementasi backend yang menurunkan kontrak [`docs/openapi.yaml`](./openapi.yaml) (SSOT).
 > Dua dimensi: **milestone** (urutan/dependensi) + **track kepemilikan** (tim 2–3 orang).
 
-## Status Implementasi (per 2026-12-15)
+## Status Implementasi (per 2026-12-21)
 
 | Milestone | Status | Catatan |
 |---|---|---|
@@ -17,6 +17,7 @@
 | M7 — Backoffice & Admin | ✅ Selesai | Reference module: 7 endpoint, semua mounted di /reference |
 | M8 — Simulasi rekening wondr & Settlement | ✅ Selesai (BE) | PRD 3.14: 15 endpoint baru, peran NASABAH, settlement 5x sehari (08/11/14/17/20 WIB) + manual, ONB-12, ONB-13, email Brevo (NOTIF-06). Test hijau lokal (299/299). Lihat bagian M8 di §5 |
 | M9 — Multi-outlet & nasabah multi-rekening | ✅ Backend selesai & diverifikasi; rollout data & klien pending | PRD v2.2 §3.15 + revisi 3.14: outlet, OTP email, filter/isolasi, kasir per outlet (termasuk bug login-kasir diperbaiki 16 Des), nasabah multi-rekening, dan settlement per outlet. Migrasi aditif dan backfill tersedia; jalankan backfill + aktifkan `CASHIER_LOGIN_REQUIRE_OUTLET` saat klien siap. Lihat bagian M9 di §5 |
+| M10 — Stok per outlet | ✅ Backend selesai di branch `feat/stock-per-outlet` (belum dirilis); klien pending | PRD v2.3: katalog & harga tetap per merchant, jumlah stok per outlet (BC-51 direvisi, PRD-10), kasir boleh stok masuk (POS-18), tanpa transfer antaroutlet. Migrasi `outlet_product_stock` + backfill stok lama ke outlet utama. Test hijau lokal (357/357). Lihat bagian M10 di §5 |
 
 ### M5 — Detail endpoint
 
@@ -35,13 +36,13 @@
 | `GET /pos/reports/cashiers` (POS-12) | ✅ |
 
 Catatan teknis M5:
-- **Stock model**: deduct immediately saat order dibuat (SALE), release saat cancel/expire (RELEASE), kembalikan saat refund (REFUND) — `stock_current` selalu akurat.
+- **Stock model**: deduct immediately saat order dibuat (SALE), release saat cancel/expire (RELEASE), kembalikan saat refund (REFUND). Sejak M10 semua pergerakan memakai stok **outlet order** di `outlet_product_stock`; `products.stock_current` deprecated (tidak ditulis lagi).
 - **Webhook cross-module**: `payments.service.closePayment` memanggil `posRepo.releaseOrderStock` untuk expired/cancel via webhook/job.
-- **Konkurensi order number**: retry 3× bila `UX_ORDERS_MERCHANT_NUMBER` collision; row lock `FOR UPDATE OF p.stock_current` saat checkout.
+- **Konkurensi order number**: retry 3× bila `UX_ORDERS_MERCHANT_NUMBER` collision; row lock baris `products` lalu baris `outlet_product_stock` (urut `product_id`) saat checkout — urutan kunci sama di checkout, adjust, ubah produk, release, dan refund agar tidak deadlock.
 - **CASHIER isolation**: list/get order hanya milik sendiri; refund OWNER only.
 - **Refund window**: `withinDaysWib(completedAt, now, 7)` — WIB-aware, boundary tengah malam benar.
 - **DiscountInput**: schema `{type: NOMINAL|PERCENT, value: integer}` sesuai kontrak OpenAPI; `PERCENT` di-round ke rupiah bulat.
-- **Cart validate**: read-only (tanpa lock), stok_current sudah mencerminkan deduct PENDING, `available` = stock_current untuk non-unlimited.
+- **Cart validate**: read-only (tanpa lock); stok outlet sudah mencerminkan deduct PENDING, `available` = stok outlet transaksi untuk non-unlimited (M10).
 - **Reports**: `grossProfit` = null jika tidak ada item dengan costPrice; `externalQrisTotal` dari `payments.source IN ('STATIC_QRIS','TERIMA_PEMBAYARAN')`.
 
 ### M7 — Detail endpoint
@@ -74,7 +75,7 @@ Catatan teknis M5:
 | Versioning | URI `/api/v1`, aditif-only dalam v1; breaking → `/api/v2` |
 | Email | Email transaksional lewat **Brevo** HTTP API (`lib/mailer.js`), fire-and-forget setelah commit; test memakai outbox in-memory |
 | Settlement | Simulasi: dana bersih dikreditkan ke rekening simulasi wondr (PRD 3.14), **5 kali sehari** pada jadwal tetap WIB 08/11/14/17/20 + tombol manual SUPER_ADMIN. Sejak M9: **per outlet**, ke rekening yang terpasang di outlet saat diproses (BC-52); email/notifikasi diringkas per merchant per jadwal |
-| Outlet (M9) | MID, kode merchant, MCC, skala/MDR, status SUSPENDED, katalog & stok = level **merchant**; NMID, QRIS statis, rekening pencairan, status ACTIVE/INACTIVE, kasir = level **outlet**. Perubahan outlet lewat **perubahan tertunda + OTP email** (Redis), bukan langsung |
+| Outlet (M9, direvisi M10) | MID, kode merchant, MCC, skala/MDR, status SUSPENDED, katalog & harga = level **merchant**; jumlah stok (M10), NMID, QRIS statis, rekening pencairan, status ACTIVE/INACTIVE, kasir = level **outlet**. Perubahan outlet lewat **perubahan tertunda + OTP email** (Redis), bukan langsung |
 
 ### Rekonsiliasi enum (diterapkan di M0 pada `constants/enums.js`)
 - `PaymentStatus` → `{PENDING,SUCCESS,EXPIRED,CANCELLED,NEEDS_REVIEW}` (buang `FAILED`).
@@ -94,6 +95,7 @@ Catatan teknis M5:
 | Merchant | `MERCHANTS`, `MERCHANT_STATUS_HISTORY` |
 | Uang | `QRIS_STATIC`, `PAYMENTS`, `WEBHOOK_LOG` (idempotensi X-EXTERNAL-ID juga di Redis) |
 | POS | `CATEGORIES`, `PRODUCTS`, `PRODUCT_IMAGES`, `STOCK_HISTORY`, `CASHIERS`, `ORDERS`, `ORDER_ITEMS` |
+| Stok per outlet (M10) | `OUTLET_PRODUCT_STOCK` (`merchant_id`, `outlet_id → OUTLETS`, `product_id → PRODUCTS`, `stock_current ≥ 0`; unik `(outlet_id, product_id)`). Baris belum ada = stok 0, dibuat saat pertama ditulis. `PRODUCTS.stock_current` deprecated (di-drop di migrasi lanjutan) |
 | Pendukung | `NOTIFICATIONS`, `REF_BUSINESS_TYPES`, `REF_CITIES`, `REF_MDR_TARIFFS`, `REF_NOMINAL_LIMITS` |
 | Simulasi rekening & settlement (M8) | `SIM_ACCOUNTS` (FK `USERS` NASABAH), `SIM_ACCOUNT_MUTATIONS` (append-only), `SETTLEMENTS`; `MERCHANTS.settlement_account_id → SIM_ACCOUNTS` (unik), `MERCHANTS.settlement_last_run_at`, `PAYMENTS.settlement_id → SETTLEMENTS` |
 | Outlet & multi-rekening (M9, rencana) | `OUTLETS` (FK `MERCHANTS`; `code` unik, `nmid` unik, `settlement_account_id → SIM_ACCOUNTS`, `status`, `is_primary`, `settlement_last_run_at`, `version`), `OUTLET_CHANGE_HISTORY` (append-only); `NASABAH_PROFILES` (FK `USERS` NASABAH: `nik_enc/nik_hash` unik, `address`, `phone`) — data diri pindah dari `SIM_ACCOUNTS`; kolom `outlet_id` di `QRIS_STATIC` (unik), `PAYMENTS`, `ORDERS`, `SETTLEMENTS`, `STOCK_HISTORY`, `USERS` (CASHIER). Unik `SIM_ACCOUNTS.user_id`, `SIM_ACCOUNTS.nik_hash`, dan `MERCHANTS.settlement_account_id` dilepas |
@@ -250,7 +252,7 @@ Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (D
 
 - **Tujuan**: PRD v2.2 — merchant punya beberapa outlet; NMID/QRIS statis/rekening pencairan/kasir per outlet; dashboard, mutasi, laporan, dan settlement bisa difilter per outlet; setiap perubahan outlet dikonfirmasi OTP email; satu nasabah simulasi punya banyak rekening.
 - **Keputusan (15 Des 2026)** — rinci di PRD §5:
-  - Level **merchant** tetap: MID, kode merchant, MCC/jenis usaha, skala/MDR, status ACTIVE/SUSPENDED, modul POS, **katalog & stok bersama** (BC-51).
+  - Level **merchant** tetap: MID, kode merchant, MCC/jenis usaha, skala/MDR, status ACTIVE/SUSPENDED, modul POS, **katalog & stok bersama** (BC-51). *Direvisi M10: stok kini per outlet, lihat bagian M10.*
   - Level **outlet**: kode outlet `<kode merchant>-NN` (BC-49), NMID + QRIS statis (BC-48), nama tampilan QRIS + kota (tag 59/60), alamat & lokasi, rekening pencairan, status ACTIVE/INACTIVE (BC-50), kasir (CSH-04). Maks 10 outlet, min 1 aktif (BC-47).
   - **OTP email** untuk CREATE / UPDATE / CHANGE_ACCOUNT / DEACTIVATE / ACTIVATE outlet (OUT-07, BC-53); tanpa review verifikator. Penempatan kasir tanpa OTP.
   - **Login kasir** = kode outlet + username + password (AUTH-08); kode salah → 401 `INVALID_CREDENTIALS` generik + dihitung lockout.
@@ -337,6 +339,43 @@ Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (D
 | wondr-qris-simulator | Pemilih rekening di halaman nasabah (Iterasi 6/7); QR statis per outlet tetap via NMID | `wondr-qris-simulator/ITERATIONS.md` (Iterasi 7) |
 
 - **DoD implementasi backend**: kontrak lulus `lint:api`; migrasi aditif dan backfill dry-run/apply teruji pada data uji; unit mencakup generator, payload perubahan, settlement per outlet, dan digest; integrasi mencakup outlet, nasabah, auth/POS, pembayaran, analytics, dan settlement; seluruh suite lama tetap hijau untuk merchant satu outlet. **Gate rilis data**: jalankan backfill di lingkungan target, selesaikan merchant yang diblokir, verifikasi hasil, lalu rilis constraint `outlet_id NOT NULL` terpisah dan koordinasikan klien.
+
+### M10 — Stok per outlet `[C]` ✅ Backend selesai (branch `feat/stock-per-outlet`, belum dirilis)
+
+- **Tujuan**: PRD v2.3 — setiap outlet mengelola stoknya sendiri. Katalog, harga, status aktif produk, dan batas stok minimum tetap per merchant (BC-51 direvisi, PRD-10).
+- **Keputusan (21 Des 2026)** — rinci di PRD §5:
+  - Jumlah stok per (outlet, produk). Outlet baru mulai 0; outlet nonaktif tetap menyimpan stok dan masih bisa dikoreksi OWNER.
+  - **Tanpa transfer stok antaroutlet.** Pemindahan fisik dicatat manual: ADJUSTMENT di outlet asal + IN di outlet tujuan.
+  - **CASHIER boleh IN** di outlet penempatannya (POS-18); ADJUSTMENT → 403. CASHIER hanya melihat stok, riwayat, dan stok menipis outletnya.
+  - Stok lama dipindahkan ke **outlet utama**. Riwayat lama sudah ber-`outlet_id` outlet utama (backfill M9), jadi `stockBefore/After`-nya tetap konsisten.
+  - Ditunda ke iterasi berikutnya: batas stok minimum per outlet, pilihan outlet untuk import CSV (sekarang selalu outlet utama), drop `products.stock_current`, `stock_history.outlet_id NOT NULL`.
+- **Perubahan kontrak** (`docs/openapi/**`, aditif kecuali arti `stockCurrent`):
+
+| Endpoint / skema | Perubahan |
+|---|---|
+| `GET /pos/products`, `GET /pos/products/{productId}` | Query `outletId` (`StockOutletParam`: kosong = outlet utama; CASHIER diabaikan). `Product.stockCurrent` = stok outlet itu; field baru `stockOutletId`; OWNER: `stockTotal`, dan di detail `outletStocks[]` (`ProductOutletStock`) |
+| `POST /pos/products` | Body `outletId` = outlet tujuan `initialStock` (default outlet utama) |
+| `POST /pos/products/{productId}/stock` | Body `outletId`; OWNER + CASHIER (CASHIER hanya IN, outlet dari token) |
+| `GET /pos/products/{productId}/stock/history` | Query `outletId` (`OutletIdParam`: kosong = semua outlet); OWNER + CASHIER; item membawa `outlet` |
+| `GET /pos/stock/low` | Query `outletId`; OWNER + CASHIER; satu baris per produk per outlet, membawa `outlet` |
+| `POST /pos/cart/validate`, checkout, cancel, refund, expiry/webhook | Memakai stok outlet order; respons tidak berubah |
+
+- **Implementasi**:
+  - Migrasi `20261221100001__outlet_product_stock.sql`: tabel + backfill stok `products.stock_current > 0` ke outlet utama. Rollback menghapus tabel (stok per outlet hilang; `products.stock_current` tidak lagi akurat).
+  - `scripts/backfill-outlets.js` ikut menyalin stok lama ke outlet utama untuk merchant yang outletnya baru dibuat setelah migrasi.
+  - `pos.repository.js`: `lockOutletStocks` (pastikan baris ada lalu `FOR UPDATE`), `setOutletStock`, `findOutletStocks`, `listProductOutletStocks`; release & refund disatukan di `restoreOrderStock` (outlet order; order lama tanpa outlet → outlet utama).
+  - `pos.service.js`: outlet acuan stok lewat `resolveOutletId(..., { requireActive: false })`; notifikasi `LOW_STOCK` menyebut nama outlet.
+- **Catatan teknis / risiko**:
+  - **Konkurensi**: checkout produk yang sama tetap diserialkan lewat kunci baris `products` meski beda outlet (benar, tidak maksimal paralel). Checkout per outlet sudah diserialkan oleh kunci baris `outlets` di `resolveOutletId`.
+  - **Breaking untuk klien**: arti `Product.stockCurrent` berubah dari total merchant ke stok satu outlet.
+- **Status klien (rencana)**:
+
+| Klien | Pekerjaan | Rujukan |
+|---|---|---|
+| fe-web | Pemilih outlet di halaman Produk & Stok, rincian stok per outlet di detail produk, `outletId` di stok masuk/koreksi & produk baru, filter outlet di riwayat & stok menipis, stok masuk di mode Kasir untuk CASHIER | `fe-web/docs/STOK-PER-OUTLET-FE.md` |
+| fe-mobile | Sama dengan web (tanpa import CSV) | `fe-mobile/docs/stock-per-outlet-handoff.md` |
+
+- **DoD backend**: ✅ kontrak lulus `lint:api` + bundle; ✅ migrasi + backfill diuji di Oracle lokal; ✅ integrasi `tests/integration/pos-outlet-stock.test.js` (isolasi stok antar outlet, aturan kasir, checkout/release/refund ke outlet order, balapan stok terakhir, outlet merchant lain → 404, produk menjadi tanpa stok); ✅ seluruh suite hijau (357/357). **Gate rilis**: terapkan migrasi di lingkungan target, cek merchant tanpa outlet utama (stoknya ikut `outlet:backfill`), lalu rilis bersamaan dengan klien yang sudah membaca `stockOutletId`.
 
 ---
 

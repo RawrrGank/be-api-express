@@ -52,6 +52,16 @@ SortParam:
     type: string
     example: createdAt:desc
 
+# Outlet acuan stok per outlet (revisi BC-51). Beda dengan OutletIdParam: kosong = outlet utama, bukan semua outlet.
+StockOutletParam:
+  name: outletId
+  in: query
+  required: false
+  description: Outlet acuan `stockCurrent` (UUID, termasuk outlet nonaktif). OWNER; kosong = outlet utama. CASHIER selalu outlet penempatannya (parameter diabaikan). Outlet milik merchant lain → 404 OUTLET_NOT_FOUND.
+  schema:
+    type: string
+    format: uuid
+
 # Filter outlet (M9, OUT-09). Kosong = semua outlet milik merchant (angka "Semua outlet" = jumlah per outlet).
 OutletIdParam:
   name: outletId

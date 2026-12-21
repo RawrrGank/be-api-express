@@ -19,6 +19,8 @@ export const productBody = z.strictObject({
   unlimitedStock: z.boolean().default(false),
   initialStock: z.number().int().min(0).max(9_999_999_999).optional(),
   minStockThreshold: z.number().int().min(0).max(9_999_999_999).optional(),
+  // Outlet tujuan stok awal (OWNER); kosong = outlet utama.
+  outletId: uuid.optional(),
 });
 
 export const productIdParams = z.strictObject({ productId: uuid });
@@ -40,7 +42,11 @@ export const productUpdateBody = z
   })
   .refine((body) => Object.keys(body).length > 0, { message: 'Minimal satu field wajib diisi' });
 
+// Outlet acuan stok (OWNER); kosong = outlet utama. CASHIER selalu outlet penempatannya.
+export const productDetailQuery = z.strictObject({ outletId: uuid.optional() });
+
 export const productListQuery = paginationQuery.extend({
+  outletId: uuid.optional(),
   search: z.string().trim().max(150).optional(),
   categoryId: uuid.optional(),
   active: z.enum(['true', 'false']).transform((value) => value === 'true').optional(),
@@ -53,6 +59,7 @@ export const stockAdjustBody = z
     type: z.enum(['IN', 'ADJUSTMENT']),
     quantity: z.number().int().min(-9_999_999_999).max(9_999_999_999),
     note: z.string().trim().max(500).optional(),
+    outletId: uuid.optional(),
   })
   .superRefine(({ type, quantity, note }, ctx) => {
     if (type === 'IN' && quantity <= 0) {
@@ -72,6 +79,9 @@ export const cashierUpdateBody = z
   .refine((body) => Object.keys(body).length > 0, { message: 'Minimal satu field wajib diisi' });
 export const cashierStatusBody = z.strictObject({ active: z.boolean() });
 export const historyQuery = paginationQuery;
+// Filter outlet riwayat/stok menipis (OWNER); kosong = semua outlet. CASHIER selalu outletnya.
+export const stockHistoryQuery = paginationQuery.extend({ outletId: uuid.optional() });
+export const lowStockQuery = z.strictObject({ outletId: uuid.optional() });
 
 export const MAX_PRODUCT_IMAGE_BYTES = 2 * 1024 * 1024;
 export const MAX_CSV_BYTES = 5 * 1024 * 1024;

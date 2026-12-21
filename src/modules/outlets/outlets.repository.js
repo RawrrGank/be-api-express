@@ -126,12 +126,30 @@ export const findOwnerNikHash = async (merchantId) => {
   return rows[0]?.OWNER_NIK_HASH ?? null;
 };
 
-/** Rekening simulasi ACTIVE milik NIK OWNER, tak dipakai merchant/outlet lain (OUT-05). Saldo tidak diambil. */
+/** NIK efektif rekening: identitas nasabah (M9) dulu, kolom lama sim_accounts sebagai cadangan. */
+const ACCOUNT_NIK = 'COALESCE(np.nik_hash, a.nik_hash)';
+
+/**
+ * Rekening `a` milik nasabah yang sama dengan rekening yang sudah terpasang di merchant `:merchantId`
+ * (outlet mana pun atau kolom lama merchants). Dipakai untuk rekening simulasi lama yang belum punya NIK.
+ */
+const SAME_NASABAH_AS_MERCHANT = `a.user_id IN (
+  SELECT la.user_id FROM sim_accounts la
+  WHERE la.id IN (SELECT o3.settlement_account_id FROM outlets o3 WHERE o3.merchant_id = :merchantId)
+     OR la.id = (SELECT m3.settlement_account_id FROM merchants m3 WHERE m3.id = :merchantId))`;
+
+/**
+ * Rekening simulasi ACTIVE milik OWNER, tak dipakai merchant lain (OUT-05, BC-45). Boleh sudah dipakai outlet lain
+ * di merchant yang sama. Milik OWNER = NIK sama (BC-03), atau rekening lama tanpa NIK milik nasabah yang rekeningnya
+ * sudah terpasang di merchant ini. Saldo tidak diambil.
+ */
 export const listEligibleAccounts = async (merchantId, nikHash) => {
   const { rows } = await query(
     `SELECT a.id, a.account_no_enc, a.holder_name, a.status
      FROM sim_accounts a JOIN users u ON u.id = a.user_id
-     WHERE a.status = 'ACTIVE' AND u.is_active = 1 AND a.nik_hash = :nikHash
+     LEFT JOIN nasabah_profiles np ON np.user_id = a.user_id
+     WHERE a.status = 'ACTIVE' AND u.is_active = 1
+       AND (${ACCOUNT_NIK} = :nikHash OR (${ACCOUNT_NIK} IS NULL AND ${SAME_NASABAH_AS_MERCHANT}))
        AND NOT EXISTS (SELECT 1 FROM outlets o2 WHERE o2.settlement_account_id = a.id AND o2.merchant_id <> :merchantId)
        AND NOT EXISTS (SELECT 1 FROM merchants m2 WHERE m2.settlement_account_id = a.id AND m2.id <> :merchantId)
      ORDER BY a.created_at`,
@@ -264,15 +282,21 @@ export const insertOutletHistory = async (
   );
 };
 
-/** Rekening untuk validasi pilihan (CREATE/CHANGE_ACCOUNT). usedByOther = dipakai merchant/outlet lain. */
+/**
+ * Rekening untuk validasi pilihan (CREATE/CHANGE_ACCOUNT). usedByOther = dipakai merchant/outlet lain;
+ * sameNasabah = milik nasabah yang rekeningnya sudah terpasang di merchant ini.
+ */
 export const findAccountForValidation = async (merchantId, accountId, conn) => {
   const { rows } = await exec(
     conn,
-    `SELECT a.id, a.account_no_enc AS enc, a.nik_hash, a.status, u.is_active AS user_active,
-            (SELECT COUNT(*) FROM outlets o WHERE o.settlement_account_id = a.id AND o.merchant_id <> :m) +
-            (SELECT COUNT(*) FROM merchants mm WHERE mm.settlement_account_id = a.id AND mm.id <> :m) AS used_by_other
-     FROM sim_accounts a JOIN users u ON u.id = a.user_id WHERE a.id = :accountId`,
-    { m: merchantId, accountId },
+    `SELECT a.id, a.account_no_enc AS enc, ${ACCOUNT_NIK} AS nik_hash, a.status, u.is_active AS user_active,
+            (SELECT COUNT(*) FROM outlets o WHERE o.settlement_account_id = a.id AND o.merchant_id <> :merchantId) +
+            (SELECT COUNT(*) FROM merchants mm WHERE mm.settlement_account_id = a.id AND mm.id <> :merchantId) AS used_by_other,
+            CASE WHEN ${SAME_NASABAH_AS_MERCHANT} THEN 1 ELSE 0 END AS same_nasabah
+     FROM sim_accounts a JOIN users u ON u.id = a.user_id
+     LEFT JOIN nasabah_profiles np ON np.user_id = a.user_id
+     WHERE a.id = :accountId`,
+    { merchantId, accountId },
   );
   const r = rows[0];
   return r
@@ -283,6 +307,7 @@ export const findAccountForValidation = async (merchantId, accountId, conn) => {
         status: r.STATUS,
         userActive: r.USER_ACTIVE === 1,
         usedByOther: Number(r.USED_BY_OTHER) > 0,
+        sameNasabah: Number(r.SAME_NASABAH) === 1,
       }
     : null;
 };

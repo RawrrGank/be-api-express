@@ -4,6 +4,7 @@ import { randomInt, randomUUID } from 'node:crypto';
 const h = await import('../helpers/integration.js');
 const { api, cleanupUsers, closeInfra, createSimAccount, createUser, initInfra, query, randomNik, uniq } = h;
 const { hashPassword } = await import('../../src/utils/password.js');
+const { accountNoHash, encryptField, nikHash: hashNik } = await import('../../src/utils/sensitive.js');
 
 const { default: assert } = await import('node:assert/strict');
 const { after, describe, it } = await import('node:test');
@@ -34,12 +35,13 @@ const merchantCode = () => Array.from({ length: 4 }, () => 'abcdefghijklmnopqrst
 /**
  * OWNER + merchant ACTIVE dengan outlet utama (-01) & rekening pencairan dari sim account ber-NIK,
  * plus pengajuan APPROVED (sumber NIK OWNER untuk eligible-accounts). Setara hasil QR-01 Tahap 2.
+ * `legacyAccount`: rekening simulasi lama tanpa NIK (dibuat sebelum KYC rekening), NIK hanya ada di pengajuan.
  */
-const approvedMerchantWithOutlet = async () => {
+const approvedMerchantWithOutlet = async ({ legacyAccount = false } = {}) => {
   const owner = await createUser(createdUserIds);
   const nik = randomNik();
-  const sim = await createSimAccount(createdUserIds, { nik, holderName: 'Budi Santoso' });
-  const [{ NIK_HASH: nikHash }] = (await query('SELECT nik_hash FROM sim_accounts WHERE id = :id', { id: sim.id })).rows;
+  const sim = await createSimAccount(createdUserIds, { nik: legacyAccount ? null : nik, holderName: 'Budi Santoso' });
+  const nikHash = hashNik(nik);
 
   const merchantId = randomUUID();
   const code = merchantCode();
@@ -72,6 +74,18 @@ const approvedMerchantWithOutlet = async () => {
 
   const login = await api().post('/auth/login').send({ identifier: owner.email, password: 'rahasia123' });
   return { ...owner, token: login.body.data.tokens.accessToken, merchantId, code, nmid, outletId, sim };
+};
+
+/** Rekening tambahan (tanpa NIK, gaya data lama) untuk nasabah `userId` yang sudah ada. */
+const addLegacyAccount = async (userId) => {
+  const id = randomUUID();
+  const number = String(randomInt(1e9, 1e10));
+  await query(
+    `INSERT INTO sim_accounts (id, user_id, account_no_enc, account_no_hash, holder_name, balance, status)
+     VALUES (:id, :userId, :enc, :hash, 'Budi Santoso', 0, 'ACTIVE')`,
+    { id, userId, enc: encryptField(number), hash: accountNoHash(number) },
+  );
+  return id;
 };
 
 describe('M9 multi-outlet — endpoint baca (integrasi)', { skip: !infraReady && 'Oracle/Redis tidak tersedia' }, () => {
@@ -137,6 +151,45 @@ describe('M9 multi-outlet — endpoint baca (integrasi)', { skip: !infraReady &&
       acc.usedByOutlets.map((u) => u.code),
       [`${m.code}-01`],
     );
+  });
+
+  it('GET /outlets/eligible-accounts: rekening lama tanpa NIK milik nasabah yang sama tetap tampil & bisa dipakai banyak outlet (OUT-05)', async () => {
+    const m = await approvedMerchantWithOutlet({ legacyAccount: true });
+    const second = await addLegacyAccount(m.sim.userId);
+    const stranger = await createSimAccount(createdUserIds, { holderName: 'Budi Santoso' }); // tanpa NIK, nasabah lain
+
+    const res = await api(m.token).get('/outlets/eligible-accounts');
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    const ids = res.body.data.map((a) => a.id);
+    assert.ok(ids.includes(m.sim.id), 'rekening outlet utama tampil walau belum ber-NIK');
+    assert.ok(ids.includes(second), 'rekening lain milik nasabah yang sama tampil');
+    assert.ok(!ids.includes(stranger.id), 'rekening tanpa NIK milik nasabah lain tidak tampil');
+
+    // Rekening yang sama dipakai outlet kedua → berhasil, usedByOutlets berisi kedua outlet.
+    const req = await api(m.token).post('/outlets/changes').send({ type: 'CREATE', data: createData(m.sim.id) });
+    assert.equal(req.status, 202, JSON.stringify(req.body));
+    const otp = otpOf(m.email);
+    const confirm = await api(m.token).post(`/outlets/changes/${req.body.data.changeId}/confirm`).send({ otp });
+    assert.equal(confirm.status, 201, JSON.stringify(confirm.body));
+    const after = (await api(m.token).get('/outlets/eligible-accounts')).body.data.find((a) => a.id === m.sim.id);
+    assert.deepEqual(after.usedByOutlets.map((u) => u.code).sort(), [`${m.code}-01`, `${m.code}-02`]);
+
+    // Rekening nasabah lain tetap ditolak saat dipilih langsung (BC-03).
+    const bad = await api(m.token).post('/outlets/changes').send({ type: 'CREATE', data: createData(stranger.id) });
+    assert.equal(bad.status, 422, JSON.stringify(bad.body));
+    assert.equal(bad.body.error.code, 'BANK_ACCOUNT_NOT_OWNED');
+  });
+
+  it('GET /outlets/eligible-accounts: rekening ber-NIK lain milik nasabah yang sama tidak tampil (BC-03)', async () => {
+    const m = await approvedMerchantWithOutlet({ legacyAccount: true });
+    // Profil nasabah kemudian diberi NIK yang BERBEDA dari NIK OWNER → semua rekeningnya tidak lagi dianggap milik OWNER.
+    await query(
+      `INSERT INTO nasabah_profiles (user_id, nik_hash) VALUES (:userId, :nikHash)`,
+      { userId: m.sim.userId, nikHash: hashNik(randomNik()) },
+    );
+    const res = await api(m.token).get('/outlets/eligible-accounts');
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.deepEqual(res.body.data, []);
   });
 
   it('GET /merchant: outlets[] ringkas; nmid & bankAccountMasked mengikuti outlet utama (WEB-05 v2.2)', async () => {

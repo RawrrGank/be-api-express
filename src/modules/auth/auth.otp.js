@@ -23,6 +23,7 @@ export const OtpCheck = Object.freeze({ VALID: 'VALID', INVALID: 'INVALID', EXPI
 
 const otpKey = (purpose, email) => `otp:${purpose}:${email}`;
 const sendsKey = (purpose, email) => `otp-sends:${purpose}:${email}`;
+const attemptsKey = (purpose, email) => `otp-attempts:${purpose}:${email}`;
 
 const hashOtp = (otp) => createHash('sha256').update(otp).digest();
 
@@ -42,18 +43,19 @@ export const registerSend = async (purpose, email) => {
   return { allowed: false, retryAfterSec: ttl > 0 ? ttl : OTP_SEND_WINDOW_SEC };
 };
 
-/** Simpan OTP baru (menimpa OTP lama untuk tujuan yang sama). */
+/** Simpan OTP baru (menimpa OTP lama untuk tujuan yang sama) dan nolkan hitungan tebakan. */
 export const storeOtp = async (purpose, email, otp) => {
   const ttl = OTP_TTL_SEC[purpose];
-  await getRedis().set(otpKey(purpose, email), JSON.stringify({ hash: hashOtp(otp).toString('hex'), attempts: 0 }), {
-    EX: ttl,
-  });
+  const redis = getRedis();
+  await redis.set(otpKey(purpose, email), JSON.stringify({ hash: hashOtp(otp).toString('hex') }), { EX: ttl });
+  await redis.del(attemptsKey(purpose, email));
   return ttl;
 };
 
 /**
  * Periksa OTP. `consume` = hapus bila valid (sekali pakai).
- * Salah tebak menambah attempts; setelah OTP_MAX_ATTEMPTS OTP dihapus.
+ * Setiap tebakan dihitung dengan INCR atomik SEBELUM dibandingkan, jadi tebakan paralel tidak bisa melewati
+ * OTP_MAX_ATTEMPTS; tebakan ke-5 yang salah menghanguskan OTP.
  */
 export const checkOtp = async (purpose, email, otp, { consume = true } = {}) => {
   const redis = getRedis();
@@ -61,21 +63,28 @@ export const checkOtp = async (purpose, email, otp, { consume = true } = {}) => 
   const raw = await redis.get(key);
   if (!raw) return OtpCheck.EXPIRED;
 
-  const stored = JSON.parse(raw);
-  const matches = timingSafeEqual(Buffer.from(stored.hash, 'hex'), hashOtp(otp));
+  const aKey = attemptsKey(purpose, email);
+  const attempts = await redis.incr(aKey);
+  if (attempts === 1) await redis.expire(aKey, OTP_TTL_SEC[purpose]);
+  if (attempts > OTP_MAX_ATTEMPTS) {
+    await redis.del([key, aKey]);
+    return OtpCheck.EXPIRED;
+  }
+
+  const matches = timingSafeEqual(Buffer.from(JSON.parse(raw).hash, 'hex'), hashOtp(otp));
   if (matches) {
+    if (!consume) {
+      await redis.decr(aKey); // cek tanpa memakai (PASSWORD_RESET) tidak menghabiskan jatah tebakan
+      return OtpCheck.VALID;
+    }
     // DEL mengembalikan 1 hanya untuk pemanggil pertama → OTP tidak bisa dipakai dua kali secara paralel.
-    if (consume && (await redis.del(key)) !== 1) return OtpCheck.EXPIRED;
+    if ((await redis.del(key)) !== 1) return OtpCheck.EXPIRED;
+    await redis.del(aKey);
     return OtpCheck.VALID;
   }
 
-  const attempts = stored.attempts + 1;
-  if (attempts >= OTP_MAX_ATTEMPTS) {
-    await redis.del(key);
-  } else {
-    await redis.set(key, JSON.stringify({ ...stored, attempts }), { KEEPTTL: true });
-  }
+  if (attempts >= OTP_MAX_ATTEMPTS) await redis.del([key, aKey]);
   return OtpCheck.INVALID;
 };
 
-export const deleteOtp = (purpose, email) => getRedis().del(otpKey(purpose, email));
+export const deleteOtp = (purpose, email) => getRedis().del([otpKey(purpose, email), attemptsKey(purpose, email)]);

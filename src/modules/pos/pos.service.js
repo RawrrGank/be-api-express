@@ -839,8 +839,11 @@ export const cancelOrder = async (user, orderId) => {
     if (!result) throw orderNotFound();
     if (user.role === Role.CASHIER && (result.order.outletId !== user.outletId || result.order.cashierUserId !== user.userId)) throw orderNotFound();
     if (result.order.status !== 'PENDING') throw invalidTransition(`Order berstatus ${result.order.status} tidak dapat dibatalkan`);
-    if (result.order.paymentId) await cancelForOrder(conn, result.order.paymentId);
-    await repo.updateOrderStatus(orderId, { status: 'CANCELLED' }, conn);
+    // Pembayaran dikunci di cancelForOrder; null = sudah lunas/berakhir duluan (webhook, job, atau batal ganda).
+    const stillPending = !result.order.paymentId || (await cancelForOrder(conn, result.order.paymentId));
+    if (!stillPending || !(await repo.updateOrderStatus(orderId, { status: 'CANCELLED', fromStatus: 'PENDING' }, conn))) {
+      throw invalidTransition('Order sudah tidak berstatus PENDING dan tidak dapat dibatalkan');
+    }
     await repo.releaseOrderStock(orderId, conn);
     return toOrder(await repo.findOrderById(orderId, merchantId, conn));
   });
@@ -898,7 +901,13 @@ export const refundOrder = async (user, orderId, { reason }) => {
       throw invalidTransition('Refund hanya dapat dilakukan dalam 7 hari sejak order selesai (POS-10)');
     }
     const now = new Date().toISOString();
-    await repo.updateOrderStatus(orderId, { status: 'REFUNDED', refundReason: reason, refundBy: user.userId, refundedAt: now }, conn);
+    const refunded = await repo.updateOrderStatus(
+      orderId,
+      { status: 'REFUNDED', fromStatus: 'PAID', refundReason: reason, refundBy: user.userId, refundedAt: now },
+      conn,
+    );
+    // Refund ganda bersamaan: yang kalah mendapat galat yang sama dengan refund ulang biasa.
+    if (!refunded) throw new AppError(422, ErrorCode.INVALID_STATUS_TRANSITION, 'Order berstatus REFUNDED tidak dapat direfund');
     await repo.refundOrderStock(orderId, user.userId, reason, conn);
     return toOrder(await repo.findOrderById(orderId, merchantId, conn));
   });

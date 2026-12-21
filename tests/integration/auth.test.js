@@ -158,14 +158,45 @@ describe('M1 Auth & Identitas (integrasi)', { skip: !infraReady && 'Oracle/Redis
       assert.match(lastOtp(identity.email), /^\d{6}$/);
     });
 
-    it('menolak email & nomor HP yang sudah terdaftar → 409', async () => {
-      const owner = await registerOwner();
+    it('menolak email & nomor HP akun terverifikasi → 409', async () => {
+      const owner = await verifiedOwner();
       const dupEmail = await api.post('/auth/register').send({ ...newIdentity(), email: owner.email.toUpperCase() });
       assert.equal(dupEmail.status, 409);
       assert.equal(dupEmail.body.error.code, 'EMAIL_ALREADY_USED');
       const dupPhone = await api.post('/auth/register').send({ ...newIdentity(), phone: owner.phone });
       assert.equal(dupPhone.status, 409);
       assert.equal(dupPhone.body.error.code, 'PHONE_ALREADY_USED');
+    });
+
+    it('registrasi ulang atas akun belum terverifikasi menggantikan data & password lama (cegah pra-ambil-alih)', async () => {
+      const squatter = await registerOwner({ ...newIdentity(), password: 'penyerang123' });
+      const squattedPhone = await registerOwner(); // akun belum terverifikasi lain yang memegang HP korban
+      takeMails(squatter.email);
+
+      const victim = { ...newIdentity(), email: squatter.email, phone: squattedPhone.phone, password: 'korban12345' };
+      const res = await api.post('/auth/register').send(victim);
+      assert.equal(res.status, 201, JSON.stringify(res.body));
+      assert.equal(res.body.data.userId, squatter.userId, 'akun lama yang dipakai ulang');
+
+      const verify = await api.post('/auth/otp/verify').send({ email: victim.email, otp: lastOtp(victim.email), purpose: 'REGISTRATION' });
+      assert.equal(verify.status, 204);
+      const asSquatter = await api.post('/auth/login').send({ identifier: victim.email, password: 'penyerang123' });
+      assert.equal(asSquatter.status, 401, 'password penyerang tidak berlaku lagi');
+      await loginOwner({ email: victim.phone, password: victim.password });
+      const freed = (await query('SELECT phone FROM users WHERE id = :id', { id: squattedPhone.userId })).rows[0];
+      assert.equal(freed.PHONE, null, 'HP dilepas dari akun belum terverifikasi lain');
+    });
+
+    it('OTP: tebakan salah paralel tetap dibatasi 5 (INCR atomik)', async () => {
+      const owner = await registerOwner();
+      const otp = lastOtp(owner.email);
+      const wrongs = Array.from({ length: 20 }, (_, i) => String((Number(otp) + 1 + i) % 1_000_000).padStart(6, '0'));
+      const res = await Promise.all(
+        wrongs.map((w) => api.post('/auth/otp/verify').send({ email: owner.email, otp: w, purpose: 'REGISTRATION' })),
+      );
+      assert.ok(res.filter((r) => r.body.error?.code === 'OTP_INVALID').length <= 5, 'maks 5 tebakan dievaluasi');
+      const late = await api.post('/auth/otp/verify').send({ email: owner.email, otp, purpose: 'REGISTRATION' });
+      assert.equal(late.body.error?.code, 'OTP_EXPIRED', 'OTP hangus setelah jatah tebakan habis');
     });
 
     it('menolak login sebelum OTP diverifikasi → 403 ACCOUNT_NOT_VERIFIED', async () => {

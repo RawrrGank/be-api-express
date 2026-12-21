@@ -864,16 +864,22 @@ export const listOrders = async ({ merchantId, cashierId, outletId, status, meth
   };
 };
 
-export const updateOrderStatus = async (orderId, { status, refundReason, refundBy, refundedAt }, conn) => {
+/** Ubah status order. `fromStatus` = transisi bersyarat (cegah request ganda); true bila baris berubah. */
+export const updateOrderStatus = async (orderId, { status, fromStatus, refundReason, refundBy, refundedAt }, conn) => {
   const setClauses = ['status = :status'];
-  const binds = { orderId, status };
+  const binds = { orderId, status, ...(fromStatus ? { fromStatus } : {}) };
   if (refundReason != null) { setClauses.push('refund_reason = :refundReason'); binds.refundReason = refundReason; }
   if (refundBy != null) { setClauses.push('refund_by = :refundBy'); binds.refundBy = refundBy; }
   if (refundedAt != null) {
     setClauses.push(`refunded_at = ${utcParam('refundedAt')}`);
     binds.refundedAt = toUtcParam(refundedAt);
   }
-  await exec(conn, `UPDATE orders SET ${setClauses.join(', ')} WHERE id = :orderId`, binds);
+  const { rowsAffected } = await exec(
+    conn,
+    `UPDATE orders SET ${setClauses.join(', ')} WHERE id = :orderId${fromStatus ? ' AND status = :fromStatus' : ''}`,
+    binds,
+  );
+  return rowsAffected === 1;
 };
 
 /**

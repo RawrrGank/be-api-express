@@ -1,8 +1,10 @@
 -- migrate:up
 -- Uniqueness katalog kini murni per-outlet (PRD-11): buang ikatan per-merchant lama.
 -- outlet_id sengaja DIBIARKAN nullable (konsisten dengan M9: kolom outlet_id tabel transaksi juga belum
--- di-NOT NULL-kan sampai cutover). Produk/kategori legacy sebelum punya outlet (lihat scripts/backfill-outlets.js)
--- boleh ber-outlet_id NULL sementara; index per-outlet active-scoped tidak mengikat baris NULL.
+-- di-NOT NULL-kan sampai cutover). scripts/backfill-outlets.js menautkan kategori/produk legacy ke outlet
+-- utama, jadi jalankan backfill SEBELUM migrasi ini. PERINGATAN: index per-outlet name/SKU tetap mengikat
+-- baris ber-outlet_id NULL (kuncinya (NULL, name) non-NULL, jadi terindeks) — dua merchant dengan produk
+-- aktif ber-outlet_id NULL & nama sama akan bentrok lintas-merchant. Aman selama backfill tidak menyisakan NULL.
 DROP INDEX ux_categories_merchant_name;
 DROP INDEX ux_products_merchant_name;
 DROP INDEX ux_products_merchant_sku;

@@ -3747,12 +3747,17 @@ paths:
     get:
       operationId: getRevenueDashboard
       summary: Dashboard pendapatan
-      description: Total hari ini/7/30 hari (SUCCESS), jumlah transaksi, rata-rata, grafik harian (ANL-01), per outlet atau semua outlet (OUT-09). Hanya pembayaran SUCCESS (BC-40).
+      description: >-
+        Total hari ini/7/30 hari, jumlah transaksi, rata-rata, dan grafik harian (ANL-01), per outlet atau semua outlet
+        (OUT-09). Hanya pembayaran QRIS berstatus SUCCESS (BC-40); pembayaran TUNAI tidak dihitung (POS-03).
+        dateFrom/dateTo hanya mengatur rentang `daily` (bawaan 7 hari terakhir, N = 7). Filter dateFrom/dateTo: inklusif, batas hari WIB (BC-38), dateFrom paling jauh 6 bulan ke belakang (BC-39), dateTo tidak boleh melewati hari ini dan tidak boleh sebelum dateFrom (422). Bila hanya dateTo dikirim, dateFrom = dateTo − (N−1) hari; bila hanya dateFrom, dateTo = hari ini.
       tags: [Analytics]
       security:
         - bearerAuth: []
       parameters:
         - $ref: './openapi/components/parameters.yaml#/OutletIdParam'
+        - $ref: './openapi/components/parameters.yaml#/DateFromParam'
+        - $ref: './openapi/components/parameters.yaml#/DateToParam'
       responses:
         '200':
           description: Ringkasan pendapatan.
@@ -3769,18 +3774,23 @@ paths:
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /analytics/busy-hours:
     get:
       operationId: getBusyHours
       summary: Jam sibuk
-      description: Distribusi transaksi per jam selama 7 hari (ANL-02), per outlet atau semua outlet (OUT-09).
+      description: >-
+        Distribusi jumlah transaksi QRIS SUCCESS per jam WIB (ANL-02), per outlet atau semua outlet (OUT-09); tunai tidak
+        dihitung (POS-03). Bawaan 7 hari terakhir (hari ini + 6 hari sebelumnya, N = 7). Filter dateFrom/dateTo: inklusif, batas hari WIB (BC-38), dateFrom paling jauh 6 bulan ke belakang (BC-39), dateTo tidak boleh melewati hari ini dan tidak boleh sebelum dateFrom (422). Bila hanya dateTo dikirim, dateFrom = dateTo − (N−1) hari; bila hanya dateFrom, dateTo = hari ini.
       tags: [Analytics]
       security:
         - bearerAuth: []
       parameters:
         - $ref: './openapi/components/parameters.yaml#/OutletIdParam'
+        - $ref: './openapi/components/parameters.yaml#/DateFromParam'
+        - $ref: './openapi/components/parameters.yaml#/DateToParam'
       responses:
         '200':
           description: Distribusi jam.
@@ -3797,13 +3807,17 @@ paths:
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /analytics/by-source:
     get:
       operationId: getRevenueBySource
       summary: Rincian per sumber
-      description: Total & jumlah per sumber (QRIS statis, Terima Pembayaran, POS bila aktif) (ANL-04), per outlet atau semua outlet (OUT-09).
+      description: >-
+        Total & jumlah per sumber (QRIS statis, Terima Pembayaran, POS bila aktif) (ANL-04), per outlet atau semua outlet
+        (OUT-09). Hanya QRIS SUCCESS; tunai tidak dihitung (POS-03). Bawaan 30 hari terakhir (hari ini + 29 hari
+        sebelumnya, N = 30). Filter dateFrom/dateTo: inklusif, batas hari WIB (BC-38), dateFrom paling jauh 6 bulan ke belakang (BC-39), dateTo tidak boleh melewati hari ini dan tidak boleh sebelum dateFrom (422). Bila hanya dateTo dikirim, dateFrom = dateTo − (N−1) hari; bila hanya dateFrom, dateTo = hari ini.
       tags: [Analytics]
       security:
         - bearerAuth: []
@@ -3834,7 +3848,10 @@ paths:
     get:
       operationId: exportMonthlyRecap
       summary: Unduh rekap bulanan
-      description: Rekap pemasukan + penjualan (bila POS aktif) sebagai PDF/CSV (ANL-03), per outlet atau semua outlet (dengan kolom outlet).
+      description: >-
+        Rekap pemasukan + penjualan (bila POS aktif) sebagai PDF/CSV (ANL-03), per outlet atau semua outlet (dengan kolom
+        outlet). Total, rincian per sumber, per outlet, dan harian hanya menghitung QRIS SUCCESS; pembayaran TUNAI hanya
+        tampil di bagian ringkasan order POS (POS-03).
       tags: [Analytics]
       security:
         - bearerAuth: []
@@ -3871,8 +3888,9 @@ paths:
       operationId: getRevenueByOutlet
       summary: Perbandingan antaroutlet
       description: >-
-        Total uang masuk & jumlah transaksi SUCCESS per outlet untuk periode terpilih, terbesar dulu (ANL-06). Outlet
-        nonaktif tetap tampil bila punya transaksi di periode itu. Jumlah semua baris = angka "Semua outlet". Hanya OWNER.
+        Total uang masuk & jumlah transaksi QRIS SUCCESS per outlet untuk periode terpilih, terbesar dulu (ANL-06); tunai
+        tidak dihitung (POS-03). Outlet nonaktif tetap tampil bila punya transaksi di periode itu. Jumlah semua baris =
+        angka "Semua outlet". Hanya OWNER. Bawaan 30 hari terakhir (N = 30). Filter dateFrom/dateTo: inklusif, batas hari WIB (BC-38), dateFrom paling jauh 6 bulan ke belakang (BC-39), dateTo tidak boleh melewati hari ini dan tidak boleh sebelum dateFrom (422). Bila hanya dateTo dikirim, dateFrom = dateTo − (N−1) hari; bila hanya dateFrom, dateTo = hari ini.
       tags: [Analytics]
       security:
         - bearerAuth: []

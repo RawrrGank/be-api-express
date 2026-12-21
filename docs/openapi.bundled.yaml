@@ -4570,13 +4570,15 @@ paths:
     get:
       operationId: getRevenueDashboard
       summary: Dashboard pendapatan
-      description: Total hari ini/7/30 hari (SUCCESS), jumlah transaksi, rata-rata, grafik harian (ANL-01), per outlet atau semua outlet (OUT-09). Hanya pembayaran SUCCESS (BC-40).
+      description: 'Total hari ini/7/30 hari, jumlah transaksi, rata-rata, dan grafik harian (ANL-01), per outlet atau semua outlet (OUT-09). Hanya pembayaran QRIS berstatus SUCCESS (BC-40); pembayaran TUNAI tidak dihitung (POS-03). dateFrom/dateTo hanya mengatur rentang `daily` (bawaan 7 hari terakhir, N = 7). Filter dateFrom/dateTo: inklusif, batas hari WIB (BC-38), dateFrom paling jauh 6 bulan ke belakang (BC-39), dateTo tidak boleh melewati hari ini dan tidak boleh sebelum dateFrom (422). Bila hanya dateTo dikirim, dateFrom = dateTo − (N−1) hari; bila hanya dateFrom, dateTo = hari ini.'
       tags:
         - Analytics
       security:
         - bearerAuth: []
       parameters:
         - $ref: '#/components/parameters/OutletIdParam'
+        - $ref: '#/components/parameters/DateFromParam'
+        - $ref: '#/components/parameters/DateToParam'
       responses:
         '200':
           description: Ringkasan pendapatan.
@@ -4598,19 +4600,23 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
         '500':
           $ref: '#/components/responses/InternalError'
   /analytics/busy-hours:
     get:
       operationId: getBusyHours
       summary: Jam sibuk
-      description: Distribusi transaksi per jam selama 7 hari (ANL-02), per outlet atau semua outlet (OUT-09).
+      description: 'Distribusi jumlah transaksi QRIS SUCCESS per jam WIB (ANL-02), per outlet atau semua outlet (OUT-09); tunai tidak dihitung (POS-03). Bawaan 7 hari terakhir (hari ini + 6 hari sebelumnya, N = 7). Filter dateFrom/dateTo: inklusif, batas hari WIB (BC-38), dateFrom paling jauh 6 bulan ke belakang (BC-39), dateTo tidak boleh melewati hari ini dan tidak boleh sebelum dateFrom (422). Bila hanya dateTo dikirim, dateFrom = dateTo − (N−1) hari; bila hanya dateFrom, dateTo = hari ini.'
       tags:
         - Analytics
       security:
         - bearerAuth: []
       parameters:
         - $ref: '#/components/parameters/OutletIdParam'
+        - $ref: '#/components/parameters/DateFromParam'
+        - $ref: '#/components/parameters/DateToParam'
       responses:
         '200':
           description: Distribusi jam.
@@ -4632,13 +4638,15 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
         '500':
           $ref: '#/components/responses/InternalError'
   /analytics/by-source:
     get:
       operationId: getRevenueBySource
       summary: Rincian per sumber
-      description: Total & jumlah per sumber (QRIS statis, Terima Pembayaran, POS bila aktif) (ANL-04), per outlet atau semua outlet (OUT-09).
+      description: 'Total & jumlah per sumber (QRIS statis, Terima Pembayaran, POS bila aktif) (ANL-04), per outlet atau semua outlet (OUT-09). Hanya QRIS SUCCESS; tunai tidak dihitung (POS-03). Bawaan 30 hari terakhir (hari ini + 29 hari sebelumnya, N = 30). Filter dateFrom/dateTo: inklusif, batas hari WIB (BC-38), dateFrom paling jauh 6 bulan ke belakang (BC-39), dateTo tidak boleh melewati hari ini dan tidak boleh sebelum dateFrom (422). Bila hanya dateTo dikirim, dateFrom = dateTo − (N−1) hari; bila hanya dateFrom, dateTo = hari ini.'
       tags:
         - Analytics
       security:
@@ -4676,7 +4684,7 @@ paths:
     get:
       operationId: exportMonthlyRecap
       summary: Unduh rekap bulanan
-      description: Rekap pemasukan + penjualan (bila POS aktif) sebagai PDF/CSV (ANL-03), per outlet atau semua outlet (dengan kolom outlet).
+      description: Rekap pemasukan + penjualan (bila POS aktif) sebagai PDF/CSV (ANL-03), per outlet atau semua outlet (dengan kolom outlet). Total, rincian per sumber, per outlet, dan harian hanya menghitung QRIS SUCCESS; pembayaran TUNAI hanya tampil di bagian ringkasan order POS (POS-03).
       tags:
         - Analytics
       security:
@@ -4729,7 +4737,7 @@ paths:
     get:
       operationId: getRevenueByOutlet
       summary: Perbandingan antaroutlet
-      description: Total uang masuk & jumlah transaksi SUCCESS per outlet untuk periode terpilih, terbesar dulu (ANL-06). Outlet nonaktif tetap tampil bila punya transaksi di periode itu. Jumlah semua baris = angka "Semua outlet". Hanya OWNER.
+      description: 'Total uang masuk & jumlah transaksi QRIS SUCCESS per outlet untuk periode terpilih, terbesar dulu (ANL-06); tunai tidak dihitung (POS-03). Outlet nonaktif tetap tampil bila punya transaksi di periode itu. Jumlah semua baris = angka "Semua outlet". Hanya OWNER. Bawaan 30 hari terakhir (N = 30). Filter dateFrom/dateTo: inklusif, batas hari WIB (BC-38), dateFrom paling jauh 6 bulan ke belakang (BC-39), dateTo tidak boleh melewati hari ini dan tidak boleh sebelum dateFrom (422). Bila hanya dateTo dikirim, dateFrom = dateTo − (N−1) hari; bila hanya dateFrom, dateTo = hari ini.'
       tags:
         - Analytics
       security:
@@ -8618,29 +8626,41 @@ components:
           type: integer
     RevenueSummary:
       type: object
+      description: Hanya pembayaran QRIS berstatus SUCCESS (BC-40, ANL-01); pembayaran TUNAI tidak dihitung (POS-03). Angka today/last7Days/last30Days selalu relatif ke hari ini (WIB) dan tidak dipengaruhi dateFrom/dateTo.
       properties:
         todayTotal:
           type: integer
         todayCount:
           type: integer
-          description: Jumlah transaksi SUCCESS hari ini (WIB).
+          description: Jumlah transaksi QRIS SUCCESS hari ini (WIB).
         last7DaysTotal:
           type: integer
+          description: Total hari ini + 6 hari sebelumnya (WIB).
         last7DaysCount:
           type: integer
-          description: Jumlah transaksi SUCCESS 7 hari.
+          description: Jumlah transaksi QRIS SUCCESS 7 hari (hari ini + 6 hari sebelumnya).
         last30DaysTotal:
           type: integer
+          description: Total hari ini + 29 hari sebelumnya (WIB).
         transactionCount:
           type: integer
-          description: Jumlah transaksi SUCCESS 30 hari.
+          description: Jumlah transaksi QRIS SUCCESS 30 hari (hari ini + 29 hari sebelumnya).
         avgAmount:
           type: integer
+          description: Rata-rata nominal 30 hari.
+        dateFrom:
+          type: string
+          format: date
+          description: Awal rentang `daily` yang dipakai (WIB, inklusif).
+        dateTo:
+          type: string
+          format: date
+          description: Akhir rentang `daily` yang dipakai (WIB, inklusif).
         daily:
           type: array
           items:
             $ref: '#/components/schemas/DailyPoint'
-          description: Grafik harian (ANL-01/05).
+          description: 'Grafik harian (ANL-01/05): satu titik per tanggal dari dateFrom s.d. dateTo, berurutan; tanggal tanpa transaksi bernilai 0. Bawaan 7 hari terakhir (hari ini + 6 hari sebelumnya).'
     HourBucket:
       type: object
       properties:
@@ -8653,11 +8673,19 @@ components:
     BusyHours:
       type: object
       properties:
+        dateFrom:
+          type: string
+          format: date
+          description: Awal rentang yang dipakai (WIB, inklusif).
+        dateTo:
+          type: string
+          format: date
+          description: Akhir rentang yang dipakai (WIB, inklusif).
         hours:
           type: array
           items:
             $ref: '#/components/schemas/HourBucket'
-          description: Distribusi 7 hari (ANL-02).
+          description: Selalu 24 bucket jam WIB 0..23 (ANL-02). Hanya QRIS SUCCESS; tunai tidak dihitung.
     SourceAmount:
       type: object
       properties:
@@ -8667,7 +8695,7 @@ components:
           type: integer
     SourceBreakdown:
       type: object
-      description: Rincian per sumber (ANL-04).
+      description: Rincian per sumber (ANL-04). Hanya QRIS SUCCESS; pembayaran TUNAI di POS tidak dihitung (POS-03).
       properties:
         staticQris:
           $ref: '#/components/schemas/SourceAmount'

@@ -19,28 +19,40 @@ import {
 
 const infraReady = await initInfra('pos.integration');
 const createdUserIds = new Set();
+const MERCHANT_CODE_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
 
 const ownerWithMerchant = async ({ loginBeforeMerchant = false } = {}) => {
   const owner = await createUser(createdUserIds);
   const merchantId = randomUUID();
-  const merchantCode = randomBytes(2).toString('hex');
   const mid = `1${String(randomInt(1e13, 1e14))}`;
   const nmid = `ID${randomBytes(8).toString('hex').toUpperCase()}`;
 
-  await query(
-    `INSERT INTO merchants
-       (id, owner_user_id, status, business_name, merchant_code, mid, nmid, mcc, business_type_code, city_code, activated_at)
-     VALUES (:id, :ownerId, 'ACTIVE', :businessName, :merchantCode, :mid, :nmid, '5812', 'FNB', 'JKT',
-       SYS_EXTRACT_UTC(SYSTIMESTAMP))`,
-    {
-      id: merchantId,
-      ownerId: owner.id,
-      businessName: `POS Test ${uniq()}`,
-      merchantCode,
-      mid,
-      nmid,
-    },
-  );
+  // merchant_code hanya 4 karakter & UNIQUE, sementara file uji lain mengisi tabel yang sama secara paralel.
+  // Pakai alfabet penuh [a-z0-9] (36^4) dan ulangi bila kode kebetulan sudah dipakai (ORA-00001).
+  let merchantCode;
+  for (let attempt = 1; ; attempt++) {
+    merchantCode = Array.from({ length: 4 }, () => MERCHANT_CODE_ALPHABET[randomInt(MERCHANT_CODE_ALPHABET.length)]).join('');
+    try {
+      await query(
+        `INSERT INTO merchants
+           (id, owner_user_id, status, business_name, merchant_code, mid, nmid, mcc, business_type_code, city_code, activated_at)
+         VALUES (:id, :ownerId, 'ACTIVE', :businessName, :merchantCode, :mid, :nmid, '5812', 'FNB', 'JKT',
+           SYS_EXTRACT_UTC(SYSTIMESTAMP))`,
+        {
+          id: merchantId,
+          ownerId: owner.id,
+          businessName: `POS Test ${uniq()}`,
+          merchantCode,
+          mid,
+          nmid,
+        },
+      );
+      break;
+    } catch (err) {
+      const codeTaken = err.code === 'ORA-00001' && /UX_MERCHANTS_CODE/i.test(err.message);
+      if (!codeTaken || attempt >= 5) throw err;
+    }
+  }
   await query('UPDATE users SET merchant_id = :merchantId WHERE id = :ownerId', { merchantId, ownerId: owner.id });
   // M9: outlet utama + QRIS statis tertaut (setara hasil QR-01 Tahap 2).
   const outletId = randomUUID();
@@ -271,7 +283,7 @@ describe('M4 POS (integrasi)', { skip: !infraReady && 'Oracle/Redis tidak tersed
     const created = await api(owner.token).post('/pos/cashiers').send({ name: 'Dewi Sari' });
     assert.equal(created.status, 201, JSON.stringify(created.body));
     const cashier = created.body.data.cashier;
-    assert.match(cashier.username, /^[a-f0-9]{4}\.dewi\.sari(?:\.\d+)?$/);
+    assert.match(cashier.username, /^[a-z0-9]{4}\.dewi\.sari(?:\.\d+)?$/);
     assert.equal(cashier.active, true);
 
     const login = await api().post('/auth/cashier/login').send({

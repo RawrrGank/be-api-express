@@ -93,7 +93,7 @@ export const exportRevenue = async (user, { month, format, outletId: requestedOu
   return {
     contentType: 'application/pdf',
     fileName: `rekap-${month}.pdf`,
-    buffer: buildRecapPdf({
+    buffer: await buildRecapPdf({
       merchantName: merchant?.businessName ?? '',
       month,
       monthLabel,
@@ -108,35 +108,36 @@ export const exportRevenue = async (user, { month, format, outletId: requestedOu
 
 const daysInMonth = (year, month) => new Date(year, month, 0).getDate();
 
-const rupiah = (n) => `Rp ${Number(n).toLocaleString('id-ID')}`;
+// Sel angka dibiarkan numerik (tanpa "Rp") agar Excel bisa menjumlah/sort; teks di-escape bila memuat koma/kutip.
+const csvCell = (v) => {
+  const s = String(v ?? '');
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+};
+const csvRow = (...cells) => cells.map(csvCell).join(',');
 
 const buildCsv = (monthLabel, daily, bySource, posOrders, { byOutlet = null, outletLabel = null } = {}) => {
   const lines = [
-    `Rekap Revenue,${monthLabel}`,
-    ...(outletLabel ? [`Outlet,${outletLabel}`] : []),
+    csvRow('Rekap Revenue', monthLabel),
+    ...(outletLabel ? [csvRow('Outlet', outletLabel)] : []),
     '',
-    'Total Penerimaan,' + rupiah(daily.reduce((s, d) => s + d.total, 0)),
-    'Jumlah Transaksi,' + daily.reduce((s, d) => s + d.count, 0),
+    csvRow('Total Penerimaan (Rp)', daily.reduce((s, d) => s + d.total, 0)),
+    csvRow('Jumlah Transaksi', daily.reduce((s, d) => s + d.count, 0)),
     '',
     'Rincian Per Sumber',
-    'Sumber,Total,Transaksi',
-    `QRIS Statis,${rupiah(bySource.STATIC_QRIS?.total ?? 0)},${bySource.STATIC_QRIS?.count ?? 0}`,
-    `Terima Pembayaran,${rupiah(bySource.TERIMA_PEMBAYARAN?.total ?? 0)},${bySource.TERIMA_PEMBAYARAN?.count ?? 0}`,
-    `POS Kasir,${rupiah(bySource.POS?.total ?? 0)},${bySource.POS?.count ?? 0}`,
+    csvRow('Sumber', 'Total (Rp)', 'Transaksi'),
+    csvRow('QRIS Statis', bySource.STATIC_QRIS?.total ?? 0, bySource.STATIC_QRIS?.count ?? 0),
+    csvRow('Terima Pembayaran', bySource.TERIMA_PEMBAYARAN?.total ?? 0, bySource.TERIMA_PEMBAYARAN?.count ?? 0),
+    csvRow('POS Kasir', bySource.POS?.total ?? 0, bySource.POS?.count ?? 0),
   ];
   if (Object.values(posOrders).some((v) => v.count > 0)) {
-    lines.push('', 'Ringkasan Order POS', 'Metode,Total,Order');
-    for (const [method, v] of Object.entries(posOrders)) {
-      lines.push(`${method},${rupiah(v.total)},${v.count}`);
-    }
+    lines.push('', 'Ringkasan Order POS', csvRow('Metode', 'Total (Rp)', 'Order'));
+    for (const [method, v] of Object.entries(posOrders)) lines.push(csvRow(method, v.total, v.count));
   }
   if (byOutlet) {
-    lines.push('', 'Rincian Per Outlet', 'Kode,Nama,Total,Transaksi');
-    for (const row of byOutlet) {
-      lines.push(`${row.outlet.code},${row.outlet.name},${rupiah(row.total)},${row.count}`);
-    }
+    lines.push('', 'Rincian Per Outlet', csvRow('Kode', 'Nama', 'Total (Rp)', 'Transaksi'));
+    for (const row of byOutlet) lines.push(csvRow(row.outlet.code, row.outlet.name, row.total, row.count));
   }
-  lines.push('', 'Rincian Harian', 'Tanggal,Total,Transaksi');
-  for (const d of daily) lines.push(`${d.date},${rupiah(d.total)},${d.count}`);
+  lines.push('', 'Rincian Harian', csvRow('Tanggal', 'Total (Rp)', 'Transaksi'));
+  for (const d of daily) lines.push(csvRow(d.date, d.total, d.count));
   return Buffer.from(lines.join('\r\n'), 'utf-8');
 };

@@ -153,6 +153,8 @@ describe('M6 Analytics (integrasi)', { skip: !infraReady && 'Oracle/Redis tidak 
     assert.match(csv.headers['content-type'], /text\/csv/);
     assert.match(csv.headers['content-disposition'], /rekap-.*\.csv/);
     assert.match(csv.text, /Rekap Revenue/);
+    assert.match(csv.text, /POS Kasir,4200,/); // sel angka numerik (bukan "Rp 4.200") agar ramah Excel
+    assert.doesNotMatch(csv.text, /Rp\s\d/); // tak ada nominal ber-prefix "Rp " (header "(Rp)" tetap boleh)
 
     const pdf = await api(owner.token).get(`/analytics/revenue/export?month=${month}`);
     assert.equal(pdf.status, 200);

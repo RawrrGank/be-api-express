@@ -1,133 +1,167 @@
 /**
- * Rekap bulanan revenue sebagai PDF 1.4 murni vektor (pola dari qris-pdf.js), tanpa dependensi PDF.
- * Font standar Helvetica/Helvetica-Bold (Type1 bawaan PDF).
+ * Rekap bulanan revenue sebagai PDF via pdfmake (ANL-03). Tabel, rata-kanan nominal, dan
+ * pemisahan halaman otomatis — rekap bulan penuh tidak lagi terpotong.
+ *
+ * pdfmake 0.3.x di Node: constructor Printer butuh font & urlResolver di-inject manual. Font Roboto
+ * diambil dari vfs bawaan (tanpa berkas .ttf di repo). Dokumen ini tidak memuat URL/gambar, jadi
+ * urlResolver cukup stub (resolve noop) — menghindari plumbing URLResolver/virtual-fs.
  */
+import PrinterMod from 'pdfmake/js/Printer.js';
+import pdfFonts from 'pdfmake/build/vfs_fonts.js';
 
-const W = 595; // A4 potret
-const H = 842;
-const MARGIN = 50;
+const PdfPrinter = PrinterMod.default ?? PrinterMod;
+const vfs = pdfFonts.vfs ?? pdfFonts.default?.vfs ?? pdfFonts.default ?? pdfFonts;
 
-const pdfText = (s) =>
-  String(s ?? '')
-    .replace(/[^\x20-\x7e]/g, '')
-    .replace(/[\\()]/g, (c) => `\\${c}`);
+const NAVY = '#15294d';
+const MUTED = '#5a6472';
+const LIGHT = '#eef1f6';
+const BORDER = '#d5dae2';
 
-const rupiah = (n) => `Rp ${Number(n).toLocaleString('id-ID')}`;
+const rupiah = (n) => `Rp ${Number(n ?? 0).toLocaleString('id-ID')}`;
 
-// Semua teks rata kiri
-const text = (t, x, y, size, bold = false) =>
-  `BT /${bold ? 'F2' : 'F1'} ${size} Tf ${x} ${y} Td (${pdfText(t)}) Tj ET`;
-
-const line = (x1, y1, x2, y2) => `0.8 0.8 0.8 RG 0.5 w ${x1} ${y1} m ${x2} ${y2} l S`;
-
-/** @returns {Buffer} */
-export const buildRecapPdf = ({ merchantName, month, monthLabel, daily, bySource, posOrders, byOutlet = null, outletLabel = null }) => {
-  const ops = [];
-  let y = H - MARGIN - 30;
-
-  // Header
-  ops.push(text('wondr Merchant', MARGIN, y, 14, true));
-  y -= 20;
-  ops.push(text(`Rekap Revenue - ${monthLabel}`, MARGIN, y, 11));
-  y -= 10;
-  ops.push(line(MARGIN, y, W - MARGIN, y));
-  y -= 20;
-
-  ops.push(text(`Merchant: ${merchantName}`, MARGIN, y, 10));
-  y -= 20;
-  ops.push(text(`Bulan: ${month}`, MARGIN, y, 10));
-  y -= 25;
-  if (outletLabel) {
-    ops.push(text(`Outlet: ${outletLabel}`, MARGIN, y, 10));
-    y -= 20;
+let printer;
+const getPrinter = () => {
+  if (!printer) {
+    const fonts = {
+      Roboto: {
+        normal: Buffer.from(vfs['Roboto-Regular.ttf'], 'base64'),
+        bold: Buffer.from(vfs['Roboto-Medium.ttf'], 'base64'),
+        italics: Buffer.from(vfs['Roboto-Italic.ttf'], 'base64'),
+        bolditalics: Buffer.from(vfs['Roboto-MediumItalic.ttf'], 'base64'),
+      },
+    };
+    printer = new PdfPrinter(fonts, undefined, { resolve() {}, async resolved() {} });
   }
+  return printer;
+};
 
-  // Total revenue
+const renderPdf = async (docDefinition) => {
+  const doc = await getPrinter().createPdfKitDocument(docDefinition);
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    doc.on('data', (c) => chunks.push(c));
+    doc.on('end', () => resolve(Buffer.concat(chunks)));
+    doc.on('error', reject);
+    doc.end();
+  });
+};
+
+// Garis tipis horizontal saja; tanpa garis vertikal.
+const tableLayout = {
+  hLineWidth: (i, node) => (i === 0 || i === node.table.body.length ? 0.8 : 0.3),
+  vLineWidth: () => 0,
+  hLineColor: () => BORDER,
+  paddingLeft: () => 6,
+  paddingRight: () => 6,
+  paddingTop: () => 4,
+  paddingBottom: () => 4,
+};
+
+const kpiCard = (label, value) => ({
+  table: {
+    widths: ['*'],
+    body: [[{ fillColor: LIGHT, border: [false, false, false, false], margin: [10, 7, 10, 7], stack: [
+      { text: label, color: MUTED, fontSize: 9 },
+      { text: value, bold: true, fontSize: 13, margin: [0, 2, 0, 0] },
+    ] }]],
+  },
+  layout: 'noBorders',
+});
+
+/** Seksi tabel: judul + tabel (header tebal, kolom nominal rata-kanan). */
+const section = (title, headers, rows) => [
+  { text: title, bold: true, fontSize: 11, color: NAVY, margin: [0, 14, 0, 6] },
+  {
+    table: {
+      headerRows: 1,
+      widths: headers.map((h) => h.width),
+      body: [
+        headers.map((h) => ({ text: h.text, bold: true, alignment: h.alignment ?? 'left', fillColor: LIGHT })),
+        ...rows,
+      ],
+    },
+    layout: tableLayout,
+  },
+];
+
+const money = (n) => ({ text: rupiah(n), alignment: 'right' });
+const num = (n) => ({ text: String(n ?? 0), alignment: 'right' });
+
+/**
+ * @returns {Promise<Buffer>} PDF rekap bulanan.
+ */
+export const buildRecapPdf = async ({ merchantName, month, monthLabel, daily, bySource, posOrders, byOutlet = null, outletLabel = null }) => {
   const totalRevenue = daily.reduce((s, d) => s + d.total, 0);
   const totalCount = daily.reduce((s, d) => s + d.count, 0);
-  ops.push(text('Ringkasan Revenue', MARGIN, y, 11, true));
-  y -= 16;
-  ops.push(text(`Total Penerimaan : ${rupiah(totalRevenue)}`, MARGIN, y, 10));
-  y -= 15;
-  ops.push(text(`Jumlah Transaksi : ${totalCount}`, MARGIN, y, 10));
-  y -= 15;
-  ops.push(text(`Rata-rata        : ${totalCount ? rupiah(Math.round(totalRevenue / totalCount)) : 'Rp 0'}`, MARGIN, y, 10));
-  y -= 25;
+  const avg = totalCount ? Math.round(totalRevenue / totalCount) : 0;
 
-  // Per sumber
-  ops.push(text('Rincian Per Sumber', MARGIN, y, 11, true));
-  y -= 16;
-  const sourceLabels = { STATIC_QRIS: 'QRIS Statis', TERIMA_PEMBAYARAN: 'Terima Pembayaran', POS: 'POS Kasir' };
-  for (const [src, label] of Object.entries(sourceLabels)) {
-    const s = bySource[src] ?? { total: 0, count: 0 };
-    ops.push(text(`${label} : ${rupiah(s.total)} (${s.count} trx)`, MARGIN, y, 10));
-    y -= 15;
-  }
-  y -= 10;
-
-  // POS orders (jika ada)
-  const posTotal = Object.values(posOrders).reduce((s, v) => s + v.count, 0);
-  if (posTotal > 0) {
-    ops.push(text('Ringkasan Order POS', MARGIN, y, 11, true));
-    y -= 16;
-    for (const [method, v] of Object.entries(posOrders)) {
-      ops.push(text(`${method} : ${rupiah(v.total)} (${v.count} order)`, MARGIN, y, 10));
-      y -= 15;
-    }
-    y -= 10;
-  }
-
-  if (byOutlet?.length) {
-    ops.push(text('Rincian Per Outlet', MARGIN, y, 11, true));
-    y -= 16;
-    for (const row of byOutlet) {
-      if (y < MARGIN + 20) break;
-      ops.push(text(`${row.outlet.code} - ${row.outlet.name}: ${rupiah(row.total)} (${row.count} trx)`, MARGIN, y, 9));
-      y -= 13;
-    }
-    y -= 10;
-  }
-
-  // Tabel harian (kolom: tanggal, total, jumlah)
-  if (daily.length > 0) {
-    ops.push(text('Rincian Harian', MARGIN, y, 11, true));
-    y -= 16;
-    ops.push(line(MARGIN, y + 2, W - MARGIN, y + 2));
-    ops.push(text('Tanggal', MARGIN, y - 4, 9, true));
-    ops.push(text('Total', MARGIN + 160, y - 4, 9, true));
-    ops.push(text('Trx', MARGIN + 300, y - 4, 9, true));
-    y -= 18;
-    for (const d of daily) {
-      if (y < MARGIN + 20) break; // potong jika keluar halaman (shortcut: rekap >~70 hari tidak diuji, naikkan ke multi-page jika perlu)
-      ops.push(text(d.date, MARGIN, y, 9));
-      ops.push(text(rupiah(d.total), MARGIN + 160, y, 9));
-      ops.push(text(String(d.count), MARGIN + 300, y, 9));
-      y -= 13;
-    }
-  }
-
-  // Footer
-  ops.push(text('Dicetak dari wondr Merchant', MARGIN, MARGIN - 10, 8));
-
-  const content = ops.join('\n');
-  const objects = [
-    '<< /Type /Catalog /Pages 2 0 R >>',
-    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>`,
-    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
-    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>',
-    `<< /Length ${Buffer.byteLength(content, 'latin1')} >>\nstream\n${content}\nendstream`,
+  const content = [
+    // Header band
+    {
+      table: { widths: ['*'], body: [[{ fillColor: NAVY, border: [false, false, false, false], margin: [14, 12, 14, 12], stack: [
+        { text: 'wondr Merchant', color: 'white', bold: true, fontSize: 16 },
+        { text: `Rekap Pendapatan — ${monthLabel}`, color: 'white', fontSize: 11, margin: [0, 2, 0, 0] },
+      ] }]] },
+      layout: 'noBorders',
+    },
+    { text: `${merchantName || '-'}  ·  ${outletLabel ?? 'Semua Outlet'}  ·  Periode ${month}`, color: MUTED, fontSize: 9, margin: [2, 6, 0, 0] },
+    // KPI
+    { columns: [
+      kpiCard('Total Penerimaan', rupiah(totalRevenue)),
+      kpiCard('Jumlah Transaksi', String(totalCount)),
+      kpiCard('Rata-rata', rupiah(avg)),
+    ], columnGap: 8, margin: [0, 12, 0, 0] },
   ];
 
-  let pdf = '%PDF-1.4\n%\xe2\xe3\xcf\xd3\n';
-  const offsets = [];
-  objects.forEach((obj, i) => {
-    offsets.push(Buffer.byteLength(pdf, 'latin1'));
-    pdf += `${i + 1} 0 obj\n${obj}\nendobj\n`;
+  // Per sumber
+  const sourceLabels = { STATIC_QRIS: 'QRIS Statis', TERIMA_PEMBAYARAN: 'Terima Pembayaran', POS: 'POS Kasir' };
+  content.push(...section(
+    'Rincian Per Sumber',
+    [{ text: 'Sumber', width: '*' }, { text: 'Total', width: 'auto', alignment: 'right' }, { text: 'Transaksi', width: 'auto', alignment: 'right' }],
+    Object.entries(sourceLabels).map(([src, label]) => {
+      const s = bySource[src] ?? { total: 0, count: 0 };
+      return [label, money(s.total), num(s.count)];
+    }),
+  ));
+
+  // Ringkasan order POS (jika ada)
+  if (Object.values(posOrders).some((v) => v.count > 0)) {
+    content.push(...section(
+      'Ringkasan Order POS',
+      [{ text: 'Metode', width: '*' }, { text: 'Total', width: 'auto', alignment: 'right' }, { text: 'Order', width: 'auto', alignment: 'right' }],
+      Object.entries(posOrders).map(([method, v]) => [method, money(v.total), num(v.count)]),
+    ));
+  }
+
+  // Per outlet (jika semua outlet)
+  if (byOutlet?.length) {
+    content.push(...section(
+      'Rincian Per Outlet',
+      [{ text: 'Kode', width: 'auto' }, { text: 'Nama', width: '*' }, { text: 'Total', width: 'auto', alignment: 'right' }, { text: 'Transaksi', width: 'auto', alignment: 'right' }],
+      byOutlet.map((row) => [row.outlet.code, row.outlet.name, money(row.total), num(row.count)]),
+    ));
+  }
+
+  // Rincian harian — pdfmake pecah halaman otomatis, header berulang (headerRows:1)
+  if (daily.length) {
+    content.push(...section(
+      'Rincian Harian',
+      [{ text: 'Tanggal', width: '*' }, { text: 'Total', width: 'auto', alignment: 'right' }, { text: 'Transaksi', width: 'auto', alignment: 'right' }],
+      daily.map((d) => [d.date, money(d.total), num(d.count)]),
+    ));
+  }
+
+  return renderPdf({
+    pageSize: 'A4',
+    pageMargins: [40, 44, 40, 48],
+    defaultStyle: { font: 'Roboto', fontSize: 10 },
+    content,
+    footer: (currentPage, pageCount) => ({
+      margin: [40, 0, 40, 0],
+      columns: [
+        { text: 'Dicetak dari wondr Merchant', color: MUTED, fontSize: 8 },
+        { text: `Halaman ${currentPage} / ${pageCount}`, color: MUTED, fontSize: 8, alignment: 'right' },
+      ],
+    }),
   });
-  const xref = Buffer.byteLength(pdf, 'latin1');
-  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-  pdf += offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('');
-  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
-  return Buffer.from(pdf, 'latin1');
 };

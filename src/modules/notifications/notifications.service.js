@@ -21,15 +21,17 @@ export const sendNotification = async (userId, type, title, body, link = null) =
 };
 
 // PAYMENT_RECEIVED: listener dipasang saat modul diimpor (saat routes/index.js dijalankan).
-paymentEvents.on('payment.succeeded', async ({ merchantId, amount }) => {
+paymentEvents.on('payment.succeeded', async ({ paymentId, merchantId, amount }) => {
   try {
     const merchant = await merchantRepo.findMerchantById(merchantId);
     if (!merchant) return;
+    // Link ke detail pembayaran agar aplikasi mobile bisa membuka Detail Transaksi saat notifikasi diketuk.
     await sendNotification(
       merchant.ownerUserId,
       NotificationType.PAYMENT_RECEIVED,
       'Pembayaran Diterima',
       `Pembayaran sebesar Rp ${Number(amount).toLocaleString('id-ID')} telah diterima`,
+      paymentId ? `/payments/${paymentId}` : null,
     );
   } catch (err) {
     console.error('[notif] payment.succeeded handler:', err.message);

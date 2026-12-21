@@ -4,6 +4,7 @@ const iso = (value) => (value ? toJakartaIso(value) : null);
 
 export const toCategory = (category) => ({
   id: category.id,
+  outletId: category.outletId ?? null,
   name: category.name,
   productCount: Number(category.productCount ?? 0),
   createdAt: iso(category.createdAt),
@@ -17,6 +18,7 @@ const outletRef = (id, code, name) => (id ? { id, code, name } : null);
  */
 export const toProduct = (product, images = [], { outletId = null, includeTotal = false, outletStocks = null } = {}) => ({
   id: product.id,
+  outletId: product.outletId ?? null,
   categoryId: product.categoryId,
   name: product.name,
   sku: product.sku ?? null,

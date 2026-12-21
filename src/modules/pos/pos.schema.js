@@ -5,8 +5,14 @@ import { paginationQuery } from '../../utils/pagination.js';
 const name = z.string().trim().min(1).max(50);
 const uuid = z.string().uuid();
 
-export const categoryBody = z.strictObject({ name });
+// Outlet tempat kategori dibuat (OWNER); kosong = outlet utama. Katalog per outlet (PRD-11).
+export const categoryBody = z.strictObject({ name, outletId: uuid.optional() });
+export const categoryUpdateBody = z.strictObject({ name });
+export const categoryListQuery = z.strictObject({ outletId: uuid.optional() });
 export const categoryIdParams = z.strictObject({ categoryId: uuid });
+
+// Salin katalog antar-outlet merchant yang sama, mode reset (PRD-11). Target kosong = outlet utama.
+export const copyCatalogBody = z.strictObject({ sourceOutletId: uuid, targetOutletId: uuid.optional() });
 
 export const productBody = z.strictObject({
   categoryId: uuid,
@@ -59,7 +65,7 @@ export const stockAdjustBody = z
     type: z.enum(['IN', 'ADJUSTMENT']),
     quantity: z.number().int().min(-9_999_999_999).max(9_999_999_999),
     note: z.string().trim().max(500).optional(),
-    outletId: uuid.optional(),
+    // Katalog per outlet (PRD-11): stok selalu ke outlet pemilik produk, jadi tak ada pilihan outlet di sini.
   })
   .superRefine(({ type, quantity, note }, ctx) => {
     if (type === 'IN' && quantity <= 0) {

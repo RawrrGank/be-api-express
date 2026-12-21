@@ -1,4 +1,5 @@
-// Uji integrasi stok per outlet (revisi BC-51): katalog bersama, jumlah stok per outlet (Oracle + Redis nyata).
+// Uji integrasi katalog & stok per outlet (PRD-11, revisi BC-51): kategori & produk milik satu outlet,
+// stok mengikuti outlet pemilik, dan katalog outlet bisa diisi dengan salin (reset) dari outlet lain.
 import { randomBytes, randomInt, randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { after, describe, it } from 'node:test';
@@ -23,7 +24,7 @@ const insertOutlet = async (merchantId, merchantCode, seq, { primary = false } =
   return outletId;
 };
 
-/** Merchant aktif dengan POS aktif, dua outlet (A = utama, B), satu kategori. */
+/** Merchant aktif dengan POS aktif, dua outlet (A = utama, B), satu kategori di outlet A. */
 const merchantWithTwoOutlets = async () => {
   const owner = await createUser(createdUserIds);
   const merchantId = randomUUID();
@@ -36,7 +37,7 @@ const merchantWithTwoOutlets = async () => {
     {
       id: merchantId,
       ownerId: owner.id,
-      businessName: `Stok Outlet ${uniq()}`,
+      businessName: `Katalog Outlet ${uniq()}`,
       merchantCode,
       mid: `1${String(randomInt(1e13, 1e14))}`,
       nmid: `ID${randomBytes(8).toString('hex').toUpperCase()}`,
@@ -50,9 +51,14 @@ const merchantWithTwoOutlets = async () => {
   assert.equal(login.status, 200, JSON.stringify(login.body));
   const token = login.body.data.tokens.accessToken;
   assert.equal((await api(token).post('/pos/activate')).status, 200);
-  const category = await api(token).post('/pos/categories').send({ name: `Kategori ${uniq()}` });
-  assert.equal(category.status, 201, JSON.stringify(category.body));
-  return { owner: { ...owner, token, merchantId }, outletA, outletB, categoryId: category.body.data.id };
+  const categoryA = await createCategory(token);
+  return { owner: { ...owner, token, merchantId }, outletA, outletB, categoryA };
+};
+
+const createCategory = async (token, outletId) => {
+  const res = await api(token).post('/pos/categories').send({ name: `Kategori ${uniq()}`, ...(outletId && { outletId }) });
+  assert.equal(res.status, 201, JSON.stringify(res.body));
+  return res.body.data.id;
 };
 
 const createProduct = async (token, categoryId, overrides = {}) => {
@@ -74,130 +80,127 @@ const createCashier = async (ownerToken, outletId) => {
   return { ...res.body.data.cashier, token: login.body.data.tokens.accessToken };
 };
 
-const stockAt = async (token, productId, outletId) => {
-  const res = await api(token).get(`/pos/products/${productId}${outletId ? `?outletId=${outletId}` : ''}`);
+const stockAt = async (token, productId) => {
+  const res = await api(token).get(`/pos/products/${productId}`);
   assert.equal(res.status, 200, JSON.stringify(res.body));
   return res.body.data.stockCurrent;
 };
 
-describe('Stok per outlet (integrasi)', { skip: !infraReady && 'Oracle/Redis tidak tersedia' }, () => {
+const listProducts = async (token, outletId, { active } = {}) => {
+  const res = await api(token).get(`/pos/products?outletId=${outletId}&size=100${active === undefined ? '' : `&active=${active}`}`);
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  return res.body.data;
+};
+
+describe('Katalog & stok per outlet (integrasi)', { skip: !infraReady && 'Oracle/Redis tidak tersedia' }, () => {
   after(async () => {
-    await cleanupUsers(createdUserIds).catch((err) => console.error('cleanup stok outlet gagal:', err.message));
+    await cleanupUsers(createdUserIds).catch((err) => console.error('cleanup katalog outlet gagal:', err.message));
     await closeInfra();
   });
 
-  it('stok awal masuk outlet utama; OWNER melihat stok per outlet, total, dan bisa menambah stok outlet lain', async () => {
-    const { owner, outletA, outletB, categoryId } = await merchantWithTwoOutlets();
-    const product = await createProduct(owner.token, categoryId, { initialStock: 5, minStockThreshold: 3 });
+  it('produk milik outlet pembuatnya; outlet lain mulai dengan katalog kosong', async () => {
+    const { owner, outletA, outletB, categoryA } = await merchantWithTwoOutlets();
+    const product = await createProduct(owner.token, categoryA, { initialStock: 5, minStockThreshold: 3 });
 
+    assert.equal(product.outletId, outletA);
     assert.equal(product.stockCurrent, 5);
     assert.equal(product.stockOutletId, outletA);
     assert.equal(product.stockTotal, 5);
-    const byOutlet = Object.fromEntries(product.outletStocks.map((item) => [item.outlet.id, item.stockCurrent]));
-    assert.deepEqual(byOutlet, { [outletA]: 5, [outletB]: 0 });
-    assert.equal(product.outletStocks[0].outlet.id, outletA, 'outlet utama tampil pertama');
-    assert.equal(product.outletStocks.find((item) => item.outlet.id === outletB).low, true);
+    assert.equal(product.outletStocks.length, 1, 'rincian hanya outlet pemilik');
+    assert.equal(product.outletStocks[0].outlet.id, outletA);
 
-    // Produk dengan stok awal di outlet B.
-    const productB = await createProduct(owner.token, categoryId, { initialStock: 4, outletId: outletB });
-    assert.equal(await stockAt(owner.token, productB.id, outletA), 0);
-    assert.equal(await stockAt(owner.token, productB.id, outletB), 4);
+    // Outlet B belum punya katalog.
+    assert.equal((await listProducts(owner.token, outletB)).length, 0, 'outlet B mulai kosong');
+    assert.ok((await listProducts(owner.token, outletA)).some((p) => p.id === product.id));
 
-    const adjusted = await api(owner.token)
+    // Produk independen di outlet B (butuh kategori milik B).
+    const categoryB = await createCategory(owner.token, outletB);
+    const productB = await createProduct(owner.token, categoryB, { outletId: outletB, initialStock: 4 });
+    assert.equal(productB.outletId, outletB);
+    assert.equal((await listProducts(owner.token, outletB)).map((p) => p.id).includes(productB.id), true);
+    assert.equal((await listProducts(owner.token, outletA)).some((p) => p.id === productB.id), false, 'produk B tak bocor ke A');
+  });
+
+  it('OWNER kelola stok di outlet pemilik produk; stok tak boleh negatif', async () => {
+    const { owner, outletA, categoryA } = await merchantWithTwoOutlets();
+    const product = await createProduct(owner.token, categoryA, { initialStock: 5 });
+
+    // Stok selalu masuk ke outlet pemilik produk (A); tak ada pilihan outlet (PRD-11).
+    const added = await api(owner.token)
       .post(`/pos/products/${product.id}/stock`)
-      .send({ type: 'IN', quantity: 10, outletId: outletB });
-    assert.equal(adjusted.status, 200, JSON.stringify(adjusted.body));
-    assert.equal(adjusted.body.data.stockCurrent, 10);
-    assert.equal(adjusted.body.data.stockOutletId, outletB);
-    assert.equal(adjusted.body.data.stockTotal, 15);
-    assert.equal(await stockAt(owner.token, product.id, outletA), 5);
+      .send({ type: 'IN', quantity: 10 });
+    assert.equal(added.status, 200, JSON.stringify(added.body));
+    assert.equal(added.body.data.stockCurrent, 15);
+    assert.equal(added.body.data.stockOutletId, outletA);
 
-    const list = await api(owner.token).get(`/pos/products?outletId=${outletB}`);
-    assert.equal(list.status, 200, JSON.stringify(list.body));
-    const listed = list.body.data.find((item) => item.id === product.id);
-    assert.equal(listed.stockCurrent, 10);
-    assert.equal(listed.stockTotal, 15);
-    assert.equal(listed.outletStocks, undefined, 'rincian per outlet hanya di detail');
-
-    // Koreksi tidak boleh membuat stok outlet negatif walau total cukup.
     const negative = await api(owner.token)
       .post(`/pos/products/${product.id}/stock`)
-      .send({ type: 'ADJUSTMENT', quantity: -6, note: 'rusak', outletId: outletA });
+      .send({ type: 'ADJUSTMENT', quantity: -20, note: 'rusak' });
     assert.equal(negative.status, 409);
     assert.equal(negative.body.error.code, 'INSUFFICIENT_STOCK');
 
-    const allHistory = await api(owner.token).get(`/pos/products/${product.id}/stock/history`);
-    assert.equal(allHistory.status, 200, JSON.stringify(allHistory.body));
-    assert.equal(allHistory.body.data.length, 2);
-    assert.deepEqual(allHistory.body.data.map((item) => item.outlet.id).sort(), [outletA, outletB].sort());
-    const historyB = await api(owner.token).get(`/pos/products/${product.id}/stock/history?outletId=${outletB}`);
-    assert.equal(historyB.body.data.length, 1);
-    assert.deepEqual(
-      { type: historyB.body.data[0].type, before: historyB.body.data[0].stockBefore, after: historyB.body.data[0].stockAfter },
-      { type: 'IN', before: 0, after: 10 },
-    );
+    const history = await api(owner.token).get(`/pos/products/${product.id}/stock/history`);
+    assert.equal(history.status, 200, JSON.stringify(history.body));
+    assert.ok(history.body.data.every((item) => item.outlet.id === outletA));
   });
 
-  it('CASHIER hanya melihat dan menambah (IN) stok outletnya; koreksi ditolak; outletId dari request diabaikan', async () => {
-    const { owner, outletA, outletB, categoryId } = await merchantWithTwoOutlets();
-    const product = await createProduct(owner.token, categoryId, { initialStock: 5, minStockThreshold: 2 });
+  it('stok menipis hanya tampil di outlet pemilik produk, bukan outlet lain (PRD-11)', async () => {
+    const { owner, outletA, outletB, categoryA } = await merchantWithTwoOutlets();
+    const low = await createProduct(owner.token, categoryA, { initialStock: 1, minStockThreshold: 3 });
+    const healthy = await createProduct(owner.token, categoryA, { initialStock: 50, minStockThreshold: 3 });
+
+    const all = await api(owner.token).get('/pos/stock/low');
+    assert.equal(all.status, 200, JSON.stringify(all.body));
+    const lowRows = all.body.data.filter((r) => r.productId === low.id);
+    assert.equal(lowRows.length, 1, 'produk menipis hanya satu baris, di outlet pemiliknya');
+    assert.equal(lowRows[0].outlet.id, outletA);
+    // Produk berstok cukup milik A tak boleh muncul sebagai menipis (mis. 0 di outlet B).
+    assert.equal(all.body.data.some((r) => r.productId === healthy.id), false);
+
+    // Filter outlet B: produk milik A tidak muncul.
+    const bLow = await api(owner.token).get(`/pos/stock/low?outletId=${outletB}`);
+    assert.equal(bLow.body.data.some((r) => r.productId === low.id || r.productId === healthy.id), false);
+  });
+
+  it('CASHIER: hanya IN di outletnya; koreksi ditolak; produk outlet lain → 404', async () => {
+    const { owner, outletB, categoryA } = await merchantWithTwoOutlets();
+    const productA = await createProduct(owner.token, categoryA, { initialStock: 5 });
+    const categoryB = await createCategory(owner.token, outletB);
+    const productB = await createProduct(owner.token, categoryB, { outletId: outletB, initialStock: 2 });
     const cashierB = await createCashier(owner.token, outletB);
 
-    const detail = await api(cashierB.token).get(`/pos/products/${product.id}?outletId=${outletA}`);
-    assert.equal(detail.status, 200, JSON.stringify(detail.body));
-    assert.equal(detail.body.data.stockCurrent, 0);
-    assert.equal(detail.body.data.stockOutletId, outletB);
-    assert.equal(detail.body.data.stockTotal, undefined);
-    assert.equal(detail.body.data.outletStocks, undefined);
+    // Isolasi katalog: kasir B tak bisa melihat produk outlet A.
+    assert.equal((await api(cashierB.token).get(`/pos/products/${productA.id}`)).status, 404);
+    assert.equal((await listProducts(cashierB.token, outletB)).some((p) => p.id === productA.id), false);
+    assert.equal((await api(cashierB.token).get(`/pos/products/${productB.id}`)).status, 200);
 
     const stockIn = await api(cashierB.token)
-      .post(`/pos/products/${product.id}/stock`)
-      .send({ type: 'IN', quantity: 7, note: 'Terima barang supplier', outletId: outletA });
+      .post(`/pos/products/${productB.id}/stock`)
+      .send({ type: 'IN', quantity: 7, note: 'Terima barang' });
     assert.equal(stockIn.status, 200, JSON.stringify(stockIn.body));
-    assert.equal(stockIn.body.data.stockCurrent, 7);
-    assert.equal(stockIn.body.data.stockOutletId, outletB);
-    assert.equal(await stockAt(owner.token, product.id, outletA), 5, 'stok outlet A tidak tersentuh');
+    assert.equal(stockIn.body.data.stockCurrent, 9);
 
     const correction = await api(cashierB.token)
-      .post(`/pos/products/${product.id}/stock`)
+      .post(`/pos/products/${productB.id}/stock`)
       .send({ type: 'ADJUSTMENT', quantity: -1, note: 'hilang' });
     assert.equal(correction.status, 403);
 
-    const history = await api(cashierB.token).get(`/pos/products/${product.id}/stock/history?outletId=${outletA}`);
-    assert.equal(history.status, 200, JSON.stringify(history.body));
-    assert.ok(history.body.data.length >= 1);
-    assert.ok(history.body.data.every((item) => item.outlet.id === outletB), 'kasir hanya melihat riwayat outletnya');
-
-    // Stok menipis: kasir hanya outletnya; OWNER bisa filter per outlet.
-    await api(owner.token)
-      .post(`/pos/products/${product.id}/stock`)
-      .send({ type: 'ADJUSTMENT', quantity: -3, note: 'rusak', outletId: outletA });
-    const lowCashier = await api(cashierB.token).get('/pos/stock/low');
-    assert.equal(lowCashier.status, 200, JSON.stringify(lowCashier.body));
-    assert.equal(lowCashier.body.data.some((item) => item.productId === product.id), false);
-    const lowA = await api(owner.token).get(`/pos/stock/low?outletId=${outletA}`);
-    assert.deepEqual(
-      lowA.body.data.filter((item) => item.productId === product.id).map((item) => [item.outlet.id, item.stockCurrent]),
-      [[outletA, 2]],
-    );
-    const lowAll = await api(owner.token).get('/pos/stock/low');
-    assert.ok(lowAll.body.data.every((item) => item.outlet?.id));
+    // Kasir B tak bisa menambah stok produk outlet A (produk tak terlihat → 404).
+    assert.equal((await api(cashierB.token).post(`/pos/products/${productA.id}/stock`).send({ type: 'IN', quantity: 1 })).status, 404);
   });
 
-  it('checkout, release QRIS, dan refund memakai stok outlet tempat order dibuat', async () => {
-    const { owner, outletA, outletB, categoryId } = await merchantWithTwoOutlets();
-    const product = await createProduct(owner.token, categoryId, { initialStock: 5 });
+  it('checkout tunai, reservasi/cancel QRIS, dan refund memakai stok outlet produk', async () => {
+    const { owner, outletB } = await merchantWithTwoOutlets();
+    const categoryB = await createCategory(owner.token, outletB);
+    const product = await createProduct(owner.token, categoryB, { outletId: outletB, initialStock: 5 });
     const cashierB = await createCashier(owner.token, outletB);
-    await api(owner.token).post(`/pos/products/${product.id}/stock`).send({ type: 'IN', quantity: 3, outletId: outletB });
 
-    // Keranjang di outlet B tidak boleh memakai stok outlet A.
-    const cart = await api(cashierB.token).post('/pos/cart/validate').send({ items: [{ productId: product.id, quantity: 4 }] });
-    assert.equal(cart.status, 200, JSON.stringify(cart.body));
+    const cart = await api(cashierB.token).post('/pos/cart/validate').send({ items: [{ productId: product.id, quantity: 6 }] });
     assert.equal(cart.body.data.valid, false);
-    assert.equal(cart.body.data.lines[0].available, 3);
+    assert.equal(cart.body.data.lines[0].available, 5);
     const overSell = await api(cashierB.token)
       .post('/pos/orders/checkout/cash')
-      .send({ items: [{ productId: product.id, quantity: 4 }], cashReceived: 100_000 });
+      .send({ items: [{ productId: product.id, quantity: 6 }], cashReceived: 100_000 });
     assert.equal(overSell.status, 422);
     assert.equal(overSell.body.error.code, 'INSUFFICIENT_STOCK');
 
@@ -205,35 +208,26 @@ describe('Stok per outlet (integrasi)', { skip: !infraReady && 'Oracle/Redis tid
       .post('/pos/orders/checkout/cash')
       .send({ items: [{ productId: product.id, quantity: 2 }], cashReceived: 20_000 });
     assert.equal(cash.status, 201, JSON.stringify(cash.body));
-    assert.equal(await stockAt(owner.token, product.id, outletB), 1);
-    assert.equal(await stockAt(owner.token, product.id, outletA), 5);
+    assert.equal(await stockAt(owner.token, product.id), 3);
 
-    // QRIS di B: reservasi memotong stok B, cancel mengembalikannya ke B.
     const qris = await api(cashierB.token).post('/pos/orders/checkout/qris').send({ items: [{ productId: product.id, quantity: 1 }] });
     assert.equal(qris.status, 201, JSON.stringify(qris.body));
-    assert.equal(await stockAt(owner.token, product.id, outletB), 0);
+    assert.equal(await stockAt(owner.token, product.id), 2);
     assert.equal((await api(cashierB.token).post(`/pos/orders/${qris.body.data.id}/cancel`)).status, 200);
-    assert.equal(await stockAt(owner.token, product.id, outletB), 1);
+    assert.equal(await stockAt(owner.token, product.id), 3);
 
-    // OWNER checkout di outlet A, lalu refund order kasir B → stok kembali ke B, bukan ke outlet utama.
-    const ownerSale = await api(owner.token)
-      .post('/pos/orders/checkout/cash')
-      .send({ items: [{ productId: product.id, quantity: 1 }], cashReceived: 10_000, outletId: outletA });
-    assert.equal(ownerSale.status, 201, JSON.stringify(ownerSale.body));
-    assert.equal(await stockAt(owner.token, product.id, outletA), 4);
     const refund = await api(owner.token).post(`/pos/orders/${cash.body.data.id}/refund`).send({ reason: 'Salah input' });
     assert.equal(refund.status, 200, JSON.stringify(refund.body));
-    assert.equal(await stockAt(owner.token, product.id, outletB), 3);
-    assert.equal(await stockAt(owner.token, product.id, outletA), 4);
+    assert.equal(await stockAt(owner.token, product.id), 5);
 
-    const historyB = await api(owner.token).get(`/pos/products/${product.id}/stock/history?outletId=${outletB}&size=50`);
-    assert.deepEqual(historyB.body.data.map((item) => item.type).sort(), ['IN', 'REFUND', 'RELEASE', 'SALE', 'SALE'].sort());
+    const history = await api(owner.token).get(`/pos/products/${product.id}/stock/history?size=50`);
+    assert.deepEqual(history.body.data.map((item) => item.type).sort(), ['IN', 'REFUND', 'RELEASE', 'SALE', 'SALE'].sort());
   });
 
-  it('checkout bersamaan pada stok outlet terakhir: tepat satu yang berhasil', async () => {
-    const { owner, outletB, categoryId } = await merchantWithTwoOutlets();
-    const product = await createProduct(owner.token, categoryId, { initialStock: 9 });
-    await api(owner.token).post(`/pos/products/${product.id}/stock`).send({ type: 'IN', quantity: 1, outletId: outletB });
+  it('checkout bersamaan pada unit stok terakhir: tepat satu berhasil', async () => {
+    const { owner, outletB } = await merchantWithTwoOutlets();
+    const categoryB = await createCategory(owner.token, outletB);
+    const product = await createProduct(owner.token, categoryB, { outletId: outletB, initialStock: 1 });
     const [kasir1, kasir2] = await Promise.all([createCashier(owner.token, outletB), createCashier(owner.token, outletB)]);
 
     const results = await Promise.all(
@@ -244,28 +238,66 @@ describe('Stok per outlet (integrasi)', { skip: !infraReady && 'Oracle/Redis tid
       ),
     );
     assert.deepEqual(results.map((res) => res.status).sort(), [201, 422]);
-    assert.equal(await stockAt(owner.token, product.id, outletB), 0);
+    assert.equal(await stockAt(owner.token, product.id), 0);
   });
 
-  it('produk menjadi tanpa stok menolkan stok di semua outlet; outlet merchant lain → 404', async () => {
-    const { owner, outletB, categoryId } = await merchantWithTwoOutlets();
-    const other = await merchantWithTwoOutlets();
-    const product = await createProduct(owner.token, categoryId, { initialStock: 2 });
-    await api(owner.token).post(`/pos/products/${product.id}/stock`).send({ type: 'IN', quantity: 4, outletId: outletB });
-
-    const foreign = await api(owner.token).get(`/pos/products/${product.id}?outletId=${other.outletA}`);
-    assert.equal(foreign.status, 404);
-    const foreignAdjust = await api(owner.token)
-      .post(`/pos/products/${product.id}/stock`)
-      .send({ type: 'IN', quantity: 1, outletId: other.outletA });
-    assert.equal(foreignAdjust.status, 404);
+  it('produk menjadi tanpa stok menolkan stok di outletnya (satu baris koreksi)', async () => {
+    const { owner, outletB } = await merchantWithTwoOutlets();
+    const categoryB = await createCategory(owner.token, outletB);
+    const product = await createProduct(owner.token, categoryB, { outletId: outletB, initialStock: 6 });
 
     const unlimited = await api(owner.token).patch(`/pos/products/${product.id}`).send({ unlimitedStock: true });
     assert.equal(unlimited.status, 200, JSON.stringify(unlimited.body));
     assert.equal(unlimited.body.data.stockTotal, 0);
     assert.ok(unlimited.body.data.outletStocks.every((item) => item.stockCurrent === 0));
     const history = await api(owner.token).get(`/pos/products/${product.id}/stock/history`);
-    const zeroed = history.body.data.filter((item) => item.type === 'ADJUSTMENT');
-    assert.equal(zeroed.length, 2, 'satu baris koreksi per outlet');
+    assert.equal(history.body.data.filter((item) => item.type === 'ADJUSTMENT').length, 1);
+  });
+
+  it('salin katalog (reset) dari outlet lain: independen, menjaga riwayat; OWNER only', async () => {
+    const { owner, outletA, outletB, categoryA } = await merchantWithTwoOutlets();
+    const source = await createProduct(owner.token, categoryA, { initialStock: 5, sellPrice: 12_000 });
+
+    // Salin A → B: B mendapat salinan baru yang berdiri sendiri.
+    const copy1 = await api(owner.token).post('/pos/catalog/copy').send({ sourceOutletId: outletA, targetOutletId: outletB });
+    assert.equal(copy1.status, 200, JSON.stringify(copy1.body));
+    assert.equal(copy1.body.data.productsCopied, 1);
+    const bProducts = await listProducts(owner.token, outletB);
+    assert.equal(bProducts.length, 1);
+    const bProduct = bProducts[0];
+    assert.notEqual(bProduct.id, source.id, 'salinan punya id sendiri');
+    assert.equal(bProduct.sellPrice, 12_000);
+
+    // Edit harga di B tidak memengaruhi A (tanpa sinkronisasi).
+    assert.equal((await api(owner.token).patch(`/pos/products/${bProduct.id}`).send({ sellPrice: 20_000 })).status, 200);
+    assert.equal((await api(owner.token).get(`/pos/products/${source.id}`)).body.data.sellPrice, 12_000);
+
+    // Jual salinan B agar punya riwayat, lalu salin ulang (reset) → salinan terjual dinonaktifkan, bukan dihapus.
+    await api(owner.token).post(`/pos/products/${bProduct.id}/stock`).send({ type: 'IN', quantity: 3 });
+    const sale = await api(owner.token)
+      .post('/pos/orders/checkout/cash')
+      .send({ items: [{ productId: bProduct.id, quantity: 1 }], cashReceived: 50_000, outletId: outletB });
+    assert.equal(sale.status, 201, JSON.stringify(sale.body));
+
+    const copy2 = await api(owner.token).post('/pos/catalog/copy').send({ sourceOutletId: outletA, targetOutletId: outletB });
+    assert.equal(copy2.status, 200, JSON.stringify(copy2.body));
+    const activeB = await listProducts(owner.token, outletB, { active: true });
+    assert.equal(activeB.length, 1, 'hanya salinan baru yang aktif');
+    assert.notEqual(activeB[0].id, bProduct.id, 'salinan baru, bukan yang lama');
+    const oldCopy = await api(owner.token).get(`/pos/products/${bProduct.id}`);
+    assert.equal(oldCopy.status, 200);
+    assert.equal(oldCopy.body.data.active, false, 'salinan terjual dinonaktifkan, riwayat tetap ada');
+    assert.equal((await api(owner.token).get(`/pos/orders/${sale.body.data.id}`)).status, 200, 'order lama tetap bisa dibuka');
+  });
+
+  it('salin katalog: tolak sumber = tujuan, outlet merchant lain, dan non-OWNER', async () => {
+    const { owner, outletA, outletB } = await merchantWithTwoOutlets();
+    const other = await merchantWithTwoOutlets();
+
+    assert.equal((await api(owner.token).post('/pos/catalog/copy').send({ sourceOutletId: outletA, targetOutletId: outletA })).status, 422);
+    assert.equal((await api(owner.token).post('/pos/catalog/copy').send({ sourceOutletId: other.outletA, targetOutletId: outletB })).status, 404);
+
+    const cashierB = await createCashier(owner.token, outletB);
+    assert.equal((await api(cashierB.token).post('/pos/catalog/copy').send({ sourceOutletId: outletA, targetOutletId: outletB })).status, 403);
   });
 });

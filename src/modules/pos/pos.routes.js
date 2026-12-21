@@ -10,6 +10,9 @@ import {
   cashierStatusBody,
   cashierUpdateBody,
   categoryBody,
+  categoryListQuery,
+  categoryUpdateBody,
+  copyCatalogBody,
   checkoutCashBody,
   checkoutQrisBody,
   historyQuery,
@@ -51,7 +54,7 @@ router.post('/orders/:orderId/reopen', requireRole(Role.OWNER, Role.CASHIER), re
 router.post('/orders/:orderId/refund', requireRole(Role.OWNER), requirePosActive, validate({ params: orderIdParams, body: refundBody }), controller.refundOrder);
 
 // === Katalog (baca saja) — OWNER + CASHIER: kasir butuh kategori & produk untuk transaksi ===
-router.get('/categories', requireRole(Role.OWNER, Role.CASHIER), requirePosActive, controller.listCategories);
+router.get('/categories', requireRole(Role.OWNER, Role.CASHIER), requirePosActive, validate({ query: categoryListQuery }), controller.listCategories);
 router.get('/products', requireRole(Role.OWNER, Role.CASHIER), requirePosActive, validate({ query: productListQuery }), controller.listProducts);
 router.get('/products/:productId', requireRole(Role.OWNER, Role.CASHIER), requirePosActive, validate({ params: productIdParams, query: productDetailQuery }), controller.getProduct);
 
@@ -74,10 +77,13 @@ router.use(requirePosActive);
 router.post('/categories', validate({ body: categoryBody }), controller.createCategory);
 router.patch(
   '/categories/:categoryId',
-  validate({ params: categoryIdParams, body: categoryBody }),
+  validate({ params: categoryIdParams, body: categoryUpdateBody }),
   controller.updateCategory,
 );
 router.delete('/categories/:categoryId', validate({ params: categoryIdParams }), controller.deleteCategory);
+
+// Salin/reset katalog antar-outlet (PRD-11) — OWNER only
+router.post('/catalog/copy', validate({ body: copyCatalogBody }), controller.copyCatalog);
 
 router.post('/products', validate({ body: productBody }), controller.createProduct);
 router.post('/products/import', singleFileUpload('file', { maxBytes: MAX_CSV_BYTES }), controller.importProducts);

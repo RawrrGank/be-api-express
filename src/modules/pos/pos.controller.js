@@ -5,7 +5,8 @@ export const getPosStatus = async (req, res) => ok(res, await posService.getPosS
 export const activatePos = async (req, res) => ok(res, await posService.setPosActive(req.user, true));
 export const deactivatePos = async (req, res) => ok(res, await posService.setPosActive(req.user, false));
 
-export const listCategories = async (req, res) => ok(res, await posService.listCategories(req.user));
+export const listCategories = async (req, res) => ok(res, await posService.listCategories(req.user, req.validated.query));
+export const copyCatalog = async (req, res) => ok(res, await posService.copyCatalog(req.user, req.validated.body));
 export const createCategory = async (req, res) => {
   const category = await posService.createCategory(req.user, req.validated.body);
   return created(res, category, `${req.baseUrl}/categories/${category.id}`);

@@ -192,6 +192,7 @@ const resetSeed = async (conn, merchant) => {
     ['payments', `DELETE FROM payments WHERE merchant_id = :merchantId AND id LIKE :seedLike`],
     ['settlements', `DELETE FROM settlements WHERE merchant_id = :merchantId AND id LIKE :seedLike`],
     ['product_images', `DELETE FROM product_images WHERE product_id LIKE :seedLike AND :merchantId IS NOT NULL`],
+    ['outlet_product_stock', `DELETE FROM outlet_product_stock WHERE merchant_id = :merchantId AND product_id LIKE :seedLike`],
     ['products', `DELETE FROM products WHERE merchant_id = :merchantId AND id LIKE :seedLike`],
     ['categories', `DELETE FROM categories c WHERE c.merchant_id = :merchantId AND c.id LIKE :seedLike
                     AND NOT EXISTS (SELECT 1 FROM products p WHERE p.category_id = c.id)`],
@@ -618,18 +619,26 @@ try {
 
   // ---------- tulis ----------
   await withTransaction(async (conn) => {
-    await insertMany(conn, 'categories', { ID: 'str', MERCHANT_ID: 'str', NAME: 'str', CREATED_AT: 'ts' },
-      newCategories.map((c) => ({ ID: c.id, MERCHANT_ID: merchantId, NAME: c.name, CREATED_AT: iso(catalogCreatedMs) })));
+    await insertMany(conn, 'categories', { ID: 'str', MERCHANT_ID: 'str', OUTLET_ID: 'str', NAME: 'str', CREATED_AT: 'ts' },
+      newCategories.map((c) => ({ ID: c.id, MERCHANT_ID: merchantId, OUTLET_ID: outlet.ID, NAME: c.name, CREATED_AT: iso(catalogCreatedMs) })));
 
     await insertMany(conn, 'products', {
-      ID: 'str', MERCHANT_ID: 'str', CATEGORY_ID: 'str', NAME: 'str', SKU: 'str', SELL_PRICE: 'num', COST_PRICE: 'num',
+      ID: 'str', MERCHANT_ID: 'str', OUTLET_ID: 'str', CATEGORY_ID: 'str', NAME: 'str', SKU: 'str', SELL_PRICE: 'num', COST_PRICE: 'num',
       UNIT: 'str', DESCRIPTION: 'str', ACTIVE: 'num', STOCK_CURRENT: 'num', UNLIMITED_STOCK: 'num',
       MIN_STOCK_THRESHOLD: 'num', EVER_SOLD: 'num', CREATED_AT: 'ts', UPDATED_AT: 'ts',
     }, products.map((p) => ({
-      ID: p.id, MERCHANT_ID: merchantId, CATEGORY_ID: p.categoryId, NAME: p.name, SKU: p.sku, SELL_PRICE: p.sell,
+      ID: p.id, MERCHANT_ID: merchantId, OUTLET_ID: outlet.ID, CATEGORY_ID: p.categoryId, NAME: p.name, SKU: p.sku, SELL_PRICE: p.sell,
       COST_PRICE: p.cost, UNIT: 'pcs', DESCRIPTION: DESCRIPTIONS[p.category] ?? null, ACTIVE: p.active,
       STOCK_CURRENT: p.unlimited ? 0 : p.stock, UNLIMITED_STOCK: p.unlimited ? 1 : 0,
       MIN_STOCK_THRESHOLD: p.unlimited ? null : p.stockCfg.min, EVER_SOLD: p.everSold,
+      CREATED_AT: iso(catalogCreatedMs), UPDATED_AT: iso(endMs),
+    })));
+
+    // Stok per outlet (M10/PRD-11): app membaca stok dari outlet_product_stock, bukan products.stock_current.
+    await insertMany(conn, 'outlet_product_stock', {
+      ID: 'str', MERCHANT_ID: 'str', OUTLET_ID: 'str', PRODUCT_ID: 'str', STOCK_CURRENT: 'num', CREATED_AT: 'ts', UPDATED_AT: 'ts',
+    }, products.filter((p) => !p.unlimited).map((p) => ({
+      ID: sid(), MERCHANT_ID: merchantId, OUTLET_ID: outlet.ID, PRODUCT_ID: p.id, STOCK_CURRENT: p.stock,
       CREATED_AT: iso(catalogCreatedMs), UPDATED_AT: iso(endMs),
     })));
 

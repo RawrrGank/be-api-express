@@ -225,12 +225,24 @@ const openSession = async (user, ctx, { singleSession = false } = {}) => {
 
 /** POST /auth/register (AUTH-01, AUTH-02) — akun OWNER belum terverifikasi + OTP ke email. */
 export const register = async ({ name, email, phone, password }) => {
-  if (await repo.findUserByEmail(email)) throw AppError.conflict(ErrorCode.EMAIL_ALREADY_USED, 'Email sudah terdaftar');
-  if (await repo.findUserByPhone(phone)) throw AppError.conflict(ErrorCode.PHONE_ALREADY_USED, 'Nomor HP sudah terdaftar');
+  // Hanya akun TERVERIFIKASI yang mengunci email/HP. Registrasi belum terverifikasi diganti oleh pendaftar baru,
+  // sehingga orang lain tidak bisa "memesan" email/HP korban lalu menunggu korban memverifikasi akun berpassword penyerang.
+  const pending = await repo.findUserByEmail(email);
+  if (pending?.isVerified) throw AppError.conflict(ErrorCode.EMAIL_ALREADY_USED, 'Email sudah terdaftar');
+  if ((await repo.findUserByPhone(phone))?.isVerified) throw AppError.conflict(ErrorCode.PHONE_ALREADY_USED, 'Nomor HP sudah terdaftar');
+  // Daftar ulang email yang masih menunggu verifikasi = kirim ulang OTP → ikut kuota kirim ulang (cegah spam email).
+  if (pending) await consumeSendQuota(OtpPurpose.REGISTRATION, email);
 
-  const id = randomUUID();
+  const passwordHash = await hashPassword(password);
+  let id;
   try {
-    await repo.createUser({ id, role: Role.OWNER, name, email, phone, passwordHash: await hashPassword(password) });
+    id = await withTransaction(async (conn) => {
+      const reclaimedId = await repo.reclaimUnverified({ email, phone, name, passwordHash }, conn);
+      if (reclaimedId) return reclaimedId;
+      const newId = randomUUID();
+      await repo.createUser({ id: newId, role: Role.OWNER, name, email, phone, passwordHash }, conn);
+      return newId;
+    });
   } catch (err) {
     // Balapan dua registrasi bersamaan → constraint unik DB (ORA-00001).
     if (err.errorNum === 1 && /UX_USERS_EMAIL/i.test(err.message)) {
@@ -242,7 +254,7 @@ export const register = async ({ name, email, phone, password }) => {
     throw err;
   }
 
-  await otpStore.registerSend(OtpPurpose.REGISTRATION, email); // kiriman awal ikut kuota
+  if (!pending) await otpStore.registerSend(OtpPurpose.REGISTRATION, email); // kiriman awal ikut kuota
   await issueOtp(OtpPurpose.REGISTRATION, email);
   return { userId: id, otpRequired: true };
 };

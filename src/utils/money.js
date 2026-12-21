@@ -6,8 +6,14 @@ export const roundRupiah = (value) => {
   return Math.floor(value + 0.5);
 };
 
-/** Persentase dari nominal, dibulatkan ke rupiah (mis. MDR). `percent` dalam satuan persen (0.7 = 0,7%). */
-export const percentOfRupiah = (amount, percent) => roundRupiah((amount * percent) / 100);
+/**
+ * Persentase dari nominal, dibulatkan ke rupiah (mis. MDR). `percent` dalam satuan persen (0.7 = 0,7%), maks 4 desimal.
+ * Dihitung dengan bilangan bulat: di floating point 0,7% × 164.500 = 1151,4999… sehingga salah dibulatkan ke 1151.
+ */
+export const percentOfRupiah = (amount, percent) => {
+  if (!Number.isFinite(amount) || !Number.isFinite(percent)) throw new TypeError('amount & percent harus angka berhingga');
+  return Math.floor((amount * Math.round(percent * 10_000) + 500_000) / 1_000_000);
+};
 
 /** Validasi nominal rupiah: bilangan bulat dalam [min, max] (BC-37). */
 export const isValidRupiah = (value, { min = 1, max = 10_000_000 } = {}) =>

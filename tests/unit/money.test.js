@@ -13,6 +13,8 @@ describe('money.roundRupiah (setengah ke atas, BC-15)', () => {
 describe('money.percentOfRupiah (MDR)', () => {
   it('0,7% dari 10.000 = 70', () => assert.equal(percentOfRupiah(10000, 0.7), 70));
   it('0,3% dari 600.000 = 1.800', () => assert.equal(percentOfRupiah(600000, 0.3), 1800));
+  it('tepat setengah rupiah dibulatkan ke atas tanpa galat floating point (0,7% × 164.500 = 1.151,5 → 1.152)', () =>
+    assert.equal(percentOfRupiah(164500, 0.7), 1152));
 });
 
 describe('money.isValidRupiah (BC-37)', () => {

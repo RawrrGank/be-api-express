@@ -184,7 +184,8 @@ const processDynamic = async (conn, n, lateInquiry) => {
 
 /** Callback QRIS statis (QR-07): nominal bebas langsung SUCCESS, tanpa order. */
 const processStatic = async (conn, n) => {
-  const merchant = await qrisRepo.findMerchantQrisByNmid(n.nmid, conn);
+  // Kunci QRIS statis outlet: callback paralel dengan referensi sama antre di sini, jadi cek duplikat di bawah aman.
+  const merchant = await qrisRepo.findMerchantQrisByNmid(n.nmid, conn, { forUpdate: true });
   if (!merchant) return { result: 'UNKNOWN_MERCHANT', events: [] };
   const existing = await paymentsRepo.findPaymentsByReferenceNo(merchant.merchantId, n.referenceNo, conn);
   if (existing.length) return { result: 'ALREADY_PAID', events: [] };

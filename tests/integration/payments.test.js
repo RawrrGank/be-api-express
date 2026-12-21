@@ -12,7 +12,7 @@ const CLIENT_ID = 'SIM-TEST';
 const SECRET = 'test-snap-client-secret';
 
 /** Penyedia palsu: inquiry qr-mpm-query. */
-const provider = { mode: 'unpaid', paidTime: null, calls: 0 };
+const provider = { mode: 'unpaid', paidTime: null, amountValue: null, referenceNo: null, calls: 0 };
 const providerServer = createServer((req, res) => {
   provider.calls += 1;
   const send = (status, body) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
@@ -24,6 +24,8 @@ const providerServer = createServer((req, res) => {
     responseMessage: 'Successful',
     latestTransactionStatus: paid ? '00' : '03',
     paidTime: paid ? (provider.paidTime ?? new Date().toISOString()) : null,
+    ...(provider.amountValue ? { amount: { value: provider.amountValue, currency: 'IDR' } } : {}),
+    ...(provider.referenceNo ? { originalReferenceNo: provider.referenceNo } : {}),
   });
 });
 await new Promise((resolve) => providerServer.listen(0, '127.0.0.1', resolve));
@@ -146,6 +148,8 @@ describe('M3 Pembayaran & QRIS (integrasi)', { skip: !infraReady && 'Oracle/Redi
   beforeEach(() => {
     provider.mode = 'unpaid';
     provider.paidTime = null;
+    provider.amountValue = null;
+    provider.referenceNo = null;
   });
   after(async () => {
     await query(`DELETE FROM webhook_log WHERE reference_no LIKE :p`, { p: `${runId}R%` }).catch(() => {});
@@ -376,6 +380,15 @@ describe('M3 Pembayaran & QRIS (integrasi)', { skip: !infraReady && 'Oracle/Redi
       ).rows;
       assert.equal(RESULT, 'UNKNOWN_MERCHANT');
     });
+
+    it('QRIS statis: callback paralel dengan referensi sama (external id beda) hanya tercatat sekali', async () => {
+      const owner = await merchantOwner();
+      const ref = providerRef();
+      const res = await Promise.all(Array.from({ length: 8 }, () => notify(staticCallback(owner.nmid, 15000, ref))));
+      assert.ok(res.every((r) => r.body.responseCode === '2005200'));
+      const n = (await query('SELECT COUNT(*) AS N FROM payments WHERE merchant_id = :m AND reference_no = :r', { m: owner.merchantId, r: ref })).rows[0].N;
+      assert.equal(Number(n), 1);
+    });
   });
 
   describe('inquiry manual (POS-14)', () => {
@@ -466,6 +479,20 @@ describe('M3 Pembayaran & QRIS (integrasi)', { skip: !infraReady && 'Oracle/Redi
       provider.paidTime = new Date(Date.now() - 30_000).toISOString();
       assert.equal(await paymentsService.expireOne(qr.paymentId), 'SUCCESS');
       assert.equal((await paymentRow(qr.paymentId)).STATUS, 'SUCCESS');
+    });
+
+    it('inquiry lunas tetapi nominal berbeda (QR-13) → EXPIRED + NEEDS_REVIEW sebesar nominal dibayar', async () => {
+      const owner = await merchantOwner();
+      const qr = await createDynamic(owner, 100000);
+      await expireNow(qr.paymentId);
+      provider.mode = 'paid';
+      provider.paidTime = new Date(Date.now() - 30_000).toISOString();
+      provider.amountValue = '1000.00';
+      provider.referenceNo = providerRef();
+      assert.equal(await paymentsService.expireOne(qr.paymentId), 'EXPIRED');
+      assert.equal((await paymentRow(qr.paymentId)).STATUS, 'EXPIRED');
+      const review = await api(owner.token).get('/payments?status=NEEDS_REVIEW');
+      assert.deepEqual(review.body.data.map((p) => p.amount), [1000]);
     });
 
     it('penyedia tidak terjangkau → tetap EXPIRED (callback berikutnya jadi NEEDS_REVIEW)', async () => {

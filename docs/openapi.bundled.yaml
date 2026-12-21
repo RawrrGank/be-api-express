@@ -3075,11 +3075,13 @@ paths:
     get:
       operationId: listCategories
       summary: Daftar kategori
-      description: Daftar semua kategori produk milik merchant (PRD-01). OWNER & CASHIER (kasir baca saja untuk transaksi).
+      description: Daftar kategori produk pada satu outlet (katalog per outlet, PRD-01, PRD-11). OWNER pilih outlet (kosong = outlet utama); CASHIER selalu outlet penempatannya.
       tags:
         - POS - Catalog
       security:
         - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/StockOutletParam'
       responses:
         '200':
           description: Daftar kategori.
@@ -3106,7 +3108,7 @@ paths:
     post:
       operationId: createCategory
       summary: Buat kategori
-      description: Nama unik per merchant (PRD-01).
+      description: Buat kategori pada outlet terpilih (OWNER; kosong = outlet utama). Nama unik per outlet (PRD-01, PRD-11).
       tags:
         - POS - Catalog
       security:
@@ -3150,7 +3152,7 @@ paths:
     patch:
       operationId: updateCategory
       summary: Ubah kategori
-      description: Ubah nama kategori. Nama kategori harus unik per merchant (PRD-01).
+      description: Ubah nama kategori. Nama kategori harus unik per outlet (PRD-01, PRD-11).
       tags:
         - POS - Catalog
       security:
@@ -3230,11 +3232,53 @@ paths:
           $ref: '#/components/responses/Conflict'
         '500':
           $ref: '#/components/responses/InternalError'
+  /pos/catalog/copy:
+    post:
+      operationId: copyCatalog
+      summary: Salin katalog antar-outlet
+      description: 'Salin seluruh kategori & produk aktif dari outlet lain milik merchant yang sama ke outlet tujuan, mode ganti-total/reset (PRD-11). OWNER only. Reset menjaga integritas: produk tujuan yang pernah terjual dinonaktifkan (bukan dihapus) sehingga stok, riwayat transaksi, dan referensi order tetap utuh; produk tanpa riwayat dihapus; lalu salinan baru dimasukkan sebagai produk aktif. Salinan berdiri sendiri (tanpa sinkronisasi ke sumber). Foto produk tidak ikut disalin.'
+      tags:
+        - POS - Catalog
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CopyCatalogRequest'
+      responses:
+        '200':
+          description: Katalog tujuan telah diganti dengan salinan dari sumber.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/CopyCatalogResult'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /pos/products:
     get:
       operationId: listProducts
       summary: Daftar produk
-      description: Cari nama/SKU; filter kategori & status; paginasi 20 (PRD-07). OWNER & CASHIER (kasir baca saja untuk transaksi). `stockCurrent` adalah stok outlet acuan (stok per outlet); OWNER juga mendapat `stockTotal`.
+      description: Daftar produk pada satu outlet (katalog per outlet, PRD-11); cari nama/SKU, filter kategori & status, paginasi 20 (PRD-07). OWNER pilih outlet (kosong = outlet utama); CASHIER selalu outletnya. `stockCurrent` = stok outlet pemilik produk.
       tags:
         - POS - Catalog
       security:
@@ -7812,6 +7856,12 @@ components:
         id:
           type: string
           format: uuid
+        outletId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+          description: Outlet pemilik kategori (katalog per outlet, PRD-11).
         name:
           type: string
         productCount:
@@ -7829,7 +7879,41 @@ components:
           type: string
           minLength: 1
           maxLength: 50
-          description: Unik per merchant (PRD-01).
+          description: Unik per outlet (PRD-01, PRD-11).
+        outletId:
+          type: string
+          format: uuid
+          description: Outlet pemilik kategori (OWNER); kosong = outlet utama. Katalog per outlet (PRD-11). Hanya saat create.
+    CopyCatalogRequest:
+      type: object
+      required:
+        - sourceOutletId
+      additionalProperties: false
+      properties:
+        sourceOutletId:
+          type: string
+          format: uuid
+          description: Outlet sumber katalog (milik merchant yang sama). Milik merchant lain → 404.
+        targetOutletId:
+          type: string
+          format: uuid
+          description: Outlet tujuan (OWNER); kosong = outlet utama. Harus beda dari sumber (→ 422).
+    CopyCatalogResult:
+      type: object
+      required:
+        - targetOutletId
+        - productsCopied
+        - categoriesCopied
+      properties:
+        targetOutletId:
+          type: string
+          format: uuid
+        productsCopied:
+          type: integer
+          description: Jumlah produk aktif yang disalin dari sumber.
+        categoriesCopied:
+          type: integer
+          description: Jumlah kategori baru yang dibuat di outlet tujuan (yang namanya sudah ada dipakai ulang).
     ProductImage:
       type: object
       required:
@@ -7879,17 +7963,23 @@ components:
         id:
           type: string
           format: uuid
+        outletId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+          description: Outlet pemilik produk (katalog per outlet, PRD-11).
         categoryId:
           type: string
           format: uuid
         name:
           type: string
-          description: Unik per merchant (PRD-01).
+          description: Unik per outlet di antara produk aktif (PRD-02, PRD-11).
         sku:
           type:
             - string
             - 'null'
-          description: Opsional, unik per merchant bila diisi (PRD-02).
+          description: Opsional, unik per outlet bila diisi (PRD-02, PRD-11).
         sellPrice:
           type: integer
           minimum: 1
@@ -7916,17 +8006,17 @@ components:
           description: Nonaktif = tak muncul di grid POS, tetap di riwayat (PRD-03).
         stockCurrent:
           type: integer
-          description: Stok di outlet `stockOutletId` (stok per outlet, revisi BC-51). Selalu 0 untuk produk tanpa stok.
+          description: Stok di outlet pemilik produk (katalog per outlet, PRD-11). Selalu 0 untuk produk tanpa stok.
         stockOutletId:
           type: string
           format: uuid
-          description: 'Outlet acuan `stockCurrent`: outlet pilihan OWNER (default outlet utama) atau outlet penempatan CASHIER.'
+          description: Outlet acuan `stockCurrent` = outlet pemilik produk (PRD-11).
         stockTotal:
           type: integer
-          description: Jumlah stok seluruh outlet merchant. Hanya untuk OWNER.
+          description: Jumlah stok produk (= stok outlet pemiliknya, karena produk milik satu outlet). Hanya untuk OWNER.
         outletStocks:
           type: array
-          description: Rincian stok per outlet (outlet utama dulu). Hanya di detail produk untuk OWNER (GET/PATCH produk, adjust stok).
+          description: Rincian stok di outlet pemilik produk (satu entri). Hanya di detail produk untuk OWNER (GET/PATCH produk, adjust stok).
           items:
             $ref: '#/components/schemas/ProductOutletStock'
         unlimitedStock:
@@ -7994,7 +8084,7 @@ components:
         outletId:
           type: string
           format: uuid
-          description: Outlet tujuan `initialStock`; kosong = outlet utama. Outlet milik merchant lain → 404.
+          description: Outlet pemilik produk & tujuan `initialStock` (OWNER); kosong = outlet utama. Katalog per outlet (PRD-11). Outlet milik merchant lain → 404.
     CsvImportError:
       type: object
       properties:
@@ -8093,10 +8183,6 @@ components:
           type: string
           maxLength: 500
           description: Wajib dan tidak boleh kosong untuk ADJUSTMENT (PRD-04).
-        outletId:
-          type: string
-          format: uuid
-          description: Outlet yang stoknya diubah (OWNER; kosong = outlet utama). CASHIER selalu outlet penempatannya (field diabaikan).
       allOf:
         - if:
             properties:

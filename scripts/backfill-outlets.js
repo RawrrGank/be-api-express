@@ -93,7 +93,8 @@ const applyCandidate = async (conn, candidate) => {
   );
 
   const binds = { outletId: candidate.outletId, merchantId: candidate.merchantId };
-  for (const table of ['qris_static', 'payments', 'orders', 'settlements', 'stock_history']) {
+  // Katalog per outlet (PRD-11): kategori & produk legacy ikut ditautkan ke outlet utama.
+  for (const table of ['qris_static', 'payments', 'orders', 'settlements', 'stock_history', 'categories', 'products']) {
     await conn.execute(`UPDATE ${table} SET outlet_id = :outletId WHERE merchant_id = :merchantId AND outlet_id IS NULL`, binds);
   }
   await conn.execute(

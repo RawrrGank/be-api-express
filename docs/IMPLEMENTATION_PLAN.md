@@ -18,6 +18,7 @@
 | M8 — Simulasi rekening wondr & Settlement | ✅ Selesai (BE) | PRD 3.14: 15 endpoint baru, peran NASABAH, settlement 5x sehari (08/11/14/17/20 WIB) + manual, ONB-12, ONB-13, email Brevo (NOTIF-06). Test hijau lokal (299/299). Lihat bagian M8 di §5 |
 | M9 — Multi-outlet & nasabah multi-rekening | ✅ Backend selesai & diverifikasi; rollout data & klien pending | PRD v2.2 §3.15 + revisi 3.14: outlet, OTP email, filter/isolasi, kasir per outlet (termasuk bug login-kasir diperbaiki 16 Des), nasabah multi-rekening, dan settlement per outlet. Migrasi aditif dan backfill tersedia; jalankan backfill + aktifkan `CASHIER_LOGIN_REQUIRE_OUTLET` saat klien siap. Lihat bagian M9 di §5 |
 | M10 — Stok per outlet | ✅ Backend selesai di branch `feat/stock-per-outlet` (belum dirilis); klien pending | PRD v2.3: katalog & harga tetap per merchant, jumlah stok per outlet (BC-51 direvisi, PRD-10), kasir boleh stok masuk (POS-18), tanpa transfer antaroutlet. Migrasi `outlet_product_stock` + backfill stok lama ke outlet utama. Test hijau lokal (357/357). Lihat bagian M10 di §5 |
+| M11 — Katalog per outlet | ✅ Backend selesai di branch `feat/catalog-per-outlet` (belum dirilis); klien pending | PRD v2.4: **katalog, harga, & kategori kini per outlet** (BC-51 direvisi lagi, PRD-11). Produk/kategori milik satu outlet; outlet baru mulai kosong, diisi lewat **salin-ganti-total** (`POST /pos/catalog/copy`, OWNER only) dari outlet lain merchant yang sama. Reset menonaktifkan produk ber-riwayat (bukan hapus) → stok/histori/order utuh. Migrasi `products`/`categories` + `outlet_id` (nullable, pola M9; unik per-outlet active-scoped), backfill ke outlet utama (migrasi + `scripts/backfill-outlets.js`). Tanpa sinkronisasi, tanpa mode merge. Test hijau lokal (370/370). |
 
 ### M5 — Detail endpoint
 
@@ -75,7 +76,7 @@ Catatan teknis M5:
 | Versioning | URI `/api/v1`, aditif-only dalam v1; breaking → `/api/v2` |
 | Email | Email transaksional lewat **Brevo** HTTP API (`lib/mailer.js`), fire-and-forget setelah commit; test memakai outbox in-memory |
 | Settlement | Simulasi: dana bersih dikreditkan ke rekening simulasi wondr (PRD 3.14), **5 kali sehari** pada jadwal tetap WIB 08/11/14/17/20 + tombol manual SUPER_ADMIN. Sejak M9: **per outlet**, ke rekening yang terpasang di outlet saat diproses (BC-52); email/notifikasi diringkas per merchant per jadwal |
-| Outlet (M9, direvisi M10) | MID, kode merchant, MCC, skala/MDR, status SUSPENDED, katalog & harga = level **merchant**; jumlah stok (M10), NMID, QRIS statis, rekening pencairan, status ACTIVE/INACTIVE, kasir = level **outlet**. Perubahan outlet lewat **perubahan tertunda + OTP email** (Redis), bukan langsung |
+| Outlet (M9, direvisi M10 & M11) | MID, kode merchant, MCC, skala/MDR, status SUSPENDED = level **merchant**; katalog, harga, kategori (M11), jumlah stok (M10), NMID, QRIS statis, rekening pencairan, status ACTIVE/INACTIVE, kasir = level **outlet**. Perubahan outlet lewat **perubahan tertunda + OTP email** (Redis), bukan langsung |
 
 ### Rekonsiliasi enum (diterapkan di M0 pada `constants/enums.js`)
 - `PaymentStatus` → `{PENDING,SUCCESS,EXPIRED,CANCELLED,NEEDS_REVIEW}` (buang `FAILED`).
@@ -252,7 +253,7 @@ Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (D
 
 - **Tujuan**: PRD v2.2 — merchant punya beberapa outlet; NMID/QRIS statis/rekening pencairan/kasir per outlet; dashboard, mutasi, laporan, dan settlement bisa difilter per outlet; setiap perubahan outlet dikonfirmasi OTP email; satu nasabah simulasi punya banyak rekening.
 - **Keputusan (15 Des 2026)** — rinci di PRD §5:
-  - Level **merchant** tetap: MID, kode merchant, MCC/jenis usaha, skala/MDR, status ACTIVE/SUSPENDED, modul POS, **katalog & stok bersama** (BC-51). *Direvisi M10: stok kini per outlet, lihat bagian M10.*
+  - Level **merchant** tetap: MID, kode merchant, MCC/jenis usaha, skala/MDR, status ACTIVE/SUSPENDED, modul POS. *Direvisi M10: stok per outlet. Direvisi M11: katalog, harga & kategori kini per outlet (BC-51 ditinggalkan, lihat PRD v2.4 / PRD-11).*
   - Level **outlet**: kode outlet `<kode merchant>-NN` (BC-49), NMID + QRIS statis (BC-48), nama tampilan QRIS + kota (tag 59/60), alamat & lokasi, rekening pencairan, status ACTIVE/INACTIVE (BC-50), kasir (CSH-04). Maks 10 outlet, min 1 aktif (BC-47).
   - **OTP email** untuk CREATE / UPDATE / CHANGE_ACCOUNT / DEACTIVATE / ACTIVATE outlet (OUT-07, BC-53); tanpa review verifikator. Penempatan kasir tanpa OTP.
   - **Login kasir** = kode outlet + username + password (AUTH-08); kode salah → 401 `INVALID_CREDENTIALS` generik + dihitung lockout.

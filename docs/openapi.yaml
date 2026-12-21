@@ -2575,10 +2575,12 @@ paths:
     get:
       operationId: listCategories
       summary: Daftar kategori
-      description: "Daftar semua kategori produk milik merchant (PRD-01). OWNER & CASHIER (kasir baca saja untuk transaksi)."
+      description: "Daftar kategori produk pada satu outlet (katalog per outlet, PRD-01, PRD-11). OWNER pilih outlet (kosong = outlet utama); CASHIER selalu outlet penempatannya."
       tags: [POS - Catalog]
       security:
         - bearerAuth: []
+      parameters:
+        - $ref: './openapi/components/parameters.yaml#/StockOutletParam'
       responses:
         '200':
           description: Daftar kategori.
@@ -2600,7 +2602,7 @@ paths:
     post:
       operationId: createCategory
       summary: Buat kategori
-      description: Nama unik per merchant (PRD-01).
+      description: "Buat kategori pada outlet terpilih (OWNER; kosong = outlet utama). Nama unik per outlet (PRD-01, PRD-11)."
       tags: [POS - Catalog]
       security:
         - bearerAuth: []
@@ -2634,7 +2636,7 @@ paths:
     patch:
       operationId: updateCategory
       summary: Ubah kategori
-      description: "Ubah nama kategori. Nama kategori harus unik per merchant (PRD-01)."
+      description: "Ubah nama kategori. Nama kategori harus unik per outlet (PRD-01, PRD-11)."
       tags: [POS - Catalog]
       security:
         - bearerAuth: []
@@ -2693,11 +2695,49 @@ paths:
         '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
+  /pos/catalog/copy:
+    post:
+      operationId: copyCatalog
+      summary: Salin katalog antar-outlet
+      description: >-
+        Salin seluruh kategori & produk aktif dari outlet lain milik merchant yang sama ke outlet tujuan,
+        mode ganti-total/reset (PRD-11). OWNER only. Reset menjaga integritas: produk tujuan yang pernah
+        terjual dinonaktifkan (bukan dihapus) sehingga stok, riwayat transaksi, dan referensi order tetap utuh;
+        produk tanpa riwayat dihapus; lalu salinan baru dimasukkan sebagai produk aktif. Salinan berdiri sendiri
+        (tanpa sinkronisasi ke sumber). Foto produk tidak ikut disalin.
+      tags: [POS - Catalog]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/CopyCatalogRequest' }
+      responses:
+        '200':
+          description: Katalog tujuan telah diganti dengan salinan dari sumber.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/CopyCatalogResult' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+
   /pos/products:
     get:
       operationId: listProducts
       summary: Daftar produk
-      description: Cari nama/SKU; filter kategori & status; paginasi 20 (PRD-07). OWNER & CASHIER (kasir baca saja untuk transaksi). `stockCurrent` adalah stok outlet acuan (stok per outlet); OWNER juga mendapat `stockTotal`.
+      description: Daftar produk pada satu outlet (katalog per outlet, PRD-11); cari nama/SKU, filter kategori & status, paginasi 20 (PRD-07). OWNER pilih outlet (kosong = outlet utama); CASHIER selalu outletnya. `stockCurrent` = stok outlet pemilik produk.
       tags: [POS - Catalog]
       security:
         - bearerAuth: []

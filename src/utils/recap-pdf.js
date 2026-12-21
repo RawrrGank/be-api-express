@@ -16,8 +16,11 @@ const NAVY = '#15294d';
 const MUTED = '#5a6472';
 const LIGHT = '#eef1f6';
 const BORDER = '#d5dae2';
+const ZEBRA = '#f7f9fc';
 
 const rupiah = (n) => `Rp ${Number(n ?? 0).toLocaleString('id-ID')}`;
+const mdrOf = (o) => o?.mdr ?? 0;
+const netOf = (o) => o?.net ?? ((o?.total ?? 0) - mdrOf(o)); // Net = Bruto − MDR
 
 let printer;
 const getPrinter = () => {
@@ -46,11 +49,12 @@ const renderPdf = async (docDefinition) => {
   });
 };
 
-// Garis tipis horizontal saja; tanpa garis vertikal.
+// Garis tipis horizontal + zebra baris genap (keterbacaan ala mutasi rekening). Header punya fill sendiri.
 const tableLayout = {
   hLineWidth: (i, node) => (i === 0 || i === node.table.body.length ? 0.8 : 0.3),
   vLineWidth: () => 0,
   hLineColor: () => BORDER,
+  fillColor: (rowIndex) => (rowIndex > 0 && rowIndex % 2 === 0 ? ZEBRA : null),
   paddingLeft: () => 6,
   paddingRight: () => 6,
   paddingTop: () => 4,
@@ -93,7 +97,8 @@ const num = (n) => ({ text: String(n ?? 0), alignment: 'right' });
 export const buildRecapPdf = async ({ merchantName, month, monthLabel, daily, bySource, posOrders, byOutlet = null, outletLabel = null }) => {
   const totalRevenue = daily.reduce((s, d) => s + d.total, 0);
   const totalCount = daily.reduce((s, d) => s + d.count, 0);
-  const avg = totalCount ? Math.round(totalRevenue / totalCount) : 0;
+  const totalMdr = daily.reduce((s, d) => s + mdrOf(d), 0);
+  const totalNet = totalRevenue - totalMdr;
 
   const content = [
     // Header band
@@ -108,8 +113,9 @@ export const buildRecapPdf = async ({ merchantName, month, monthLabel, daily, by
     // KPI
     { columns: [
       kpiCard('Total Penerimaan', rupiah(totalRevenue)),
+      kpiCard('Total MDR', rupiah(totalMdr)),
+      kpiCard('Dana Bersih', rupiah(totalNet)),
       kpiCard('Jumlah Transaksi', String(totalCount)),
-      kpiCard('Rata-rata', rupiah(avg)),
     ], columnGap: 8, margin: [0, 12, 0, 0] },
   ];
 
@@ -117,10 +123,16 @@ export const buildRecapPdf = async ({ merchantName, month, monthLabel, daily, by
   const sourceLabels = { STATIC_QRIS: 'QRIS Statis', TERIMA_PEMBAYARAN: 'Terima Pembayaran', POS: 'POS Kasir' };
   content.push(...section(
     'Rincian Per Sumber',
-    [{ text: 'Sumber', width: '*' }, { text: 'Total', width: 'auto', alignment: 'right' }, { text: 'Transaksi', width: 'auto', alignment: 'right' }],
+    [
+      { text: 'Sumber', width: '*' },
+      { text: 'Bruto', width: 'auto', alignment: 'right' },
+      { text: 'MDR', width: 'auto', alignment: 'right' },
+      { text: 'Dana Bersih', width: 'auto', alignment: 'right' },
+      { text: 'Trx', width: 'auto', alignment: 'right' },
+    ],
     Object.entries(sourceLabels).map(([src, label]) => {
       const s = bySource[src] ?? { total: 0, count: 0 };
-      return [label, money(s.total), num(s.count)];
+      return [label, money(s.total), money(mdrOf(s)), money(netOf(s)), num(s.count)];
     }),
   ));
 
@@ -137,8 +149,15 @@ export const buildRecapPdf = async ({ merchantName, month, monthLabel, daily, by
   if (byOutlet?.length) {
     content.push(...section(
       'Rincian Per Outlet',
-      [{ text: 'Kode', width: 'auto' }, { text: 'Nama', width: '*' }, { text: 'Total', width: 'auto', alignment: 'right' }, { text: 'Transaksi', width: 'auto', alignment: 'right' }],
-      byOutlet.map((row) => [row.outlet.code, row.outlet.name, money(row.total), num(row.count)]),
+      [
+        { text: 'Kode', width: 'auto' },
+        { text: 'Nama', width: '*' },
+        { text: 'Bruto', width: 'auto', alignment: 'right' },
+        { text: 'MDR', width: 'auto', alignment: 'right' },
+        { text: 'Dana Bersih', width: 'auto', alignment: 'right' },
+        { text: 'Trx', width: 'auto', alignment: 'right' },
+      ],
+      byOutlet.map((row) => [row.outlet.code, row.outlet.name, money(row.total), money(mdrOf(row)), money(netOf(row)), num(row.count)]),
     ));
   }
 
@@ -146,8 +165,14 @@ export const buildRecapPdf = async ({ merchantName, month, monthLabel, daily, by
   if (daily.length) {
     content.push(...section(
       'Rincian Harian',
-      [{ text: 'Tanggal', width: '*' }, { text: 'Total', width: 'auto', alignment: 'right' }, { text: 'Transaksi', width: 'auto', alignment: 'right' }],
-      daily.map((d) => [d.date, money(d.total), num(d.count)]),
+      [
+        { text: 'Tanggal', width: '*' },
+        { text: 'Bruto', width: 'auto', alignment: 'right' },
+        { text: 'MDR', width: 'auto', alignment: 'right' },
+        { text: 'Dana Bersih', width: 'auto', alignment: 'right' },
+        { text: 'Trx', width: 'auto', alignment: 'right' },
+      ],
+      daily.map((d) => [d.date, money(d.total), money(mdrOf(d)), money(netOf(d)), num(d.count)]),
     ));
   }
 

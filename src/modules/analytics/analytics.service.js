@@ -115,29 +115,37 @@ const csvCell = (v) => {
 };
 const csvRow = (...cells) => cells.map(csvCell).join(',');
 
+const mdrOf = (o) => o?.mdr ?? 0;
+const netOf = (o) => o?.net ?? ((o?.total ?? 0) - mdrOf(o)); // Net = Bruto − MDR
+
 const buildCsv = (monthLabel, daily, bySource, posOrders, { byOutlet = null, outletLabel = null } = {}) => {
+  const totalBruto = daily.reduce((s, d) => s + d.total, 0);
+  const totalMdr = daily.reduce((s, d) => s + mdrOf(d), 0);
+  const src = (key) => bySource[key] ?? { total: 0, count: 0 };
   const lines = [
     csvRow('Rekap Revenue', monthLabel),
     ...(outletLabel ? [csvRow('Outlet', outletLabel)] : []),
     '',
-    csvRow('Total Penerimaan (Rp)', daily.reduce((s, d) => s + d.total, 0)),
+    csvRow('Total Penerimaan (Rp)', totalBruto),
+    csvRow('Total MDR (Rp)', totalMdr),
+    csvRow('Dana Bersih (Rp)', totalBruto - totalMdr),
     csvRow('Jumlah Transaksi', daily.reduce((s, d) => s + d.count, 0)),
     '',
     'Rincian Per Sumber',
-    csvRow('Sumber', 'Total (Rp)', 'Transaksi'),
-    csvRow('QRIS Statis', bySource.STATIC_QRIS?.total ?? 0, bySource.STATIC_QRIS?.count ?? 0),
-    csvRow('Terima Pembayaran', bySource.TERIMA_PEMBAYARAN?.total ?? 0, bySource.TERIMA_PEMBAYARAN?.count ?? 0),
-    csvRow('POS Kasir', bySource.POS?.total ?? 0, bySource.POS?.count ?? 0),
+    csvRow('Sumber', 'Bruto (Rp)', 'MDR (Rp)', 'Dana Bersih (Rp)', 'Transaksi'),
+    ...[['QRIS Statis', 'STATIC_QRIS'], ['Terima Pembayaran', 'TERIMA_PEMBAYARAN'], ['POS Kasir', 'POS']].map(([label, key]) =>
+      csvRow(label, src(key).total, mdrOf(src(key)), netOf(src(key)), src(key).count),
+    ),
   ];
   if (Object.values(posOrders).some((v) => v.count > 0)) {
     lines.push('', 'Ringkasan Order POS', csvRow('Metode', 'Total (Rp)', 'Order'));
     for (const [method, v] of Object.entries(posOrders)) lines.push(csvRow(method, v.total, v.count));
   }
   if (byOutlet) {
-    lines.push('', 'Rincian Per Outlet', csvRow('Kode', 'Nama', 'Total (Rp)', 'Transaksi'));
-    for (const row of byOutlet) lines.push(csvRow(row.outlet.code, row.outlet.name, row.total, row.count));
+    lines.push('', 'Rincian Per Outlet', csvRow('Kode', 'Nama', 'Bruto (Rp)', 'MDR (Rp)', 'Dana Bersih (Rp)', 'Transaksi'));
+    for (const row of byOutlet) lines.push(csvRow(row.outlet.code, row.outlet.name, row.total, mdrOf(row), netOf(row), row.count));
   }
-  lines.push('', 'Rincian Harian', csvRow('Tanggal', 'Total (Rp)', 'Transaksi'));
-  for (const d of daily) lines.push(csvRow(d.date, d.total, d.count));
+  lines.push('', 'Rincian Harian', csvRow('Tanggal', 'Bruto (Rp)', 'MDR (Rp)', 'Dana Bersih (Rp)', 'Transaksi'));
+  for (const d of daily) lines.push(csvRow(d.date, d.total, mdrOf(d), netOf(d), d.count));
   return Buffer.from(lines.join('\r\n'), 'utf-8');
 };

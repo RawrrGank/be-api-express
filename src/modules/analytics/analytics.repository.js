@@ -92,7 +92,7 @@ export const getMonthlyRecap = async (merchantId, { monthStart, monthEnd, outlet
   const binds = { merchantId, outletId };
   const [daily, source, posOrders, byOutlet] = await Promise.all([
     query(
-      `SELECT ${wibDay('created_at')} AS day, COUNT(*) AS cnt, NVL(SUM(amount), 0) AS total
+      `SELECT ${wibDay('created_at')} AS day, COUNT(*) AS cnt, NVL(SUM(amount), 0) AS total, NVL(SUM(mdr_amount), 0) AS mdr
        FROM payments
        WHERE merchant_id = :merchantId AND status = 'SUCCESS'
          AND created_at >= ${toQuery(monthStart)} AND created_at < ${toQuery(monthEnd)} ${outletFilter}
@@ -100,7 +100,7 @@ export const getMonthlyRecap = async (merchantId, { monthStart, monthEnd, outlet
       binds,
     ),
     query(
-      `SELECT source, NVL(SUM(amount), 0) AS total, COUNT(*) AS cnt
+      `SELECT source, NVL(SUM(amount), 0) AS total, COUNT(*) AS cnt, NVL(SUM(mdr_amount), 0) AS mdr
        FROM payments
        WHERE merchant_id = :merchantId AND status = 'SUCCESS'
          AND created_at >= ${toQuery(monthStart)} AND created_at < ${toQuery(monthEnd)} ${outletFilter}
@@ -121,7 +121,7 @@ export const getMonthlyRecap = async (merchantId, { monthStart, monthEnd, outlet
       ? Promise.resolve({ rows: [] })
       : query(
           `SELECT ot.id AS outlet_id, ot.code AS outlet_code, ot.name AS outlet_name,
-                  NVL(SUM(p.amount), 0) AS total, COUNT(p.id) AS cnt
+                  NVL(SUM(p.amount), 0) AS total, COUNT(p.id) AS cnt, NVL(SUM(p.mdr_amount), 0) AS mdr
            FROM outlets ot
            LEFT JOIN payments p ON p.outlet_id = ot.id AND p.merchant_id = :merchantId
              AND p.status = 'SUCCESS' AND p.created_at >= ${toQuery(monthStart)} AND p.created_at < ${toQuery(monthEnd)}
@@ -131,16 +131,18 @@ export const getMonthlyRecap = async (merchantId, { monthStart, monthEnd, outlet
           { merchantId },
         ),
   ]);
+  // Net = Bruto − MDR (MDR hanya di QRIS; CASH mdr=0 → net=bruto).
+  const withNet = (total, mdr) => ({ total, mdr, net: total - mdr });
   return {
-    daily: daily.rows.map((d) => ({ date: d.DAY, total: Number(d.TOTAL), count: Number(d.CNT) })),
-    bySource: Object.fromEntries(source.rows.map((r) => [r.SOURCE, { total: Number(r.TOTAL), count: Number(r.CNT) }])),
+    daily: daily.rows.map((d) => ({ date: d.DAY, count: Number(d.CNT), ...withNet(Number(d.TOTAL), Number(d.MDR)) })),
+    bySource: Object.fromEntries(source.rows.map((r) => [r.SOURCE, { count: Number(r.CNT), ...withNet(Number(r.TOTAL), Number(r.MDR)) }])),
     posOrders: Object.fromEntries(posOrders.rows.map((r) => [r.METHOD, { total: Number(r.TOTAL), count: Number(r.CNT) }])),
     byOutlet: outletId
       ? null
       : byOutlet.rows.map((r) => ({
           outlet: { id: r.OUTLET_ID, code: r.OUTLET_CODE, name: r.OUTLET_NAME },
-          total: Number(r.TOTAL),
           count: Number(r.CNT),
+          ...withNet(Number(r.TOTAL), Number(r.MDR)),
         })),
   };
 };

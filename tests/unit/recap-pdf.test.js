@@ -7,15 +7,16 @@ const sample = {
   month: '2026-12',
   monthLabel: 'Desember 2026',
   daily: [
-    { date: '2026-12-01', total: 150000, count: 3 },
-    { date: '2026-12-02', total: 90000, count: 2 },
+    { date: '2026-12-01', total: 150000, count: 3, mdr: 450, net: 149550 },
+    { date: '2026-12-02', total: 90000, count: 2, mdr: 270, net: 89730 },
   ],
   bySource: {
-    STATIC_QRIS: { total: 100000, count: 2 },
-    TERIMA_PEMBAYARAN: { total: 50000, count: 1 },
-    POS: { total: 90000, count: 2 },
+    STATIC_QRIS: { total: 100000, count: 2, mdr: 300, net: 99700 },
+    TERIMA_PEMBAYARAN: { total: 50000, count: 1, mdr: 150, net: 49850 },
+    POS: { total: 90000, count: 2, mdr: 270, net: 89730 },
   },
   posOrders: { CASH: { total: 60000, count: 1 }, QRIS: { total: 30000, count: 1 } },
+  byOutlet: [{ outlet: { code: 'OUT-01', name: 'Pusat' }, total: 240000, count: 5, mdr: 720, net: 239280 }],
 };
 
 const isValidPdf = (buf) => {

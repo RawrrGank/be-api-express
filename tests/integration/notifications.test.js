@@ -135,7 +135,8 @@ describe('M6 Notifications (integrasi)', { skip: !infraReady && 'Oracle/Redis ti
       { id: merchantId, owner: owner.id, mid: `1${String(randomInt(1e13, 1e14))}`, nmid: `ID10${String(randomInt(1e10, 1e11))}` },
     );
 
-    paymentEvents.emit('payment.succeeded', { paymentId: randomUUID(), merchantId, orderId: null, source: 'STATIC_QRIS', amount: 25000 });
+    const paymentId = randomUUID();
+    paymentEvents.emit('payment.succeeded', { paymentId, merchantId, orderId: null, source: 'STATIC_QRIS', amount: 25000 });
 
     // Listener async → polling singkat sampai baris muncul.
     let found = 0;
@@ -144,5 +145,12 @@ describe('M6 Notifications (integrasi)', { skip: !infraReady && 'Oracle/Redis ti
       if (found === 0) await new Promise((r) => setTimeout(r, 100));
     }
     assert.equal(found, 1, 'owner menerima notifikasi PAYMENT_RECEIVED');
+
+    // Link harus menunjuk ke pembayaran yang sama persis dengan paymentId dari event.
+    const res = await api(owner.token).get('/notifications');
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    const notif = res.body.data.find((n) => n.type === 'PAYMENT_RECEIVED');
+    assert.ok(notif, 'notifikasi PAYMENT_RECEIVED ada di GET /notifications');
+    assert.equal(notif.link, `/payments/${paymentId}`);
   });
 });

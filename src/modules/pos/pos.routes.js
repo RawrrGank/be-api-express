@@ -14,10 +14,12 @@ import {
   checkoutQrisBody,
   historyQuery,
   listOrdersQuery,
+  lowStockQuery,
   MAX_CSV_BYTES,
   MAX_PRODUCT_IMAGE_BYTES,
   orderIdParams,
   productBody,
+  productDetailQuery,
   productIdParams,
   productImageParams,
   productListQuery,
@@ -26,6 +28,7 @@ import {
   refundBody,
   reportRangeQuery,
   stockAdjustBody,
+  stockHistoryQuery,
   categoryIdParams,
   cashierIdParams,
   cashierListQuery,
@@ -50,7 +53,12 @@ router.post('/orders/:orderId/refund', requireRole(Role.OWNER), requirePosActive
 // === Katalog (baca saja) — OWNER + CASHIER: kasir butuh kategori & produk untuk transaksi ===
 router.get('/categories', requireRole(Role.OWNER, Role.CASHIER), requirePosActive, controller.listCategories);
 router.get('/products', requireRole(Role.OWNER, Role.CASHIER), requirePosActive, validate({ query: productListQuery }), controller.listProducts);
-router.get('/products/:productId', requireRole(Role.OWNER, Role.CASHIER), requirePosActive, validate({ params: productIdParams }), controller.getProduct);
+router.get('/products/:productId', requireRole(Role.OWNER, Role.CASHIER), requirePosActive, validate({ params: productIdParams, query: productDetailQuery }), controller.getProduct);
+
+// === Stok per outlet — OWNER semua outlet; CASHIER hanya outletnya & hanya stok masuk (IN), dicek di service ===
+router.post('/products/:productId/stock', requireRole(Role.OWNER, Role.CASHIER), requirePosActive, validate({ params: productIdParams, body: stockAdjustBody }), controller.adjustStock);
+router.get('/products/:productId/stock/history', requireRole(Role.OWNER, Role.CASHIER), requirePosActive, validate({ params: productIdParams, query: stockHistoryQuery }), controller.getStockHistory);
+router.get('/stock/low', requireRole(Role.OWNER, Role.CASHIER), requirePosActive, validate({ query: lowStockQuery }), controller.listLowStock);
 
 // === OWNER only ===
 router.use(requireRole(Role.OWNER));
@@ -96,17 +104,6 @@ router.delete(
   controller.deleteProductImage,
 );
 
-router.post(
-  '/products/:productId/stock',
-  validate({ params: productIdParams, body: stockAdjustBody }),
-  controller.adjustStock,
-);
-router.get(
-  '/products/:productId/stock/history',
-  validate({ params: productIdParams, query: historyQuery }),
-  controller.getStockHistory,
-);
-router.get('/stock/low', controller.listLowStock);
 
 router.get('/cashiers', validate({ query: cashierListQuery }), controller.listCashiers);
 router.post('/cashiers', validate({ body: cashierCreateBody }), controller.createCashier);

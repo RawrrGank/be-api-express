@@ -3234,12 +3234,13 @@ paths:
     get:
       operationId: listProducts
       summary: Daftar produk
-      description: Cari nama/SKU; filter kategori & status; paginasi 20 (PRD-07). OWNER & CASHIER (kasir baca saja untuk transaksi).
+      description: Cari nama/SKU; filter kategori & status; paginasi 20 (PRD-07). OWNER & CASHIER (kasir baca saja untuk transaksi). `stockCurrent` adalah stok outlet acuan (stok per outlet); OWNER juga mendapat `stockTotal`.
       tags:
         - POS - Catalog
       security:
         - bearerAuth: []
       parameters:
+        - $ref: '#/components/parameters/StockOutletParam'
         - name: search
           in: query
           description: Kata kunci pencarian nama atau SKU produk.
@@ -3333,7 +3334,7 @@ paths:
     post:
       operationId: importProductsCsv
       summary: Impor produk via CSV (web)
-      description: 'Kolom wajib CSV: categoryId, name, sellPrice, unit. Kolom opsional: sku, costPrice, description, unlimitedStock, initialStock, minStockThreshold. Baris gagal dilaporkan tanpa membatalkan baris valid (PRD-09).'
+      description: 'Kolom wajib CSV: categoryId, name, sellPrice, unit. Kolom opsional: sku, costPrice, description, unlimitedStock, initialStock, minStockThreshold. `initialStock` masuk ke outlet utama. Baris gagal dilaporkan tanpa membatalkan baris valid (PRD-09).'
       tags:
         - POS - Catalog
       security:
@@ -3383,7 +3384,7 @@ paths:
     get:
       operationId: getProduct
       summary: Detail produk
-      description: Detail produk termasuk stok, batas stok minimum, dan foto (PRD-02). OWNER & CASHIER (kasir baca saja).
+      description: Detail produk termasuk stok outlet acuan, batas stok minimum, dan foto (PRD-02). OWNER & CASHIER (kasir baca saja, hanya stok outletnya). OWNER juga mendapat `stockTotal` dan `outletStocks`.
       tags:
         - POS - Catalog
       security:
@@ -3396,6 +3397,7 @@ paths:
           schema:
             type: string
             format: uuid
+        - $ref: '#/components/parameters/StockOutletParam'
       responses:
         '200':
           description: Detail produk.
@@ -3652,7 +3654,7 @@ paths:
     post:
       operationId: adjustStock
       summary: Tambah / koreksi stok
-      description: IN atau ADJUSTMENT dengan catatan wajib untuk ADJUSTMENT; hasil tak boleh negatif (PRD-04). Produk tanpa stok tidak dapat disesuaikan. Tercatat di riwayat stok.
+      description: IN atau ADJUSTMENT dengan catatan wajib untuk ADJUSTMENT; stok outlet hasilnya tak boleh negatif (PRD-04). Stok per outlet — OWNER memilih outlet lewat `outletId` (kosong = outlet utama) dan boleh IN/ADJUSTMENT; CASHIER hanya boleh IN di outlet penempatannya (ADJUSTMENT → 403). Produk tanpa stok tidak dapat disesuaikan. Tercatat di riwayat stok dengan outletnya. Respons berisi produk dengan `stockCurrent` outlet tersebut.
       tags:
         - POS - Stock
       security:
@@ -3704,7 +3706,7 @@ paths:
     get:
       operationId: getStockHistory
       summary: Riwayat stok produk
-      description: Setiap perubahan mencatat tipe, jumlah, sebelum/sesudah, pelaku, waktu, ref order (PRD-05). Immutable (BC-33).
+      description: Setiap perubahan mencatat tipe, jumlah, sebelum/sesudah (stok outlet), pelaku, waktu, ref order, dan outlet (PRD-05). Immutable (BC-33). OWNER bisa filter `outletId` (kosong = semua outlet); CASHIER hanya riwayat outlet penempatannya.
       tags:
         - POS - Stock
       security:
@@ -3717,6 +3719,7 @@ paths:
           schema:
             type: string
             format: uuid
+        - $ref: '#/components/parameters/OutletIdParam'
         - $ref: '#/components/parameters/PageParam'
         - $ref: '#/components/parameters/SizeParam'
       responses:
@@ -3750,11 +3753,13 @@ paths:
     get:
       operationId: listLowStock
       summary: Produk stok menipis
-      description: Produk dengan stok ≤ ambang minimum (PRD-06).
+      description: Produk dengan stok outlet ≤ ambang minimum, satu baris per produk per outlet (PRD-06). OWNER tanpa `outletId` = semua outlet aktif; dengan `outletId` = outlet itu. CASHIER hanya outlet penempatannya.
       tags:
         - POS - Stock
       security:
         - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/OutletIdParam'
       responses:
         '200':
           description: Daftar stok menipis.
@@ -4091,7 +4096,7 @@ paths:
     post:
       operationId: validateCart
       summary: Validasi keranjang
-      description: Ambil harga/stok terkini; tolak bila berubah; stok = stok − reservasi QRIS PENDING (POS-02/03). Stok bersama semua outlet (BC-51). OWNER boleh kirim `outletId`; CASHIER memakai outlet dari token.
+      description: Ambil harga/stok terkini; tolak bila berubah; stok = stok outlet − reservasi QRIS PENDING (POS-02/03). Stok dihitung per outlet, stok outlet lain tidak ikut dihitung. OWNER boleh kirim `outletId`; CASHIER memakai outlet dari token.
       tags:
         - POS - Orders
       security:
@@ -7841,6 +7846,26 @@ components:
           type: integer
           minimum: 1
           maximum: 3
+    ProductOutletStock:
+      type: object
+      required:
+        - outlet
+        - stockCurrent
+        - low
+      properties:
+        outlet:
+          allOf:
+            - $ref: '#/components/schemas/OutletRef'
+            - type: object
+              properties:
+                status:
+                  $ref: '#/components/schemas/OutletStatus'
+        stockCurrent:
+          type: integer
+          description: Outlet tanpa catatan stok = 0.
+        low:
+          type: boolean
+          description: true bila stok ≤ `minStockThreshold` produk.
     Product:
       type: object
       required:
@@ -7891,6 +7916,19 @@ components:
           description: Nonaktif = tak muncul di grid POS, tetap di riwayat (PRD-03).
         stockCurrent:
           type: integer
+          description: Stok di outlet `stockOutletId` (stok per outlet, revisi BC-51). Selalu 0 untuk produk tanpa stok.
+        stockOutletId:
+          type: string
+          format: uuid
+          description: 'Outlet acuan `stockCurrent`: outlet pilihan OWNER (default outlet utama) atau outlet penempatan CASHIER.'
+        stockTotal:
+          type: integer
+          description: Jumlah stok seluruh outlet merchant. Hanya untuk OWNER.
+        outletStocks:
+          type: array
+          description: Rincian stok per outlet (outlet utama dulu). Hanya di detail produk untuk OWNER (GET/PATCH produk, adjust stok).
+          items:
+            $ref: '#/components/schemas/ProductOutletStock'
         unlimitedStock:
           type: boolean
           description: true untuk jasa/stok tak terbatas (PRD-04).
@@ -7953,6 +7991,10 @@ components:
           type: integer
           minimum: 0
           maximum: 9999999999
+        outletId:
+          type: string
+          format: uuid
+          description: Outlet tujuan `initialStock`; kosong = outlet utama. Outlet milik merchant lain → 404.
     CsvImportError:
       type: object
       properties:
@@ -8051,6 +8093,10 @@ components:
           type: string
           maxLength: 500
           description: Wajib dan tidak boleh kosong untuk ADJUSTMENT (PRD-04).
+        outletId:
+          type: string
+          format: uuid
+          description: Outlet yang stoknya diubah (OWNER; kosong = outlet utama). CASHIER selalu outlet penempatannya (field diabaikan).
       allOf:
         - if:
             properties:
@@ -8120,15 +8166,22 @@ components:
             - string
             - 'null'
           format: uuid
+        outlet:
+          description: Outlet tempat stok berubah; `stockBefore`/`stockAfter` adalah stok outlet ini. null hanya untuk data lama tanpa outlet.
+          oneOf:
+            - $ref: '#/components/schemas/OutletRef'
+            - type: 'null'
         createdAt:
           type: string
           format: date-time
     LowStockItem:
       type: object
+      description: Satu baris per produk per outlet yang stoknya ≤ ambang minimum produk.
       required:
         - productId
         - name
         - stockCurrent
+        - outlet
       properties:
         productId:
           type: string
@@ -8137,8 +8190,11 @@ components:
           type: string
         stockCurrent:
           type: integer
+          description: Stok di `outlet`.
         minStockThreshold:
           type: integer
+        outlet:
+          $ref: '#/components/schemas/OutletRef'
     Cashier:
       type: object
       required:
@@ -9276,6 +9332,14 @@ components:
       in: query
       required: false
       description: Filter satu outlet (UUID, termasuk outlet nonaktif). Kosong = semua outlet. Outlet milik merchant lain → 404 OUTLET_NOT_FOUND.
+      schema:
+        type: string
+        format: uuid
+    StockOutletParam:
+      name: outletId
+      in: query
+      required: false
+      description: Outlet acuan `stockCurrent` (UUID, termasuk outlet nonaktif). OWNER; kosong = outlet utama. CASHIER selalu outlet penempatannya (parameter diabaikan). Outlet milik merchant lain → 404 OUTLET_NOT_FOUND.
       schema:
         type: string
         format: uuid

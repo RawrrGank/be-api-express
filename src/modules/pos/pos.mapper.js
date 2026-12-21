@@ -9,7 +9,13 @@ export const toCategory = (category) => ({
   createdAt: iso(category.createdAt),
 });
 
-export const toProduct = (product, images = []) => ({
+const outletRef = (id, code, name) => (id ? { id, code, name } : null);
+
+/**
+ * `stock.outletId` = outlet acuan `stockCurrent`. `includeTotal` (OWNER) menambah `stockTotal` semua outlet;
+ * `outletStocks` (detail OWNER) berisi rincian stok per outlet.
+ */
+export const toProduct = (product, images = [], { outletId = null, includeTotal = false, outletStocks = null } = {}) => ({
   id: product.id,
   categoryId: product.categoryId,
   name: product.name,
@@ -20,7 +26,19 @@ export const toProduct = (product, images = []) => ({
   description: product.description ?? null,
   images,
   active: product.active,
-  stockCurrent: Number(product.stockCurrent),
+  stockCurrent: Number(product.stockCurrent ?? 0),
+  stockOutletId: outletId,
+  ...(includeTotal && { stockTotal: Number(product.stockTotal ?? 0) }),
+  ...(outletStocks && {
+    outletStocks: outletStocks.map((item) => ({
+      outlet: item.outlet,
+      stockCurrent: product.unlimitedStock ? 0 : item.stockCurrent,
+      low:
+        !product.unlimitedStock &&
+        product.minStockThreshold != null &&
+        item.stockCurrent <= Number(product.minStockThreshold),
+    })),
+  }),
   unlimitedStock: product.unlimitedStock,
   minStockThreshold: product.minStockThreshold == null ? null : Number(product.minStockThreshold),
   createdAt: iso(product.createdAt),
@@ -42,6 +60,7 @@ export const toStockHistoryItem = (item) => ({
   actor: item.actor ?? 'SYSTEM',
   note: item.note ?? null,
   orderId: item.orderId ?? null,
+  outlet: outletRef(item.outletId, item.outletCode, item.outletName),
   createdAt: iso(item.createdAt),
 });
 
@@ -50,6 +69,7 @@ export const toLowStockItem = (item) => ({
   name: item.name,
   stockCurrent: Number(item.stockCurrent),
   minStockThreshold: Number(item.minStockThreshold),
+  outlet: outletRef(item.outletId, item.outletCode, item.outletName),
 });
 
 export const toCashier = (cashier) => ({

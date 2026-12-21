@@ -26,7 +26,8 @@ export const createProduct = async (req, res) => {
   return created(res, product, `${req.baseUrl}/products/${product.id}`);
 };
 export const importProducts = async (req, res) => ok(res, await posService.importProductsCsv(req.user, req.file));
-export const getProduct = async (req, res) => ok(res, await posService.getProduct(req.user, req.params.productId));
+export const getProduct = async (req, res) =>
+  ok(res, await posService.getProduct(req.user, req.params.productId, req.validated.query));
 export const updateProduct = async (req, res) =>
   ok(res, await posService.updateProduct(req.user, req.params.productId, req.validated.body));
 export const deleteProduct = async (req, res) => {
@@ -50,7 +51,7 @@ export const getStockHistory = async (req, res) => {
   const { items, pageInfo } = await posService.getStockHistory(req.user, req.params.productId, req.validated.query);
   return paged(res, items, pageInfo);
 };
-export const listLowStock = async (req, res) => ok(res, await posService.listLowStock(req.user));
+export const listLowStock = async (req, res) => ok(res, await posService.listLowStock(req.user, req.validated.query));
 
 export const listCashiers = async (req, res) =>
   ok(res, await posService.listCashiers(req.user, req.validated.query));

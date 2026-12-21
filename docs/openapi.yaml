@@ -2697,11 +2697,12 @@ paths:
     get:
       operationId: listProducts
       summary: Daftar produk
-      description: Cari nama/SKU; filter kategori & status; paginasi 20 (PRD-07). OWNER & CASHIER (kasir baca saja untuk transaksi).
+      description: Cari nama/SKU; filter kategori & status; paginasi 20 (PRD-07). OWNER & CASHIER (kasir baca saja untuk transaksi). `stockCurrent` adalah stok outlet acuan (stok per outlet); OWNER juga mendapat `stockTotal`.
       tags: [POS - Catalog]
       security:
         - bearerAuth: []
       parameters:
+        - $ref: './openapi/components/parameters.yaml#/StockOutletParam'
         - name: search
           in: query
           description: "Kata kunci pencarian nama atau SKU produk."
@@ -2775,7 +2776,7 @@ paths:
     post:
       operationId: importProductsCsv
       summary: Impor produk via CSV (web)
-      description: "Kolom wajib CSV: categoryId, name, sellPrice, unit. Kolom opsional: sku, costPrice, description, unlimitedStock, initialStock, minStockThreshold. Baris gagal dilaporkan tanpa membatalkan baris valid (PRD-09)."
+      description: "Kolom wajib CSV: categoryId, name, sellPrice, unit. Kolom opsional: sku, costPrice, description, unlimitedStock, initialStock, minStockThreshold. `initialStock` masuk ke outlet utama. Baris gagal dilaporkan tanpa membatalkan baris valid (PRD-09)."
       tags: [POS - Catalog]
       security:
         - bearerAuth: []
@@ -2813,7 +2814,7 @@ paths:
     get:
       operationId: getProduct
       summary: Detail produk
-      description: "Detail produk termasuk stok, batas stok minimum, dan foto (PRD-02). OWNER & CASHIER (kasir baca saja)."
+      description: "Detail produk termasuk stok outlet acuan, batas stok minimum, dan foto (PRD-02). OWNER & CASHIER (kasir baca saja, hanya stok outletnya). OWNER juga mendapat `stockTotal` dan `outletStocks`."
       tags: [POS - Catalog]
       security:
         - bearerAuth: []
@@ -2823,6 +2824,7 @@ paths:
           description: "ID produk (UUID)."
           required: true
           schema: { type: string, format: uuid }
+        - $ref: './openapi/components/parameters.yaml#/StockOutletParam'
       responses:
         '200':
           description: Detail produk.
@@ -3019,7 +3021,7 @@ paths:
     post:
       operationId: adjustStock
       summary: Tambah / koreksi stok
-      description: IN atau ADJUSTMENT dengan catatan wajib untuk ADJUSTMENT; hasil tak boleh negatif (PRD-04). Produk tanpa stok tidak dapat disesuaikan. Tercatat di riwayat stok.
+      description: IN atau ADJUSTMENT dengan catatan wajib untuk ADJUSTMENT; stok outlet hasilnya tak boleh negatif (PRD-04). Stok per outlet — OWNER memilih outlet lewat `outletId` (kosong = outlet utama) dan boleh IN/ADJUSTMENT; CASHIER hanya boleh IN di outlet penempatannya (ADJUSTMENT → 403). Produk tanpa stok tidak dapat disesuaikan. Tercatat di riwayat stok dengan outletnya. Respons berisi produk dengan `stockCurrent` outlet tersebut.
       tags: [POS - Stock]
       security:
         - bearerAuth: []
@@ -3059,7 +3061,7 @@ paths:
     get:
       operationId: getStockHistory
       summary: Riwayat stok produk
-      description: Setiap perubahan mencatat tipe, jumlah, sebelum/sesudah, pelaku, waktu, ref order (PRD-05). Immutable (BC-33).
+      description: Setiap perubahan mencatat tipe, jumlah, sebelum/sesudah (stok outlet), pelaku, waktu, ref order, dan outlet (PRD-05). Immutable (BC-33). OWNER bisa filter `outletId` (kosong = semua outlet); CASHIER hanya riwayat outlet penempatannya.
       tags: [POS - Stock]
       security:
         - bearerAuth: []
@@ -3069,6 +3071,7 @@ paths:
           description: "ID produk (UUID)."
           required: true
           schema: { type: string, format: uuid }
+        - $ref: './openapi/components/parameters.yaml#/OutletIdParam'
         - $ref: './openapi/components/parameters.yaml#/PageParam'
         - $ref: './openapi/components/parameters.yaml#/SizeParam'
       responses:
@@ -3096,10 +3099,12 @@ paths:
     get:
       operationId: listLowStock
       summary: Produk stok menipis
-      description: Produk dengan stok ≤ ambang minimum (PRD-06).
+      description: Produk dengan stok outlet ≤ ambang minimum, satu baris per produk per outlet (PRD-06). OWNER tanpa `outletId` = semua outlet aktif; dengan `outletId` = outlet itu. CASHIER hanya outlet penempatannya.
       tags: [POS - Stock]
       security:
         - bearerAuth: []
+      parameters:
+        - $ref: './openapi/components/parameters.yaml#/OutletIdParam'
       responses:
         '200':
           description: Daftar stok menipis.
@@ -3368,7 +3373,7 @@ paths:
     post:
       operationId: validateCart
       summary: Validasi keranjang
-      description: Ambil harga/stok terkini; tolak bila berubah; stok = stok − reservasi QRIS PENDING (POS-02/03). Stok bersama semua outlet (BC-51). OWNER boleh kirim `outletId`; CASHIER memakai outlet dari token.
+      description: Ambil harga/stok terkini; tolak bila berubah; stok = stok outlet − reservasi QRIS PENDING (POS-02/03). Stok dihitung per outlet, stok outlet lain tidak ikut dihitung. OWNER boleh kirim `outletId`; CASHIER memakai outlet dari token.
       tags: [POS - Orders]
       security:
         - bearerAuth: []

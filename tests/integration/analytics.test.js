@@ -161,7 +161,7 @@ describe('M6 Analytics (integrasi)', { skip: !infraReady && 'Oracle/Redis tidak 
     const csv = await api(owner.token).get(`/analytics/revenue/export?month=${month}&format=csv`);
     assert.equal(csv.status, 200);
     assert.match(csv.text, /Total Penerimaan \(Rp\),5000\r\n/);
-    assert.match(csv.text, /POS Kasir,5000,1/);
+    assert.match(csv.text, /POS Kasir,5000,0,5000,1\r\n/); // Bruto, MDR, Dana Bersih, Transaksi
   });
 
   it('GET /analytics/revenue & busy-hours: filter dateFrom/dateTo + isi 0 untuk hari kosong', async () => {

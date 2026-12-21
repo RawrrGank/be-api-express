@@ -75,8 +75,8 @@ export const listHistory = async (authUser, outletId, { page, size }) => {
 
 export const listEligibleAccounts = async (authUser) => {
   const merchantId = await requireMerchantId(authUser);
+  // nikHash boleh null (merchant lama tanpa NIK di pengajuan): rekening nasabah yang sama tetap bisa dipilih.
   const nikHash = await repo.findOwnerNikHash(merchantId);
-  if (!nikHash) return [];
   const [accounts, refs] = await Promise.all([
     repo.listEligibleAccounts(merchantId, nikHash),
     repo.listOutletAccountRefs(merchantId),
@@ -91,13 +91,18 @@ export const listEligibleAccounts = async (authUser) => {
 
 // ---------------- Validasi rekening (OUT-05) ----------------
 
-/** Rekening harus terdaftar, aktif, ber-NIK sama dengan OWNER, dan tak dipakai merchant lain (BC-45). */
+/**
+ * Rekening harus terdaftar, aktif, milik OWNER (BC-03), dan tak dipakai merchant lain (BC-45). Boleh sudah dipakai
+ * outlet lain di merchant yang sama. Milik OWNER = NIK sama; rekening lama tanpa NIK cukup milik nasabah yang
+ * rekeningnya sudah terpasang di merchant ini (NIK berbeda tetap ditolak).
+ */
 const assertEligibleAccount = async (merchantId, accountId, nikHash, conn) => {
   const acc = await repo.findAccountForValidation(merchantId, accountId, conn);
   if (!acc) throw AppError.validation(null, 'Nomor rekening tidak terdaftar di wondr', ErrorCode.BANK_ACCOUNT_NOT_FOUND);
   if (acc.usedByOther)
     throw AppError.conflict(ErrorCode.BANK_ACCOUNT_ALREADY_LINKED, 'Rekening sudah dipakai merchant lain');
-  if (acc.status !== SimAccountStatus.ACTIVE || !acc.userActive || !nikHash || acc.nikHash !== nikHash)
+  const ownedByOwner = acc.nikHash ? Boolean(nikHash) && acc.nikHash === nikHash : acc.sameNasabah;
+  if (acc.status !== SimAccountStatus.ACTIVE || !acc.userActive || !ownedByOwner)
     throw AppError.validation(
       null,
       'Rekening harus aktif dan atas nama pemilik merchant (NIK sama)',

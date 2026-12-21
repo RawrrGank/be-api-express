@@ -831,6 +831,7 @@ paths:
       summary: Rekening yang bisa dipilih untuk outlet
       description: >-
         Rekening simulasi ACTIVE milik nasabah aktif dengan NIK sama dengan NIK OWNER dan belum dipakai merchant lain (OUT-05).
+        Rekening lama yang belum punya NIK ikut tampil bila milik nasabah yang rekeningnya sudah terpasang di merchant ini.
         Termasking, tanpa saldo. Beberapa outlet boleh memakai rekening yang sama (`usedByOutlets`). Hanya OWNER.
       tags: [Outlets]
       security:

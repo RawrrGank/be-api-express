@@ -19,6 +19,8 @@ export const toPayment = (p, mdr = null) => ({
   orderId: p.orderId ?? null,
   referenceNo: p.referenceNo ?? null,
   partnerReferenceNo: p.partnerReferenceNo ?? null,
+  // Hanya QRIS yang masih bisa dibayar, agar QR bisa dibuka ulang dari perangkat/sesi lain (QR-03).
+  qrString: p.method === 'QRIS' && p.status === 'PENDING' ? (p.qrString ?? null) : null,
   validityPeriod: iso(p.validityPeriod),
   mdr: toMdr(mdr),
   outlet: outletRef(p),

@@ -810,6 +810,7 @@ Payment:
     orderId: { type: [string, 'null'], format: uuid, description: 'Terisi bila source=POS.' }
     referenceNo: { type: [string, 'null'], description: 'Dari penyedia (BC-36).' }
     partnerReferenceNo: { type: [string, 'null'], description: 'QRIS dinamis, tag 62 (BC-36).' }
+    qrString: { type: [string, 'null'], description: 'QRIS dinamis; hanya terisi bila method=QRIS dan status=PENDING agar QR bisa dibuka ulang dari perangkat lain.' }
     validityPeriod: { type: [string, 'null'], format: date-time }
     mdr: { $ref: '#/MdrEstimate' }
     createdAt: { type: string, format: date-time }

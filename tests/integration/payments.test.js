@@ -219,12 +219,22 @@ describe('M3 Pembayaran & QRIS (integrasi)', { skip: !infraReady && 'Oracle/Redi
       assert.equal(res.body.error.code, 'MERCHANT_SUSPENDED');
     });
 
+    it('GET /payments/{id} PENDING mengembalikan qrString + validityPeriod (buka ulang dari perangkat lain)', async () => {
+      const owner = await merchantOwner();
+      const qr = await createDynamic(owner);
+      const res = await api(owner.token).get(`/payments/${qr.paymentId}`);
+      assert.equal(res.status, 200);
+      assert.equal(res.body.data.qrString, qr.qrString);
+      assert.equal(res.body.data.validityPeriod, qr.validityPeriod);
+    });
+
     it('batalkan PENDING → CANCELLED; ulang → 409', async () => {
       const owner = await merchantOwner();
       const qr = await createDynamic(owner);
       const res = await api(owner.token).post(`/payments/${qr.paymentId}/cancel`);
       assert.equal(res.status, 200);
       assert.equal(res.body.data.status, 'CANCELLED');
+      assert.equal(res.body.data.qrString, null);
       const again = await api(owner.token).post(`/payments/${qr.paymentId}/cancel`);
       assert.equal(again.status, 409);
       assert.equal(again.body.error.code, 'INVALID_STATUS_TRANSITION');

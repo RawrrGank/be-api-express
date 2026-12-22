@@ -7738,6 +7738,11 @@ components:
             - string
             - 'null'
           description: QRIS dinamis, tag 62 (BC-36).
+        qrString:
+          type:
+            - string
+            - 'null'
+          description: QRIS dinamis; hanya terisi bila method=QRIS dan status=PENDING agar QR bisa dibuka ulang dari perangkat lain.
         validityPeriod:
           type:
             - string

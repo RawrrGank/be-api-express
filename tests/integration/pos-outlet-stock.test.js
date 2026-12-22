@@ -254,6 +254,32 @@ describe('Katalog & stok per outlet (integrasi)', { skip: !infraReady && 'Oracle
     assert.equal(history.body.data.filter((item) => item.type === 'ADJUSTMENT').length, 1);
   });
 
+  it('tambah produk ke beberapa outlet sekaligus (outletIds): satu baris per outlet, stok awal sama, independen', async () => {
+    const { owner, outletA, outletB, categoryA } = await merchantWithTwoOutlets();
+    const res = await api(owner.token)
+      .post('/pos/products')
+      .send({ categoryId: categoryA, name: `Multi ${uniq()}`, sellPrice: 15_000, unit: 'pcs', initialStock: 5, outletIds: [outletA, outletB] });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    assert.equal(res.body.data.outletId, outletA, 'respons = produk pertama (outlet A)');
+
+    const inA = await listProducts(owner.token, outletA, { active: true });
+    const inB = await listProducts(owner.token, outletB, { active: true });
+    const a = inA.find((p) => p.name === res.body.data.name);
+    const b = inB.find((p) => p.name === res.body.data.name);
+    assert.ok(a && b, 'produk ada di kedua outlet');
+    assert.notEqual(a.id, b.id, 'baris berbeda per outlet');
+    assert.equal(await stockAt(owner.token, a.id), 5);
+    assert.equal(await stockAt(owner.token, b.id), 5, 'stok awal sama ke semua outlet');
+
+    // Kategori ikut dibuat di outlet B (dari nama kategori outlet A).
+    const catsB = await api(owner.token).get(`/pos/categories?outletId=${outletB}`);
+    assert.equal(catsB.body.data.length, 1, 'kategori dibuat di outlet B');
+
+    // Independen: ubah harga di A tidak mengubah B.
+    await api(owner.token).patch(`/pos/products/${a.id}`).send({ sellPrice: 99_000 });
+    assert.equal((await api(owner.token).get(`/pos/products/${b.id}`)).body.data.sellPrice, 15_000);
+  });
+
   it('salin katalog (reset) dari outlet lain: independen, menjaga riwayat; OWNER only', async () => {
     const { owner, outletA, outletB, categoryA } = await merchantWithTwoOutlets();
     const source = await createProduct(owner.token, categoryA, { initialStock: 5, sellPrice: 12_000 });

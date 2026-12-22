@@ -200,42 +200,52 @@ const ensureCategory = async (merchantId, categoryId, conn, outletId) => {
   if (!category || category.outletId !== outletId) throw categoryNotFound();
 };
 
-/** Buat produk di `outletId`; stok awal (bila ada) masuk ke outlet itu. */
-const insertProduct = async (merchantId, values, actorId, outletId) => {
+/** Insert satu baris produk + stok awal (bila ada) di `outletId`, dalam transaksi luar `conn`. */
+const insertProductRow = async (conn, { merchantId, outletId, actorId, ...values }) => {
   const id = randomUUID();
   const unlimitedStock = values.unlimitedStock ?? false;
   const initialStock = unlimitedStock ? 0 : (values.initialStock ?? 0);
-  await withTransaction(async (conn) => {
-    await ensureCategory(merchantId, values.categoryId, conn, outletId);
-    await repo.insertProduct({
-      id,
-      merchantId,
-      outletId,
-      ...values,
-      unlimitedStock,
-      minStockThreshold: unlimitedStock ? null : values.minStockThreshold,
-    }, conn);
-    if (initialStock > 0) {
-      await repo.lockOutletStocks(merchantId, outletId, [id], conn);
-      await repo.setOutletStock(outletId, id, initialStock, conn);
-      await repo.insertStockHistory(
-        {
-          id: randomUUID(),
-          productId: id,
-          merchantId,
-          type: 'IN',
-          quantity: initialStock,
-          stockBefore: 0,
-          stockAfter: initialStock,
-          actor: actorId,
-          note: 'Stok awal',
-          outletId,
-        },
-        conn,
-      );
-    }
-  });
+  await repo.insertProduct({
+    id,
+    merchantId,
+    outletId,
+    ...values,
+    unlimitedStock,
+    minStockThreshold: unlimitedStock ? null : values.minStockThreshold,
+  }, conn);
+  if (initialStock > 0) {
+    await repo.lockOutletStocks(merchantId, outletId, [id], conn);
+    await repo.setOutletStock(outletId, id, initialStock, conn);
+    await repo.insertStockHistory(
+      { id: randomUUID(), productId: id, merchantId, type: 'IN', quantity: initialStock, stockBefore: 0, stockAfter: initialStock, actor: actorId, note: 'Stok awal', outletId },
+      conn,
+    );
+  }
   return id;
+};
+
+/** Buat produk di `outletId`; stok awal masuk ke outlet itu. Dipakai impor CSV (kategori wajib sudah ada). */
+const insertProduct = async (merchantId, values, actorId, outletId) =>
+  withTransaction(async (conn) => {
+    await ensureCategory(merchantId, values.categoryId, conn, outletId);
+    return insertProductRow(conn, { merchantId, outletId, actorId, ...values });
+  });
+
+/** Kategori outlet berdasarkan nama; buat bila belum ada (tambah produk ke beberapa outlet, PRD-11). */
+const findOrCreateCategory = async (merchantId, outletId, name, conn) => {
+  const existing = await repo.findCategoryByName(outletId, name, conn);
+  if (existing) return existing.id;
+  const id = randomUUID();
+  try {
+    await repo.insertCategory({ id, merchantId, outletId, name }, conn);
+    return id;
+  } catch (err) {
+    if (isUniqueViolation(err, 'UX_CATEGORIES_OUTLET_NAME')) {
+      const again = await repo.findCategoryByName(outletId, name, conn);
+      if (again) return again.id;
+    }
+    throw err;
+  }
 };
 
 const productUniqueError = (err) => {
@@ -246,12 +256,30 @@ const productUniqueError = (err) => {
   return null;
 };
 
-export const createProduct = async (user, { outletId: requestedOutletId, ...body }) => {
+/**
+ * Tambah produk. `outletIds` (opsional) menempatkan produk ke beberapa outlet sekaligus (PRD-11): satu baris per
+ * outlet, stok awal SAMA ke semua, kategori dicari/dibuat per outlet berdasarkan nama. Tanpa `outletIds` = satu
+ * outlet (`outletId`/outlet utama). Semua dalam satu transaksi; mengembalikan produk pertama yang dibuat.
+ */
+export const createProduct = async (user, { outletId: requestedOutletId, outletIds, categoryId, ...body }) => {
   const merchantId = merchantIdFrom(user);
-  const outletId = await stockOutletId(user, requestedOutletId);
+  const targets = outletIds?.length
+    ? await Promise.all([...new Set(outletIds)].map((o) => resolveOutletId(user, o, null, { requireActive: false })))
+    : [await stockOutletId(user, requestedOutletId)];
   try {
-    const id = await insertProduct(merchantId, body, user.userId, outletId);
-    return getProductView(user, id);
+    const firstId = await withTransaction(async (conn) => {
+      // categoryId dibuat FE di salah satu outlet terpilih; sebarkan ke outlet lain berdasarkan namanya.
+      const srcCat = await repo.findCategory(merchantId, categoryId, conn);
+      if (!srcCat) throw categoryNotFound();
+      let first;
+      for (const outletId of targets) {
+        const outletCategoryId = await findOrCreateCategory(merchantId, outletId, srcCat.name, conn);
+        const id = await insertProductRow(conn, { merchantId, outletId, actorId: user.userId, ...body, categoryId: outletCategoryId });
+        first ??= id;
+      }
+      return first;
+    });
+    return getProductView(user, firstId);
   } catch (err) {
     const mapped = productUniqueError(err);
     if (mapped) throw mapped;

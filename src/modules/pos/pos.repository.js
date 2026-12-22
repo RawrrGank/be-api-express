@@ -115,6 +115,16 @@ export const insertCategory = async ({ id, merchantId, outletId, name }, conn) =
   );
 };
 
+/** Kategori satu outlet berdasarkan nama (untuk sebar produk ke beberapa outlet / salin katalog, PRD-11). */
+export const findCategoryByName = async (outletId, name, conn) => {
+  const { rows } = await exec(
+    conn,
+    `SELECT ${CATEGORY_COLUMNS} FROM categories c WHERE c.outlet_id = :outletId AND c.name = :name`,
+    { outletId, name },
+  );
+  return toCategoryRow(rows[0]) ?? null;
+};
+
 export const updateCategory = async ({ merchantId, categoryId, name }, conn) => {
   const { rowsAffected } = await exec(
     conn,

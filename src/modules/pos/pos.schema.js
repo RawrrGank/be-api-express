@@ -25,8 +25,10 @@ export const productBody = z.strictObject({
   unlimitedStock: z.boolean().default(false),
   initialStock: z.number().int().min(0).max(9_999_999_999).optional(),
   minStockThreshold: z.number().int().min(0).max(9_999_999_999).optional(),
-  // Outlet tujuan stok awal (OWNER); kosong = outlet utama.
+  // Outlet pemilik produk (OWNER); kosong = outlet utama. Katalog per outlet (PRD-11).
   outletId: uuid.optional(),
+  // Tempatkan produk ke beberapa outlet sekaligus (satu baris per outlet, stok awal sama). Mengalahkan outletId.
+  outletIds: z.array(uuid).min(1).max(10).optional(),
 });
 
 export const productIdParams = z.strictObject({ productId: uuid });

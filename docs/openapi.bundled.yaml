@@ -2696,6 +2696,54 @@ paths:
           $ref: '#/components/responses/ValidationError'
         '500':
           $ref: '#/components/responses/InternalError'
+  /qris/cpm:
+    post:
+      operationId: createCpmPayment
+      summary: QRIS CPM (merchant memindai QR pelanggan)
+      description: 'OWNER/CASHIER memindai QR pelanggan (CPM, QR-16) → backend mengirim `qrContent` ke penyedia (SNAP qr-cpm-payment, Service Code 60) dan mengembalikan hasil sinkron. Membuat `Payment` (source=TERIMA_PEMBAYARAN, qrMode=CPM, tanpa order & tanpa qrString): penyedia balas `00` → SUCCESS; `06` → FAILED; `03` → PENDING (dituntaskan job qr-cpm-query). Penyedia timeout/tak dapat dihubungi → tetap PENDING (hindari dobel debit). Nominal melebihi batas CPM → 422. CASHIER dikunci ke outlet penempatannya (klaim JWT menang atas `outletId`). Tidak ada webhook callback untuk CPM.'
+      tags:
+        - QRIS
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CpmPaymentRequest'
+      responses:
+        '201':
+          description: Transaksi CPM dibuat (status final SUCCESS/PENDING/FAILED pada data).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Location:
+              $ref: '#/components/headers/Location'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Payment'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /payments:
     get:
       operationId: listPayments
@@ -7617,13 +7665,14 @@ components:
           description: Outlet penerima (BC-48). Kosong = outlet utama. Outlet INACTIVE → 409 OUTLET_INACTIVE.
     PaymentStatus:
       type: string
-      description: 'REKONSILIASI: boilerplate `{PENDING,SUCCESS,FAILED,EXPIRED}` → PRD (BC-40). `FAILED` dibuang (callback gagal QR-15 = log-only, bukan status). Hanya SUCCESS dihitung di dashboard/analitik/mutasi default.'
+      description: Status pembayaran internal (BC-40). `FAILED` khusus QRIS CPM yang ditolak penyedia / kedaluwarsa (QR-16) — pada MPM, callback gagal (QR-15) tetap log-only, bukan status. Hanya SUCCESS dihitung di dashboard/analitik/mutasi default.
       enum:
         - PENDING
         - SUCCESS
         - EXPIRED
         - CANCELLED
         - NEEDS_REVIEW
+        - FAILED
     DynamicQris:
       type: object
       required:
@@ -7651,6 +7700,28 @@ components:
           type: string
         outlet:
           $ref: '#/components/schemas/OutletRef'
+    CpmPaymentRequest:
+      type: object
+      required:
+        - amount
+        - qrContent
+      additionalProperties: false
+      properties:
+        amount:
+          type: integer
+          minimum: 1
+          maximum: 10000000
+          description: Nominal rupiah bulat (BC-15/37). Batas CPM per transaksi diterapkan server (QR-16).
+        qrContent:
+          type: string
+          maxLength: 512
+          description: String QR pelanggan hasil scan (CPM, kredensial sekali pakai). Tidak pernah dipersist.
+        note:
+          type: string
+        outletId:
+          type: string
+          format: uuid
+          description: Outlet penerima (BC-48). Kosong = outlet utama. CASHIER dikunci ke outlet penempatannya (klaim JWT menang).
     PaymentSource:
       type: string
       description: 'REKONSILIASI (baru): sumber pembayaran (BC-12/13). STATIC_QRIS & TERIMA_PEMBAYARAN tidak pernah jadi order; POS menautkan pembayaran ke order.'
@@ -7664,31 +7735,12 @@ components:
       enum:
         - CASH
         - QRIS
-    PaymentListItem:
-      type: object
-      required:
-        - id
-        - source
-        - amount
-        - status
-        - createdAt
-      properties:
-        id:
-          type: string
-          format: uuid
-        source:
-          $ref: '#/components/schemas/PaymentSource'
-        method:
-          $ref: '#/components/schemas/PaymentMethod'
-        amount:
-          type: integer
-        status:
-          $ref: '#/components/schemas/PaymentStatus'
-        createdAt:
-          type: string
-          format: date-time
-        outlet:
-          $ref: '#/components/schemas/OutletRef'
+    QrMode:
+      type: string
+      description: 'Mode QRIS: MPM (merchant menampilkan QR) atau CPM (merchant memindai QR pelanggan, QR-16).'
+      enum:
+        - MPM
+        - CPM
     MdrEstimate:
       type: object
       properties:
@@ -7722,6 +7774,8 @@ components:
           description: Rupiah bulat (BC-15).
         status:
           $ref: '#/components/schemas/PaymentStatus'
+        qrMode:
+          $ref: '#/components/schemas/QrMode'
         orderId:
           type:
             - string
@@ -7764,6 +7818,31 @@ components:
             - 'null'
           format: uuid
           description: Settlement yang mencakup pembayaran ini; null = belum dicairkan (STL-02).
+        outlet:
+          $ref: '#/components/schemas/OutletRef'
+    PaymentListItem:
+      type: object
+      required:
+        - id
+        - source
+        - amount
+        - status
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        source:
+          $ref: '#/components/schemas/PaymentSource'
+        method:
+          $ref: '#/components/schemas/PaymentMethod'
+        amount:
+          type: integer
+        status:
+          $ref: '#/components/schemas/PaymentStatus'
+        createdAt:
+          type: string
+          format: date-time
         outlet:
           $ref: '#/components/schemas/OutletRef'
     InquiryResult:

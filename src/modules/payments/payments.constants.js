@@ -5,7 +5,8 @@ import { percentOfRupiah } from '../../utils/money.js';
 
 export const DYNAMIC_QRIS_TTL_SEC = 15 * 60; // QR-03, BC-16
 export const SNAP_STATUS_SUCCESS = '00'; // BC-40
-export const SNAP_STATUS_NO_CHANGE = '06'; // QR-15
+export const SNAP_STATUS_PENDING = '03'; // CPM menunggu konfirmasi penyedia (QR-16)
+export const SNAP_STATUS_NO_CHANGE = '06'; // QR-15 (MPM: log-only); untuk CPM '06' = gagal → FAILED (QR-16)
 
 /**
  * Estimasi MDR (QR-08): tarif dipilih dari nominal vs threshold dan berlaku untuk SELURUH nominal.

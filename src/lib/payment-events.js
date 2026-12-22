@@ -8,6 +8,7 @@ import { EventEmitter } from 'node:events';
  * 'payment.succeeded'  → { paymentId, merchantId, orderId, source, amount }
  * 'payment.expired'    → { paymentId, merchantId, orderId }
  * 'payment.cancelled'  → { paymentId, merchantId, orderId }
+ * 'payment.failed'     → { paymentId, merchantId, orderId }  (CPM ditolak penyedia / TTL habis, QR-16)
  * 'payment.needsReview'→ { paymentId, merchantId, relatedPaymentId, reason }
  */
 export const paymentEvents = new EventEmitter();

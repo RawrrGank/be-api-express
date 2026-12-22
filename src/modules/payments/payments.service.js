@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { PaymentMethod, PaymentSource, PaymentStatus as P, Role } from '../../constants/enums.js';
+import { env } from '../../config/env.js';
+import { PaymentMethod, PaymentSource, PaymentStatus as P, QrMode, Role } from '../../constants/enums.js';
 import { ErrorCode, FieldErrorCode } from '../../constants/error-codes.js';
 import { withTransaction } from '../../lib/oracle.js';
 import { emitPaymentEvent } from '../../lib/payment-events.js';
-import { inquiryPayment, isProviderConfigured, ProviderError } from '../../lib/qris-provider.js';
+import { cpmPayment, cpmQuery, inquiryPayment, isProviderConfigured, ProviderError } from '../../lib/qris-provider.js';
 import { AppError } from '../../utils/app-error.js';
 import { earliestFilterDate } from '../../utils/datetime.js';
 import { parseSnapAmount } from '../../utils/money.js';
@@ -18,6 +19,8 @@ import {
   DYNAMIC_QRIS_TTL_SEC,
   generatePartnerReferenceNo,
   paidWithinValidity,
+  SNAP_STATUS_NO_CHANGE,
+  SNAP_STATUS_PENDING,
   SNAP_STATUS_SUCCESS,
   wibDate,
 } from './payments.constants.js';
@@ -80,6 +83,18 @@ const assertAmountWithinLimits = async (amount, field = 'amount') => {
     ]);
   }
 };
+
+/** QR-16: batas nominal CPM per transaksi (selaras Livin', default Rp5jt). */
+const assertCpmAmount = (amount) => {
+  const max = env.qris.cpmMaxAmount;
+  if (amount > max) {
+    throw AppError.validation([
+      { field: 'amount', code: FieldErrorCode.TOO_LARGE, message: `Nominal QRIS CPM maksimal Rp${max.toLocaleString('id-ID')}` },
+    ]);
+  }
+};
+
+const isoOrNull = (t) => (t ? new Date(t).toISOString() : null);
 
 // ---------------- Pembuatan pembayaran ----------------
 
@@ -147,6 +162,127 @@ export const createDynamicQris = async (authUser, { amount, note, outletId }) =>
     notes: note ?? null,
   });
   return toDynamicQris(await repo.findPaymentById(id));
+};
+
+// ---------------- QRIS CPM (QR-16) ----------------
+
+/** Sisipkan transaksi CPM PENDING (tanpa qrString / validityPeriod — bukan QR yang merchant tampilkan). */
+const insertCpmPending = async ({ merchant, amount, createdBy, notes }) => {
+  for (let attempt = 1; ; attempt += 1) {
+    const id = randomUUID();
+    const partnerReferenceNo = generatePartnerReferenceNo();
+    try {
+      await repo.insertPayment({
+        id,
+        merchantId: merchant.merchantId,
+        outletId: merchant.outletId,
+        source: PaymentSource.TERIMA_PEMBAYARAN,
+        method: PaymentMethod.QRIS,
+        amount,
+        status: P.PENDING,
+        qrMode: QrMode.CPM,
+        partnerReferenceNo,
+        notes,
+        createdBy,
+      });
+      return id;
+    } catch (err) {
+      if (isUniqueViolation(err, 'UX_PAYMENTS_PARTNERREF') && attempt < MAX_REF_ATTEMPTS) continue;
+      throw err;
+    }
+  }
+};
+
+/**
+ * Terapkan hasil penyedia CPM pada transaksi PENDING terkunci:
+ *  00 → SUCCESS (reuse settleSuccess: MDR & order); 06 atau failByTtl → FAILED; selain itu tetap PENDING.
+ * @returns {Promise<{ outcome: string|null, event: object|null }>}
+ */
+const commitCpmResult = async (conn, locked, result, failByTtl) => {
+  if (result?.status === SNAP_STATUS_SUCCESS) {
+    const event = await settleSuccess(conn, locked, {
+      referenceNo: result.referenceNo,
+      paidAtIso: isoOrNull(result.paidTime),
+      issuerName: result.issuerName,
+      issuerRrn: result.issuerRrn,
+      fromCallback: false,
+    });
+    return { outcome: P.SUCCESS, event };
+  }
+  if (result?.status === SNAP_STATUS_NO_CHANGE || failByTtl) {
+    const changed = await repo.markPaymentFailed(locked.id, conn);
+    return {
+      outcome: changed ? P.FAILED : null,
+      event: changed ? ['payment.failed', { paymentId: locked.id, merchantId: locked.merchantId, orderId: locked.orderId }] : null,
+    };
+  }
+  return { outcome: P.PENDING, event: null };
+};
+
+/** Terapkan hasil CPM dalam transaksi (baris dikunci & dicek ulang). failByTtl hanya dipakai job. */
+const applyCpm = async (paymentId, result, { failByTtl = false } = {}) => {
+  const { outcome, event } = await withTransaction(async (conn) => {
+    const locked = await repo.findPaymentById(paymentId, conn, { forUpdate: true });
+    if (!locked || locked.status !== P.PENDING) return { outcome: locked?.status ?? null, event: null };
+    return commitCpmResult(conn, locked, result, failByTtl);
+  });
+  emitAll([event]);
+  return outcome;
+};
+
+/**
+ * POST /qris/cpm (QR-16): kasir memindai QR pelanggan → backend kirim ke penyedia (CPM, SC 60).
+ * Hasil sinkron: 00 → SUCCESS; 06 → FAILED; 03 → poll qr-cpm-query singkat lalu PENDING (job menuntaskan).
+ * Penyedia timeout/upstream = hasil tak pasti → tetap PENDING (hindari dobel debit). outletId kosong = outlet utama.
+ */
+export const createCpmPayment = async (authUser, { amount, qrContent, note, outletId }) => {
+  // Penyedia wajib ada untuk CPM (panggilan sinkron); 503 lebih dulu agar tak menyisakan baris PENDING yatim.
+  if (!isProviderConfigured()) throw new AppError(503, ErrorCode.SERVICE_UNAVAILABLE, 'Penyedia QRIS belum dikonfigurasi');
+  const merchantId = await requireMerchantId(authUser);
+  // CASHIER dikunci ke outlet penempatannya (klaim JWT menang atas outletId request, sama seperti QRIS statis).
+  if (authUser.role === Role.CASHIER) {
+    if (!authUser.outletId) throw AppError.forbidden('Outlet kasir tidak ditemukan', ErrorCode.OUTLET_INACTIVE);
+    outletId = authUser.outletId;
+  }
+  const merchant = outletId
+    ? await qrisRepo.findOutletQrisForMerchant(merchantId, outletId)
+    : await qrisRepo.findMerchantQrisById(merchantId);
+  if (!merchant) {
+    throw outletId
+      ? AppError.notFound('Outlet tidak ditemukan', ErrorCode.OUTLET_NOT_FOUND)
+      : AppError.notFound('QRIS merchant belum tersedia');
+  }
+  if (merchant.outletStatus !== 'ACTIVE') throw AppError.conflict(ErrorCode.OUTLET_INACTIVE, 'Outlet sedang nonaktif');
+  await assertAmountWithinLimits(amount);
+  assertCpmAmount(amount);
+
+  const id = await insertCpmPending({ merchant, amount, createdBy: authUser.userId, notes: note ?? null });
+  const payment = await repo.findPaymentById(id);
+
+  let result;
+  try {
+    result = await cpmPayment({ partnerReferenceNo: payment.partnerReferenceNo, qrContent, amount, merchantId: merchant.nmid });
+  } catch {
+    // Timeout/upstream: biarkan PENDING; job akan query ulang & menuntaskan (QR-16).
+    const stuck = await repo.findPaymentById(id);
+    return toPayment(stuck, await mdrOfPayment(stuck));
+  }
+
+  // 03 pending → poll qr-cpm-query beberapa kali (shortcut: tanpa jeda; naikkan ke polling berjeda bila penyedia
+  // nyata butuh waktu settle). Query gagal = hasil tak pasti → berhenti, biarkan PENDING.
+  let attempts = env.qris.cpmSyncPollAttempts;
+  while (result.status === SNAP_STATUS_PENDING && attempts > 0) {
+    try {
+      result = await cpmQuery({ partnerReferenceNo: payment.partnerReferenceNo, referenceNo: result.referenceNo });
+    } catch {
+      break;
+    }
+    attempts -= 1;
+  }
+
+  await applyCpm(id, result);
+  const fresh = await repo.findPaymentById(id);
+  return toPayment(fresh, await mdrOfPayment(fresh));
 };
 
 /**
@@ -446,6 +582,38 @@ export const expireDuePayments = async () => {
   for (const id of await repo.findExpiredPendingIds()) {
     const outcome = await expireOne(id);
     if (outcome) counts[outcome] += 1;
+  }
+  return counts;
+};
+
+/**
+ * Tuntaskan satu transaksi CPM PENDING (QR-16): query penyedia; 00 → SUCCESS, 06 → FAILED,
+ * masih pending tapi umur > CPM_PENDING_TTL_SEC → FAILED (CPM tak punya validityPeriod).
+ * @returns {Promise<'SUCCESS'|'FAILED'|null>}
+ */
+export const finalizeCpmOne = async (paymentId) => {
+  const payment = await repo.findPaymentById(paymentId);
+  if (!payment || payment.status !== P.PENDING || payment.qrMode !== QrMode.CPM) return null;
+
+  let result = null;
+  if (isProviderConfigured()) {
+    try {
+      result = await cpmQuery({ partnerReferenceNo: payment.partnerReferenceNo, referenceNo: payment.referenceNo });
+    } catch (err) {
+      console.error(`[job:qris-cpm] query ${payment.id} gagal: ${err.message}`);
+    }
+  }
+  // TTL hanya boleh menggagalkan bila penyedia terjangkau & masih pending (result non-null). Penyedia tak terjangkau →
+  // biarkan PENDING (hindari FAILED palsu atas pembayaran yang mungkin sudah terdebit; tak ada callback penyelamat di CPM).
+  const expired = (Date.now() - Date.parse(payment.createdAt)) / 1000 >= env.qris.cpmPendingTtlSec;
+  return applyCpm(paymentId, result ?? { status: '' }, { failByTtl: result != null && expired });
+};
+
+export const finalizeDueCpmPayments = async () => {
+  const counts = { SUCCESS: 0, FAILED: 0 };
+  for (const id of await repo.findPendingCpmIds()) {
+    const outcome = await finalizeCpmOne(id);
+    if (outcome && counts[outcome] != null) counts[outcome] += 1;
   }
   return counts;
 };

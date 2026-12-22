@@ -8,7 +8,7 @@ import { exec, isoUtc, NOW_UTC, utcParam } from '../../utils/sql.js';
  */
 
 const PAYMENT_COLUMNS = `
-  p.id, p.merchant_id, p.outlet_id, p.order_id, p.source, p.method, p.amount, p.status, p.reference_no, p.partner_reference_no,
+  p.id, p.merchant_id, p.outlet_id, p.order_id, p.source, p.method, p.amount, p.status, p.qr_mode, p.reference_no, p.partner_reference_no,
   p.qr_string, p.mdr_rate, p.mdr_amount, p.net_amount, p.notes, p.issuer_name, p.issuer_rrn, p.related_payment_id,
   p.created_by, p.settlement_id, o.code AS outlet_code, o.name AS outlet_name,
   ${isoUtc('p.validity_period')} AS validity_period,
@@ -32,6 +32,7 @@ const toPayment = (r) =>
     method: r.METHOD,
     amount: r.AMOUNT,
     status: r.STATUS,
+    qrMode: r.QR_MODE,
     referenceNo: r.REFERENCE_NO,
     partnerReferenceNo: r.PARTNER_REFERENCE_NO,
     qrString: r.QR_STRING,
@@ -95,10 +96,10 @@ export const findPaymentsByReferenceNo = async (merchantId, referenceNo, conn) =
 export const insertPayment = async (p, conn) => {
   await exec(
     conn,
-    `INSERT INTO payments (id, merchant_id, outlet_id, order_id, source, method, amount, status, reference_no, partner_reference_no,
+    `INSERT INTO payments (id, merchant_id, outlet_id, order_id, source, method, amount, status, qr_mode, reference_no, partner_reference_no,
        qr_string, validity_period, mdr_rate, mdr_amount, net_amount, notes, issuer_name, issuer_rrn, related_payment_id,
        created_by, completed_at, callback_received_at, paid_at)
-     VALUES (:id, :merchantId, :outletId, :orderId, :source, :method, :amount, :status, :referenceNo, :partnerReferenceNo,
+     VALUES (:id, :merchantId, :outletId, :orderId, :source, :method, :amount, :status, :qrMode, :referenceNo, :partnerReferenceNo,
        :qrString,
        CASE WHEN :validitySec IS NULL THEN NULL ELSE ${NOW_UTC} + NUMTODSINTERVAL(:validitySec, 'SECOND') END,
        :mdrRate, :mdrAmount, :netAmount, :notes, :issuerName, :issuerRrn, :relatedPaymentId, :createdBy,
@@ -114,6 +115,7 @@ export const insertPayment = async (p, conn) => {
       method: p.method,
       amount: p.amount,
       status: p.status,
+      qrMode: p.qrMode ?? 'MPM',
       referenceNo: p.referenceNo ?? null,
       partnerReferenceNo: p.partnerReferenceNo ?? null,
       qrString: p.qrString ?? null,
@@ -168,6 +170,16 @@ export const markPaymentClosed = async (id, status, conn) => {
   return rowsAffected === 1;
 };
 
+/** PENDING → FAILED (CPM ditolak penyedia / TTL habis, QR-16). true bila berubah. */
+export const markPaymentFailed = async (id, conn) => {
+  const { rowsAffected } = await exec(
+    conn,
+    `UPDATE payments SET status = 'FAILED', completed_at = ${NOW_UTC} WHERE id = :id AND status = 'PENDING'`,
+    { id },
+  );
+  return rowsAffected === 1;
+};
+
 /** BC-34: order QRIS ikut berubah dalam transaksi yang sama (PENDING → PAID/EXPIRED/CANCELLED). */
 export const updateLinkedOrderStatus = async (orderId, status, conn) => {
   const { rowsAffected } = await exec(
@@ -214,8 +226,18 @@ export const listPayments = async ({ merchantId, outletId, source, status, fromI
 /** QR dinamis PENDING yang lewat validityPeriod (QR-06). */
 export const findExpiredPendingIds = async (limit = 200) => {
   const { rows } = await query(
-    `SELECT id FROM payments WHERE status = 'PENDING' AND validity_period <= ${NOW_UTC}
+    `SELECT id FROM payments WHERE status = 'PENDING' AND qr_mode = 'MPM' AND validity_period <= ${NOW_UTC}
      ORDER BY validity_period FETCH FIRST :limit ROWS ONLY`,
+    { limit },
+  );
+  return rows.map((r) => r.ID);
+};
+
+/** Transaksi CPM PENDING yang perlu dituntaskan job (QR-16: query penyedia / FAILED bila TTL habis). */
+export const findPendingCpmIds = async (limit = 200) => {
+  const { rows } = await query(
+    `SELECT id FROM payments WHERE status = 'PENDING' AND qr_mode = 'CPM'
+     ORDER BY created_at FETCH FIRST :limit ROWS ONLY`,
     { limit },
   );
   return rows.map((r) => r.ID);

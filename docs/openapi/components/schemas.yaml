@@ -173,9 +173,15 @@ PaymentMethod:
 PaymentStatus:
   type: string
   description: >-
-    REKONSILIASI: boilerplate `{PENDING,SUCCESS,FAILED,EXPIRED}` → PRD (BC-40). `FAILED` dibuang
-    (callback gagal QR-15 = log-only, bukan status). Hanya SUCCESS dihitung di dashboard/analitik/mutasi default.
-  enum: [PENDING, SUCCESS, EXPIRED, CANCELLED, NEEDS_REVIEW]
+    Status pembayaran internal (BC-40). `FAILED` khusus QRIS CPM yang ditolak penyedia / kedaluwarsa (QR-16) —
+    pada MPM, callback gagal (QR-15) tetap log-only, bukan status. Hanya SUCCESS dihitung di
+    dashboard/analitik/mutasi default.
+  enum: [PENDING, SUCCESS, EXPIRED, CANCELLED, NEEDS_REVIEW, FAILED]
+
+QrMode:
+  type: string
+  description: 'Mode QRIS: MPM (merchant menampilkan QR) atau CPM (merchant memindai QR pelanggan, QR-16).'
+  enum: [MPM, CPM]
 
 StockMovementType:
   type: string
@@ -779,6 +785,19 @@ CreateDynamicQrisRequest:
       format: uuid
       description: 'Outlet penerima (BC-48). Kosong = outlet utama. Outlet INACTIVE → 409 OUTLET_INACTIVE.'
 
+CpmPaymentRequest:
+  type: object
+  required: [amount, qrContent]
+  additionalProperties: false
+  properties:
+    amount: { type: integer, minimum: 1, maximum: 10000000, description: 'Nominal rupiah bulat (BC-15/37). Batas CPM per transaksi diterapkan server (QR-16).' }
+    qrContent: { type: string, maxLength: 512, description: 'String QR pelanggan hasil scan (CPM, kredensial sekali pakai). Tidak pernah dipersist.' }
+    note: { type: string }
+    outletId:
+      type: string
+      format: uuid
+      description: 'Outlet penerima (BC-48). Kosong = outlet utama. CASHIER dikunci ke outlet penempatannya (klaim JWT menang).'
+
 DynamicQris:
   type: object
   required: [paymentId, qrString, amount, validityPeriod, status]
@@ -807,6 +826,7 @@ Payment:
     method: { $ref: '#/PaymentMethod' }
     amount: { type: integer, description: 'Rupiah bulat (BC-15).' }
     status: { $ref: '#/PaymentStatus' }
+    qrMode: { $ref: '#/QrMode' }
     orderId: { type: [string, 'null'], format: uuid, description: 'Terisi bila source=POS.' }
     referenceNo: { type: [string, 'null'], description: 'Dari penyedia (BC-36).' }
     partnerReferenceNo: { type: [string, 'null'], description: 'QRIS dinamis, tag 62 (BC-36).' }

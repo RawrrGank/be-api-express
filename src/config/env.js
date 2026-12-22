@@ -32,6 +32,11 @@ const schema = z.object({
   QRIS_PROVIDER_TIMEOUT_MS: z.coerce.number().int().positive().default(10000),
   // Job kedaluwarsa QRIS dinamis (QR-06): interval detik.
   QRIS_EXPIRY_JOB_INTERVAL_SEC: z.coerce.number().int().positive().default(60),
+  // QRIS CPM (QR-16): batas nominal per transaksi (selaras Livin' Rp5jt), TTL pending sebelum FAILED,
+  // dan jumlah poll qr-cpm-query singkat saat request bila penyedia balas pending (03).
+  CPM_MAX_AMOUNT: z.coerce.number().int().positive().default(5_000_000),
+  CPM_PENDING_TTL_SEC: z.coerce.number().int().positive().default(120),
+  CPM_SYNC_POLL_ATTEMPTS: z.coerce.number().int().nonnegative().default(3),
 
   // Settlement simulasi (STL-01): 5x sehari pada jam WIB berikut (HH:MM, dipisah koma) & interval cek job (detik).
   SETTLEMENT_WINDOWS_WIB: z
@@ -145,6 +150,9 @@ export const env = {
     providerBaseUrl: e.QRIS_PROVIDER_BASE_URL?.replace(/\/$/, ''),
     providerTimeoutMs: e.QRIS_PROVIDER_TIMEOUT_MS,
     expiryJobIntervalSec: e.QRIS_EXPIRY_JOB_INTERVAL_SEC,
+    cpmMaxAmount: e.CPM_MAX_AMOUNT,
+    cpmPendingTtlSec: e.CPM_PENDING_TTL_SEC,
+    cpmSyncPollAttempts: e.CPM_SYNC_POLL_ATTEMPTS,
   },
   settlement: {
     // Menit sejak 00:00 WIB, urut naik & unik, mis. [480, 660, 840, 1020, 1200].

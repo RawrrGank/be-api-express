@@ -61,6 +61,11 @@ Linter Apidog (Spectral `spectral:oas`) juga mewajibkan: `description` di setiap
       (`parameters.yaml#/OutletIdParam`) dan `outlet { id, code, name }` di pembayaran/order/settlement/kasir; login kasir +
       `outletCode`. Endpoint lama yang digantikan ditandai `deprecated: true`.
 
+- [x] B7 — Paket produk (M12, PRD v2.5 PRD-12): enum `ProductType`, `Product.productType`/`components[]`
+      (`BundleComponent`, `BundleComponentInput`), `OrderItem.components[]` (`OrderItemComponent`), `bundleSales[]` +
+      `productBreakdown[]` di `SalesReport`, `bundlesCopied`/`bundlesSkipped` di `CopyCatalogResult`, kode galat
+      `PRODUCT_USED_IN_BUNDLE`. Semua aditif; kode backend menyusul.
+
 > `.redocly.lint-ignore.yaml` meng-grandfather 2 peringatan: `operation-4xx-response` pada `/health`
 > (health check memang tak punya respons 4xx) dan `no-ambiguous-paths` pada `/outlets/changes/{changeId}`
 > (segmen literal berbeda dengan `/outlets/{outletId}/history`, jadi routing tetap tak ambigu).

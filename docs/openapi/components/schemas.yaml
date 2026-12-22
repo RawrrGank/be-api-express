@@ -184,6 +184,14 @@ StockMovementType:
     (reservasi QRIS dihitung via order PENDING, bukan baris history); `REFUND` ditambah.
   enum: [IN, SALE, ADJUSTMENT, RELEASE, REFUND]
 
+ProductType:
+  type: string
+  description: >-
+    Jenis produk (PRD-12, M12). SINGLE = produk satuan yang punya stok sendiri. BUNDLE = paket berisi ≥ 2 produk
+    SINGLE dari outlet yang sama; tidak punya stok sendiri, ketersediaannya diturunkan dari stok komponen (BC-54).
+    Ditetapkan saat create dan tidak bisa diubah.
+  enum: [SINGLE, BUNDLE]
+
 OtpPurpose:
   type: string
   description: >-
@@ -264,7 +272,9 @@ ErrorCode:
            OUTLET_NAME_ALREADY_USED, OUTLET_LIMIT_REACHED (maks 10, BC-47), LAST_ACTIVE_OUTLET (BC-47),
            OUTLET_HAS_PENDING_PAYMENTS (QR dinamis/order QRIS PENDING, OUT-06),
            OUTLET_INACTIVE (QR dinamis/checkout/penempatan kasir di outlet nonaktif, BC-50),
-           OUTLET_CHANGE_CONFLICT (data outlet berubah sejak permintaan OTP dibuat, OUT-07)
+           OUTLET_CHANGE_CONFLICT (data outlet berubah sejak permintaan OTP dibuat, OUT-07),
+           PRODUCT_USED_IN_BUNDLE (produk masih menjadi komponen paket: hapus ditolak bila dipakai paket mana pun,
+           nonaktif ditolak bila dipakai paket aktif; PRD-12, BC-55)
     - 413: FILE_TOO_LARGE
     - 415: UNSUPPORTED_MEDIA_TYPE (Content-Type request), UNSUPPORTED_FILE_TYPE (jenis berkas unggahan)
     - 422: VALIDATION_ERROR (+ details per-field), OTP_INVALID, OTP_EXPIRED, CASH_INSUFFICIENT,
@@ -335,6 +345,8 @@ ErrorCode:
     - OUTLET_INACTIVE
     - OUTLET_CHANGE_CONFLICT
     - BANK_ACCOUNT_NOT_OWNED
+    # --- M12 paket produk (PRD v2.5, PRD-12) ---
+    - PRODUCT_USED_IN_BUNDLE
 
 # =========================================================================
 # B1 — IDENTITAS & SIKLUS HIDUP
@@ -911,30 +923,72 @@ ProductImage:
 
 Product:
   type: object
-  required: [id, categoryId, name, sellPrice, active, unlimitedStock]
+  required: [id, categoryId, name, sellPrice, active, unlimitedStock, productType]
   properties:
     id: { type: string, format: uuid }
     outletId: { type: [string, 'null'], format: uuid, description: 'Outlet pemilik produk (katalog per outlet, PRD-11).' }
+    productType: { $ref: '#/ProductType' }
     categoryId: { type: string, format: uuid }
     name: { type: string, description: 'Unik per outlet di antara produk aktif (PRD-02, PRD-11).' }
     sku: { type: [string, 'null'], description: 'Opsional, unik per outlet bila diisi (PRD-02, PRD-11).' }
-    sellPrice: { type: integer, minimum: 1, description: 'Harga jual, min Rp1 (PRD-02).' }
-    costPrice: { type: [integer, 'null'], description: 'Harga modal, opsional (POS-11).' }
+    sellPrice: { type: integer, minimum: 1, description: 'Harga jual, min Rp1 (PRD-02). Untuk BUNDLE = harga paket.' }
+    costPrice:
+      type: [integer, 'null']
+      description: >-
+        Harga modal, opsional (POS-11). Untuk BUNDLE dihitung otomatis (tidak bisa diisi): Σ(harga modal komponen ×
+        jumlah), atau null bila ada komponen tanpa harga modal.
     unit: { type: string, example: pcs }
     description: { type: [string, 'null'] }
     images: { type: array, maxItems: 3, items: { $ref: '#/ProductImage' } }
     active: { type: boolean, description: 'Nonaktif = tak muncul di grid POS, tetap di riwayat (PRD-03).' }
-    stockCurrent: { type: integer, description: 'Stok di outlet pemilik produk (katalog per outlet, PRD-11). Selalu 0 untuk produk tanpa stok.' }
+    stockCurrent:
+      type: integer
+      description: >-
+        Stok di outlet pemilik produk (katalog per outlet, PRD-11). Selalu 0 untuk produk tanpa stok. Untuk BUNDLE =
+        stok turunan `FLOOR(MIN(stok komponen ÷ jumlah komponen))`, komponen tanpa stok diabaikan (BC-54); 0 bila
+        semua komponen tanpa stok (lihat `unlimitedStock`).
     stockOutletId: { type: string, format: uuid, description: 'Outlet acuan `stockCurrent` = outlet pemilik produk (PRD-11).' }
-    stockTotal: { type: integer, description: 'Jumlah stok produk (= stok outlet pemiliknya, karena produk milik satu outlet). Hanya untuk OWNER.' }
+    stockTotal: { type: integer, description: 'Jumlah stok produk (= stok outlet pemiliknya, karena produk milik satu outlet). Hanya untuk OWNER. Untuk BUNDLE = `stockCurrent`.' }
     outletStocks:
       type: array
-      description: Rincian stok di outlet pemilik produk (satu entri). Hanya di detail produk untuk OWNER (GET/PATCH produk, adjust stok).
+      description: Rincian stok di outlet pemilik produk (satu entri). Hanya di detail produk untuk OWNER (GET/PATCH produk, adjust stok). Untuk BUNDLE berisi stok turunan dengan `low` selalu false.
       items: { $ref: '#/ProductOutletStock' }
-    unlimitedStock: { type: boolean, description: 'true untuk jasa/stok tak terbatas (PRD-04).' }
-    minStockThreshold: { type: [integer, 'null'], description: 'Ambang stok menipis (PRD-06).' }
+    unlimitedStock:
+      type: boolean
+      description: >-
+        true untuk jasa/stok tak terbatas (PRD-04). Untuk BUNDLE dihitung otomatis (tidak bisa diisi): true hanya bila
+        semua komponennya tanpa stok.
+    minStockThreshold: { type: [integer, 'null'], description: 'Ambang stok menipis (PRD-06). Selalu null untuk BUNDLE; komponennya yang dipantau.' }
+    components:
+      type: [array, 'null']
+      description: Isi paket, urut nama komponen. Hanya untuk BUNDLE; null untuk SINGLE (PRD-12).
+      items: { $ref: '#/BundleComponent' }
     createdAt: { type: string, format: date-time }
     updatedAt: { type: string, format: date-time }
+
+BundleComponent:
+  type: object
+  description: Satu komponen paket dengan data terkini produk komponennya (PRD-12).
+  required: [productId, name, quantity, sellPrice, active, unlimitedStock, stockCurrent]
+  properties:
+    productId: { type: string, format: uuid, description: 'Produk SINGLE di outlet yang sama dengan paket.' }
+    name: { type: string }
+    sku: { type: [string, 'null'] }
+    unit: { type: string }
+    quantity: { type: integer, minimum: 1, description: 'Jumlah komponen per 1 paket.' }
+    sellPrice: { type: integer, description: 'Harga jual satuan komponen saat ini; dasar alokasi pendapatan (BC-56).' }
+    costPrice: { type: [integer, 'null'], description: 'Harga modal komponen saat ini.' }
+    active: { type: boolean }
+    unlimitedStock: { type: boolean }
+    stockCurrent: { type: integer, description: 'Stok komponen di outlet paket; 0 untuk komponen tanpa stok.' }
+
+BundleComponentInput:
+  type: object
+  required: [productId, quantity]
+  additionalProperties: false
+  properties:
+    productId: { type: string, format: uuid, description: 'Produk SINGLE aktif di outlet yang sama dengan paket. Tidak boleh paket lain (tanpa paket bersarang, BC-54).' }
+    quantity: { type: integer, minimum: 1, maximum: 999, description: 'Jumlah komponen per 1 paket.' }
 
 ProductOutletStock:
   type: object
@@ -965,6 +1019,36 @@ ProductRequest:
     initialStock: { type: integer, minimum: 0, maximum: 9999999999, description: 'Stok awal saat create (PRD-04).' }
     minStockThreshold: { type: integer, minimum: 0, maximum: 9999999999 }
     outletId: { type: string, format: uuid, description: 'Outlet pemilik produk & tujuan `initialStock` (OWNER); kosong = outlet utama. Katalog per outlet (PRD-11). Outlet milik merchant lain → 404.' }
+    productType:
+      allOf:
+        - $ref: '#/ProductType'
+      default: SINGLE
+      description: 'Kosong = SINGLE. Tidak bisa diubah setelah produk dibuat (PRD-12).'
+    components:
+      type: array
+      minItems: 2
+      maxItems: 20
+      description: >-
+        Wajib dan hanya boleh untuk BUNDLE. Setiap `productId` unik, berupa produk SINGLE aktif milik outlet yang sama
+        dengan paket; selain itu → 422 VALIDATION_ERROR dengan `field` = `components.<i>.productId` (PRD-12, BC-54).
+      items: { $ref: '#/BundleComponentInput' }
+  allOf:
+    - if:
+        properties:
+          productType: { const: BUNDLE }
+        required: [productType]
+      then:
+        description: Paket wajib punya isi, tidak punya stok sendiri, dan harga modalnya dihitung dari komponen (BC-54).
+        required: [components]
+        properties:
+          components: { type: array, minItems: 2 }
+          unlimitedStock: { not: {}, description: 'Tidak boleh dikirim untuk BUNDLE.' }
+          initialStock: { not: {}, description: 'Tidak boleh dikirim untuk BUNDLE.' }
+          minStockThreshold: { not: {}, description: 'Tidak boleh dikirim untuk BUNDLE.' }
+          costPrice: { not: {}, description: 'Tidak boleh dikirim untuk BUNDLE.' }
+      else:
+        properties:
+          components: { not: {}, description: 'Hanya untuk BUNDLE.' }
 
 ProductUpdateRequest:
   type: object
@@ -980,6 +1064,15 @@ ProductUpdateRequest:
     description: { type: [string, 'null'], maxLength: 1000 }
     unlimitedStock: { type: boolean }
     minStockThreshold: { type: [integer, 'null'], minimum: 0, maximum: 9999999999 }
+    components:
+      type: array
+      minItems: 2
+      maxItems: 20
+      description: >-
+        Hanya untuk produk BUNDLE: mengganti seluruh isi paket dengan aturan yang sama seperti saat create (PRD-12).
+        Order lama tidak berubah karena memakai snapshot (BC-24). Dikirim untuk produk SINGLE → 422. Untuk BUNDLE,
+        `unlimitedStock`, `minStockThreshold`, dan `costPrice` ditolak 422. `productType` tidak bisa diubah.
+      items: { $ref: '#/BundleComponentInput' }
 
 ProductStatusRequest:
   type: object
@@ -1002,8 +1095,10 @@ CopyCatalogResult:
   required: [targetOutletId, productsCopied, categoriesCopied]
   properties:
     targetOutletId: { type: string, format: uuid }
-    productsCopied: { type: integer, description: 'Jumlah produk aktif yang disalin dari sumber.' }
+    productsCopied: { type: integer, description: 'Jumlah produk SINGLE aktif yang disalin dari sumber.' }
     categoriesCopied: { type: integer, description: 'Jumlah kategori baru yang dibuat di outlet tujuan (yang namanya sudah ada dipakai ulang).' }
+    bundlesCopied: { type: integer, description: 'Jumlah paket aktif yang disalin; komponennya menunjuk salinan produk di outlet tujuan (PRD-12).' }
+    bundlesSkipped: { type: integer, description: 'Jumlah paket aktif sumber yang tidak disalin karena ada komponen yang tidak ikut tersalin (nonaktif di sumber).' }
 
 CsvImportError:
   type: object
@@ -1180,10 +1275,15 @@ CartLineCheck:
   type: object
   properties:
     productId: { type: string, format: uuid }
+    productType: { $ref: '#/ProductType' }
     name: { type: string }
     sellPrice: { type: integer }
     requested: { type: integer }
-    available: { type: integer, description: 'Stok dikurangi reservasi order QRIS PENDING (POS-03/04).' }
+    available:
+      type: integer
+      description: >-
+        Stok dikurangi reservasi order QRIS PENDING (POS-03/04). Untuk BUNDLE = stok turunan dari komponen (BC-54).
+        Dihitung per baris; bila paket dan produk satuan memakai komponen yang sama, checkout memeriksa jumlah gabungannya.
     ok: { type: boolean }
     reason: { type: [string, 'null'], description: 'Mis. INSUFFICIENT_STOCK / PRODUCT_INACTIVE / PRICE_CHANGED.' }
 
@@ -1217,15 +1317,34 @@ CheckoutQrisRequest:
 
 OrderItem:
   type: object
-  required: [productId, name, sellPrice, quantity, total]
+  required: [productId, name, sellPrice, quantity, total, productType]
   properties:
     productId: { type: string, format: uuid }
+    productType: { $ref: '#/ProductType' }
     name: { type: string, description: 'Snapshot nama saat transaksi (BC-24).' }
-    sellPrice: { type: integer, description: 'Snapshot harga jual (BC-24).' }
-    costPrice: { type: [integer, 'null'], description: 'Snapshot harga modal (BC-24).' }
+    sellPrice: { type: integer, description: 'Snapshot harga jual (BC-24). Untuk BUNDLE = harga paket.' }
+    costPrice: { type: [integer, 'null'], description: 'Snapshot harga modal (BC-24). Selalu null untuk BUNDLE; HPP ada di `components`.' }
     quantity: { type: integer }
     unit: { type: string }
     total: { type: integer }
+    components:
+      type: [array, 'null']
+      description: >-
+        Hanya untuk BUNDLE: snapshot isi paket saat transaksi (PRD-12). Σ `total` komponen = `total` paket (BC-56).
+        null untuk SINGLE. Struk menampilkan paket sebagai satu baris dengan rincian komponen di bawahnya.
+      items: { $ref: '#/OrderItemComponent' }
+
+OrderItemComponent:
+  type: object
+  required: [productId, name, sellPrice, quantity, total]
+  properties:
+    productId: { type: string, format: uuid }
+    name: { type: string, description: 'Snapshot nama komponen (BC-24).' }
+    sellPrice: { type: integer, description: 'Snapshot harga jual satuan komponen; dasar alokasi (BC-56).' }
+    costPrice: { type: [integer, 'null'], description: 'Snapshot harga modal komponen (BC-24).' }
+    quantity: { type: integer, description: 'Jumlah komponen total = jumlah paket × jumlah komponen per paket.' }
+    unit: { type: string }
+    total: { type: integer, description: 'Pendapatan paket yang dialokasikan ke komponen ini (BC-56).' }
 
 OrderPayment:
   type: object
@@ -1281,11 +1400,40 @@ RefundRequest:
 
 TopProduct:
   type: object
+  description: Produk SINGLE terlaris; penjualan lewat paket ikut dihitung (PRD-12).
   properties:
     productId: { type: string, format: uuid }
     name: { type: string }
-    quantity: { type: integer }
-    total: { type: integer }
+    quantity: { type: integer, description: 'Total terjual, termasuk lewat paket.' }
+    bundleQuantity: { type: integer, description: 'Bagian dari `quantity` yang terjual lewat paket.' }
+    total: { type: integer, description: 'Pendapatan, termasuk alokasi dari paket (BC-56).' }
+
+BundleSalesItem:
+  type: object
+  description: Penjualan satu paket pada rentang laporan (PRD-12).
+  required: [productId, name, quantity, total]
+  properties:
+    productId: { type: string, format: uuid }
+    name: { type: string }
+    outlet: { $ref: '#/OutletRef' }
+    quantity: { type: integer, description: 'Jumlah paket terjual.' }
+    total: { type: integer, description: 'Pendapatan paket sebelum diskon order.' }
+
+ProductSalesItem:
+  type: object
+  description: >-
+    Rincian penjualan satu produk SINGLE (PRD-12). Karena katalog per outlet (PRD-11), produk bernama sama di dua
+    outlet tampil sebagai dua baris.
+  required: [productId, name, quantity, singleQuantity, bundleQuantity, total]
+  properties:
+    productId: { type: string, format: uuid }
+    name: { type: string }
+    outlet: { $ref: '#/OutletRef' }
+    quantity: { type: integer, description: '`singleQuantity` + `bundleQuantity`.' }
+    singleQuantity: { type: integer, description: 'Terjual sebagai produk satuan.' }
+    bundleQuantity: { type: integer, description: 'Terjual sebagai komponen paket.' }
+    total: { type: integer, description: 'Pendapatan sebelum diskon order, termasuk alokasi dari paket (BC-56).' }
+    cost: { type: [integer, 'null'], description: 'Σ harga modal × jumlah; null bila ada penjualan tanpa harga modal.' }
 
 SalesReport:
   type: object
@@ -1301,7 +1449,21 @@ SalesReport:
     qrisTotal: { type: integer }
     externalQrisTotal: { type: integer, description: 'QRIS luar kasir (statis, Terima Pembayaran); tidak dijumlah ke total (POS-08).' }
     topProducts: { type: array, items: { $ref: '#/TopProduct' } }
-    grossProfit: { type: [integer, 'null'], description: 'Net − modal bila costPrice terisi (POS-11).' }
+    bundleSales:
+      type: array
+      description: Semua paket yang terjual pada rentang ini, urut jumlah terbanyak (PRD-12). Kosong bila tidak ada.
+      items: { $ref: '#/BundleSalesItem' }
+    productBreakdown:
+      type: array
+      description: >-
+        Semua produk SINGLE yang terjual, satuan maupun lewat paket, urut jumlah terbanyak (PRD-12). Baris paket tidak
+        ikut di sini sehingga tidak terhitung ganda.
+      items: { $ref: '#/ProductSalesItem' }
+    grossProfit:
+      type: [integer, 'null']
+      description: >-
+        Net − modal bila costPrice terisi (POS-11). Modal paket diambil dari snapshot harga modal komponennya, jadi
+        paket tidak dihitung dua kali (PRD-12).
     outlet:
       description: Outlet yang difilter; null = semua outlet.
       oneOf:

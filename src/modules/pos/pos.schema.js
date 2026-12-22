@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { OrderStatus, PaymentMethod } from '../../constants/enums.js';
+import { OrderStatus, PaymentMethod, ProductType } from '../../constants/enums.js';
 import { paginationQuery } from '../../utils/pagination.js';
 
 const name = z.string().trim().min(1).max(50);
@@ -14,7 +14,7 @@ export const categoryIdParams = z.strictObject({ categoryId: uuid });
 // Salin katalog antar-outlet merchant yang sama, mode reset (PRD-11). Target kosong = outlet utama.
 export const copyCatalogBody = z.strictObject({ sourceOutletId: uuid, targetOutletId: uuid.optional() });
 
-export const productBody = z.strictObject({
+const productFields = {
   categoryId: uuid,
   name: z.string().trim().min(1).max(150),
   sku: z.string().trim().max(50).optional(),
@@ -22,12 +22,54 @@ export const productBody = z.strictObject({
   costPrice: z.number().int().min(0).max(999_999_999_999).optional(),
   unit: z.string().trim().min(1).max(20),
   description: z.string().trim().max(1000).optional(),
-  unlimitedStock: z.boolean().default(false),
   initialStock: z.number().int().min(0).max(9_999_999_999).optional(),
   minStockThreshold: z.number().int().min(0).max(9_999_999_999).optional(),
   // Outlet tujuan stok awal (OWNER); kosong = outlet utama.
   outletId: uuid.optional(),
-});
+};
+
+// Produk satuan (dipakai juga oleh impor CSV: CSV selalu SINGLE, PRD-09).
+export const productBody = z.strictObject({ ...productFields, unlimitedStock: z.boolean().default(false) });
+
+// Isi paket (PRD-12): 2–20 produk SINGLE unik; aturan outlet/aktif/jenis dicek di service (butuh data DB).
+const bundleComponents = z
+  .array(z.strictObject({ productId: uuid, quantity: z.number().int().min(1).max(999) }))
+  .min(2, 'Paket minimal berisi 2 produk')
+  .max(20, 'Paket maksimal berisi 20 produk')
+  .superRefine((list, ctx) => {
+    const seen = new Set();
+    list.forEach(({ productId }, i) => {
+      if (seen.has(productId)) {
+        ctx.addIssue({ code: 'custom', path: [i, 'productId'], message: 'Produk tidak boleh dipilih dua kali dalam satu paket' });
+      }
+      seen.add(productId);
+    });
+  });
+
+// Field yang tidak berlaku untuk paket: stok & harga modal diturunkan dari komponen (BC-54).
+const BUNDLE_FORBIDDEN = ['unlimitedStock', 'initialStock', 'minStockThreshold', 'costPrice'];
+
+// POST /pos/products: SINGLE (default) atau BUNDLE + components.
+export const productCreateBody = z
+  .strictObject({
+    ...productFields,
+    unlimitedStock: z.boolean().optional(),
+    productType: z.enum(Object.values(ProductType)).default(ProductType.SINGLE),
+    components: bundleComponents.optional(),
+  })
+  .superRefine((body, ctx) => {
+    if (body.productType === ProductType.BUNDLE) {
+      if (!body.components) ctx.addIssue({ code: 'custom', path: ['components'], message: 'Isi paket wajib diisi' });
+      for (const field of BUNDLE_FORBIDDEN) {
+        if (body[field] !== undefined) {
+          ctx.addIssue({ code: 'custom', path: [field], message: 'Tidak berlaku untuk paket; stok dan harga modal mengikuti komponen' });
+        }
+      }
+    } else if (body.components !== undefined) {
+      ctx.addIssue({ code: 'custom', path: ['components'], message: 'Isi paket hanya untuk produk berjenis paket' });
+    }
+  })
+  .transform((body) => (body.productType === ProductType.BUNDLE ? body : { ...body, unlimitedStock: body.unlimitedStock ?? false }));
 
 export const productIdParams = z.strictObject({ productId: uuid });
 export const productImageParams = z.strictObject({ productId: uuid, imageId: uuid });
@@ -45,6 +87,8 @@ export const productUpdateBody = z
     description: z.string().trim().max(1000).nullable().optional(),
     unlimitedStock: z.boolean().optional(),
     minStockThreshold: z.number().int().min(0).max(9_999_999_999).nullable().optional(),
+    // Hanya untuk paket: ganti seluruh isi paket (PRD-12). Jenis produk sendiri tidak bisa diubah.
+    components: bundleComponents.optional(),
   })
   .refine((body) => Object.keys(body).length > 0, { message: 'Minimal satu field wajib diisi' });
 
@@ -56,6 +100,7 @@ export const productListQuery = paginationQuery.extend({
   search: z.string().trim().max(150).optional(),
   categoryId: uuid.optional(),
   active: z.enum(['true', 'false']).transform((value) => value === 'true').optional(),
+  productType: z.enum(Object.values(ProductType)).optional(),
 });
 
 export const productStatusBody = z.strictObject({ active: z.boolean() });

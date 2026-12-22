@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { env } from '../../config/env.js';
 import { ErrorCode, FieldErrorCode } from '../../constants/error-codes.js';
-import { NotificationType, Role } from '../../constants/enums.js';
+import { NotificationType, ProductType, Role } from '../../constants/enums.js';
 import { withTransaction } from '../../lib/oracle.js';
 import { resolveOutletId } from '../../middlewares/auth.js';
 import { deleteFile, putFile, signedFileUrl } from '../../lib/storage.js';
@@ -26,6 +26,14 @@ import {
   toStockHistoryItem,
 } from './pos.mapper.js';
 import * as repo from './pos.repository.js';
+import {
+  allocateBundleRevenue,
+  bundleStock,
+  expandCartStock,
+  isBundle,
+  sameComposition,
+  viaBundleNote,
+} from './pos.bundle.js';
 import { CsvRowError, parseProductCsv, parseProductCsvRow } from './pos.csv.js';
 import { sendNotification } from '../notifications/notifications.service.js';
 
@@ -85,12 +93,59 @@ const getProductView = async (user, productId) => {
   if (user.role === Role.CASHIER && base.outletId !== user.outletId) throw productNotFound();
   const outletId = base.outletId;
   const owner = isOwner(user);
-  const [product, images, outletStocks] = await Promise.all([
+  const [product, images, outletStocks, components] = await Promise.all([
     repo.findProduct(merchantId, productId, null, { outletId }),
     repo.listProductImages(productId),
     owner ? repo.listProductOutletStocks(productId) : null,
+    isBundle(base) ? repo.listBundleComponents([productId]) : null,
   ]);
-  return productView(product, images, { outletId, includeTotal: owner, outletStocks });
+  return productView(product, images, {
+    outletId,
+    includeTotal: owner,
+    outletStocks,
+    components: components?.get(productId) ?? null,
+  });
+};
+
+// ---------------- Paket produk / bundle (PRD-12) ----------------
+
+const usedInBundleConflict = (bundles, action) =>
+  AppError.conflict(
+    ErrorCode.PRODUCT_USED_IN_BUNDLE,
+    `Produk dipakai di paket ${bundles.map((b) => `"${b.name}"`).join(', ')}; ${action}`,
+  );
+
+/**
+ * Validasi isi paket terhadap produk yang sudah DIKUNCI (BC-54): ada, milik outlet paket, SINGLE, dan aktif.
+ * Galat per baris `components.<i>.productId` (422).
+ */
+const assertBundleComponents = (components, lockedProducts, outletId) => {
+  const byId = new Map(lockedProducts.map((p) => [p.id, p]));
+  const details = [];
+  components.forEach(({ productId }, i) => {
+    const product = byId.get(productId);
+    const field = `components.${i}.productId`;
+    if (!product || product.outletId !== outletId) {
+      details.push({ field, code: FieldErrorCode.INVALID_VALUE, message: 'Produk tidak ditemukan di outlet paket ini' });
+    } else if (isBundle(product)) {
+      details.push({ field, code: FieldErrorCode.INVALID_VALUE, message: `"${product.name}" adalah paket; paket tidak boleh berisi paket lain` });
+    } else if (!product.active) {
+      details.push({ field, code: FieldErrorCode.INVALID_VALUE, message: `"${product.name}" tidak aktif` });
+    }
+  });
+  if (details.length) throw AppError.validation(details);
+};
+
+/** Field stok & harga modal yang tidak berlaku untuk paket (BC-54) → 422 per field. */
+const assertNoBundleStockFields = (body) => {
+  const details = ['unlimitedStock', 'minStockThreshold', 'costPrice']
+    .filter((field) => body[field] !== undefined)
+    .map((field) => ({
+      field,
+      code: FieldErrorCode.NOT_ALLOWED,
+      message: 'Tidak berlaku untuk paket; stok dan harga modal mengikuti komponen',
+    }));
+  if (details.length) throw AppError.validation(details);
 };
 
 // ---------------- POS feature ----------------
@@ -182,7 +237,10 @@ export const listProducts = async (user, query) => {
   const merchantId = merchantIdFrom(user);
   const outletId = await stockOutletId(user, query.outletId);
   const { items, total } = await repo.listProducts({ merchantId, ...query, outletId, ...toOffset(query) });
-  const images = await repo.listProductImagesForProducts(items.map((item) => item.id));
+  const [images, components] = await Promise.all([
+    repo.listProductImagesForProducts(items.map((item) => item.id)),
+    repo.listBundleComponents(items.filter(isBundle).map((item) => item.id)),
+  ]);
   const byProduct = new Map();
   for (const image of images) {
     const list = byProduct.get(image.productId) ?? [];
@@ -190,7 +248,9 @@ export const listProducts = async (user, query) => {
     byProduct.set(image.productId, list);
   }
   const stock = { outletId, includeTotal: isOwner(user) };
-  const products = await Promise.all(items.map((item) => productView(item, byProduct.get(item.id) ?? [], stock)));
+  const products = await Promise.all(
+    items.map((item) => productView(item, byProduct.get(item.id) ?? [], { ...stock, components: components.get(item.id) ?? null })),
+  );
   return { items: products, pageInfo: { page: query.page, size: query.size, total } };
 };
 
@@ -201,20 +261,30 @@ const ensureCategory = async (merchantId, categoryId, conn, outletId) => {
 };
 
 /** Buat produk di `outletId`; stok awal (bila ada) masuk ke outlet itu. */
-const insertProduct = async (merchantId, values, actorId, outletId) => {
+const insertProduct = async (merchantId, { components, ...values }, actorId, outletId) => {
   const id = randomUUID();
-  const unlimitedStock = values.unlimitedStock ?? false;
-  const initialStock = unlimitedStock ? 0 : (values.initialStock ?? 0);
+  const bundle = values.productType === ProductType.BUNDLE;
+  // Paket tidak punya stok, batas minimum, maupun harga modal sendiri (BC-54).
+  const unlimitedStock = bundle ? false : (values.unlimitedStock ?? false);
+  const initialStock = unlimitedStock || bundle ? 0 : (values.initialStock ?? 0);
   await withTransaction(async (conn) => {
     await ensureCategory(merchantId, values.categoryId, conn, outletId);
+    if (bundle) {
+      // Kunci komponen (urut id) agar tidak dinonaktifkan/dihapus bersamaan dengan pembuatan paket.
+      const locked = await repo.lockProducts(merchantId, components.map((c) => c.productId), conn);
+      assertBundleComponents(components, locked, outletId);
+    }
     await repo.insertProduct({
       id,
       merchantId,
       outletId,
       ...values,
+      productType: bundle ? ProductType.BUNDLE : ProductType.SINGLE,
       unlimitedStock,
-      minStockThreshold: unlimitedStock ? null : values.minStockThreshold,
+      costPrice: bundle ? null : values.costPrice,
+      minStockThreshold: unlimitedStock || bundle ? null : values.minStockThreshold,
     }, conn);
+    if (bundle) await repo.replaceBundleComponents(id, components, conn);
     if (initialStock > 0) {
       await repo.lockOutletStocks(merchantId, outletId, [id], conn);
       await repo.setOutletStock(outletId, id, initialStock, conn);
@@ -265,8 +335,24 @@ export const updateProduct = async (user, productId, body) => {
   const merchantId = merchantIdFrom(user);
   try {
     await withTransaction(async (conn) => {
-      const current = await repo.findProduct(merchantId, productId, conn, { forUpdate: true });
-      if (!current) throw productNotFound();
+      let current;
+      if (body.components) {
+        // Kunci paket + komponen baru dalam satu statement (urut id), konvensi yang sama dengan checkout.
+        const locked = await repo.lockProducts(merchantId, [productId, ...body.components.map((c) => c.productId)], conn);
+        current = locked.find((p) => p.id === productId);
+        if (!current) throw productNotFound();
+        if (!isBundle(current)) {
+          throw AppError.validation([
+            { field: 'components', code: FieldErrorCode.NOT_ALLOWED, message: 'Isi paket hanya untuk produk berjenis paket' },
+          ]);
+        }
+        assertBundleComponents(body.components, locked, current.outletId);
+      } else {
+        current = await repo.findProduct(merchantId, productId, conn, { forUpdate: true });
+        if (!current) throw productNotFound();
+      }
+      const bundle = isBundle(current);
+      if (bundle) assertNoBundleStockFields(body);
       const updated = {
         categoryId: body.categoryId ?? current.categoryId,
         name: body.name ?? current.name,
@@ -283,8 +369,10 @@ export const updateProduct = async (user, productId, body) => {
               ? current.minStockThreshold
               : body.minStockThreshold,
       };
+      if (bundle) Object.assign(updated, { unlimitedStock: false, minStockThreshold: null, costPrice: null });
       await ensureCategory(merchantId, updated.categoryId, conn, current.outletId);
       await repo.updateProduct({ merchantId, productId, ...updated }, conn);
+      if (body.components) await repo.replaceBundleComponents(productId, body.components, conn);
       // Menjadi tanpa stok: nolkan stok di setiap outlet, satu baris riwayat per outlet.
       if (updated.unlimitedStock && !current.unlimitedStock) {
         for (const { outletId, stockCurrent } of await repo.lockPositiveOutletStocksOfProduct(productId, conn)) {
@@ -321,6 +409,9 @@ export const deleteProduct = async (user, productId) => {
   await withTransaction(async (conn) => {
     const product = await repo.findProduct(merchantId, productId, conn, { forUpdate: true });
     if (!product) throw productNotFound();
+    // Dicek lebih dulu: komponen paket mana pun (aktif/nonaktif) tak bisa dihapus (BC-55, FK bundle_components).
+    const bundles = await repo.findBundlesUsingComponent(productId, conn);
+    if (bundles.length) throw usedInBundleConflict(bundles, 'ubah isi paket atau hapus paketnya dulu');
     if (product.everSold) {
       throw productConflict('Produk yang pernah terjual tidak dapat dihapus; nonaktifkan produk');
     }
@@ -332,6 +423,7 @@ export const deleteProduct = async (user, productId) => {
     files = await repo.listProductImages(productId, conn);
     for (const image of files) await repo.deleteProductImage(productId, image.id, conn);
     await repo.deleteOutletStocksOfProduct(productId, conn);
+    await repo.deleteBundleLinksOfProduct(productId, conn);
     await repo.deleteProduct(merchantId, productId, conn);
   });
   for (const image of files) await deleteFile({ bucket: env.storage.buckets.products, key: image.fileKey });
@@ -340,7 +432,27 @@ export const deleteProduct = async (user, productId) => {
 export const setProductStatus = async (user, productId, { active }) => {
   const merchantId = merchantIdFrom(user);
   await withTransaction(async (conn) => {
-    if (!(await repo.findProduct(merchantId, productId, conn, { forUpdate: true }))) throw productNotFound();
+    const base = await repo.findProduct(merchantId, productId, conn);
+    if (!base) throw productNotFound();
+    if (isBundle(base) && active) {
+      // Aktifkan paket: kunci paket + komponennya bersama (urut id), lalu pastikan semua komponen aktif (BC-55).
+      const componentIds = ((await repo.listBundleComponents([productId], conn)).get(productId) ?? []).map((c) => c.componentId);
+      const locked = await repo.lockProducts(merchantId, [productId, ...componentIds], conn);
+      const inactive = locked.filter((p) => p.id !== productId && !p.active);
+      if (inactive.length) {
+        throw AppError.conflict(
+          ErrorCode.PRODUCT_INACTIVE,
+          `Paket tidak dapat diaktifkan: komponen ${inactive.map((p) => `"${p.name}"`).join(', ')} tidak aktif`,
+        );
+      }
+    } else {
+      await repo.findProduct(merchantId, productId, conn, { forUpdate: true });
+      if (!active && !isBundle(base)) {
+        // Komponen paket aktif tidak boleh dinonaktifkan (BC-55). Paket ikut mengunci baris ini saat diaktifkan.
+        const activeBundles = (await repo.findBundlesUsingComponent(productId, conn)).filter((b) => b.active);
+        if (activeBundles.length) throw usedInBundleConflict(activeBundles, 'nonaktifkan paketnya dulu');
+      }
+    }
     await repo.setProductStatus(merchantId, productId, active, conn);
   });
   return getProductView(user, productId);
@@ -364,15 +476,18 @@ export const copyCatalog = async (user, { sourceOutletId: requestedSource, targe
   let filesToDelete = [];
   const result = await withTransaction(async (conn) => {
     // 1) Reset katalog outlet tujuan: nonaktifkan produk ber-riwayat, hapus produk tanpa riwayat.
+    // "Pernah terjual" = ever_sold atau punya riwayat stok: paket tidak pernah punya riwayat stok (PRD-12).
     const targetProducts = await repo.listProductsForOutlet(targetOutletId, conn);
-    for (const { id } of targetProducts) {
-      if ((await repo.countStockHistory(id, conn)) > 0) {
+    for (const { id, everSold } of targetProducts) {
+      if (everSold || (await repo.countStockHistory(id, conn)) > 0) {
         await repo.setProductStatus(merchantId, id, false, conn);
       } else {
         const images = await repo.listProductImages(id, conn);
         for (const image of images) await repo.deleteProductImage(id, image.id, conn);
         filesToDelete.push(...images);
         await repo.deleteOutletStocksOfProduct(id, conn);
+        // Lepas isi paket yang merujuknya (sebagai paket atau komponen) agar FK tidak menolak penghapusan.
+        await repo.deleteBundleLinksOfProduct(id, conn);
         await repo.deleteProduct(merchantId, id, conn);
       }
     }
@@ -393,12 +508,18 @@ export const copyCatalog = async (user, { sourceOutletId: requestedSource, targe
       }
     }
 
-    // 3) Salin produk aktif sumber sebagai produk aktif baru di tujuan.
+    // 3) Salin produk aktif sumber sebagai produk aktif baru di tujuan: produk satuan dulu (catat peta id),
+    //    lalu paket dengan komponen yang menunjuk salinannya (PRD-12).
     const sourceProducts = await repo.listActiveProductsForOutlet(sourceOutletId, conn);
-    for (const p of sourceProducts) {
+    const singles = sourceProducts.filter((p) => !isBundle(p));
+    const bundles = sourceProducts.filter(isBundle);
+    const copiedId = new Map();
+    const copyProduct = async (p, overrides = {}) => {
+      const id = randomUUID();
+      copiedId.set(p.id, id);
       await repo.insertProduct(
         {
-          id: randomUUID(),
+          id,
           merchantId,
           outletId: targetOutletId,
           categoryId: targetCategoryIdByName.get(categoryNameById.get(p.categoryId)),
@@ -411,11 +532,33 @@ export const copyCatalog = async (user, { sourceOutletId: requestedSource, targe
           unlimitedStock: p.unlimitedStock,
           minStockThreshold: p.minStockThreshold,
           active: true,
+          productType: p.productType,
+          ...overrides,
         },
         conn,
       );
+      return id;
+    };
+    for (const p of singles) await copyProduct(p);
+
+    const sourceComponents = await repo.listBundleComponents(bundles.map((b) => b.id), conn);
+    let bundlesCopied = 0;
+    let bundlesSkipped = 0;
+    for (const b of bundles) {
+      const components = sourceComponents.get(b.id) ?? [];
+      if (components.length < 2 || components.some((c) => !copiedId.has(c.componentId))) {
+        bundlesSkipped += 1; // komponen nonaktif di sumber tidak ikut tersalin
+        continue;
+      }
+      const id = await copyProduct(b, { unlimitedStock: false, minStockThreshold: null, costPrice: null });
+      await repo.replaceBundleComponents(
+        id,
+        components.map((c) => ({ productId: copiedId.get(c.componentId), quantity: c.quantity })),
+        conn,
+      );
+      bundlesCopied += 1;
     }
-    return { categoriesCopied: categoriesCreated, productsCopied: sourceProducts.length };
+    return { categoriesCopied: categoriesCreated, productsCopied: singles.length, bundlesCopied, bundlesSkipped };
   });
 
   for (const image of filesToDelete) await deleteFile({ bucket: env.storage.buckets.products, key: image.fileKey });
@@ -553,6 +696,9 @@ export const adjustStock = async (user, productId, { type, quantity, note }) => 
     // Produk milik satu outlet (PRD-11); stok dicatat di outlet itu. outletId pada body diabaikan.
     const targetOutletId = product.outletId;
     if (user.role === Role.CASHIER && targetOutletId !== user.outletId) throw productNotFound();
+    if (isBundle(product)) {
+      throw AppError.conflict(ErrorCode.CONFLICT, 'Stok paket mengikuti stok komponennya dan tidak dapat diubah langsung');
+    }
     if (product.unlimitedStock) {
       throw AppError.conflict(ErrorCode.CONFLICT, 'Stok tidak dapat diubah untuk produk tanpa stok');
     }
@@ -727,7 +873,7 @@ const orderNotFound = () => AppError.notFound('Order tidak ditemukan');
 const invalidTransition = (msg) => AppError.conflict(ErrorCode.INVALID_STATUS_TRANSITION, msg);
 
 /** Validasi produk dari checkout items; kembalikan Map<productId, product>. */
-const validateCheckoutItems = (items, products, productIds) => {
+const validateCheckoutItems = (items, products) => {
   const productMap = new Map(products.map((p) => [p.id, p]));
   for (const item of items) {
     if (!productMap.has(item.productId)) throw AppError.notFound(`Produk ${item.productId} tidak ditemukan`);
@@ -738,13 +884,79 @@ const validateCheckoutItems = (items, products, productIds) => {
   return productMap;
 };
 
-/** Deduct stok outlet `outletId` untuk setiap item (SALE movement); skip unlimited. Lempar INSUFFICIENT_STOCK
- *  jika stok outlet kurang. Mengembalikan daftar produk yang stoknya di bawah ambang minimum setelah deduct. */
-const deductStock = async (items, productMap, merchantId, actor, orderId, outletId, conn) => {
-  const qtyMap = new Map();
-  for (const item of items) qtyMap.set(item.productId, (qtyMap.get(item.productId) ?? 0) + item.quantity);
+/**
+ * Kunci produk checkout termasuk komponen paket (PRD-12, BC-54) tanpa melanggar urutan kunci:
+ * baca komposisi paket tanpa kunci → kunci paket + komponen dalam SATU statement (urut id) → baca ulang komposisi;
+ * bila berubah di antaranya, tolak 409 agar klien memvalidasi ulang keranjang.
+ * Mengembalikan { productMap, componentsByBundle }.
+ */
+const lockCheckoutProducts = async (items, outletId, conn) => {
+  const requestedIds = [...new Set(items.map((i) => i.productId))];
+  const preview = await repo.findProductsByIds(requestedIds, outletId);
+  const bundleIds = preview.filter(isBundle).map((p) => p.id);
+  const before = await repo.listBundleComponents(bundleIds, conn);
+  const componentIds = [...before.values()].flat().map((c) => c.componentId);
 
-  const limitedIds = [...qtyMap.keys()].filter((productId) => !productMap.get(productId).unlimitedStock).sort();
+  const products = await repo.findProductsForCheckout([...new Set([...requestedIds, ...componentIds])].sort(), outletId, conn);
+  const productMap = validateCheckoutItems(items, products);
+
+  const lockedBundleIds = products.filter(isBundle).map((p) => p.id);
+  const componentsByBundle = await repo.listBundleComponents(lockedBundleIds, conn);
+  if (!sameComposition(before, componentsByBundle)) {
+    throw AppError.conflict(ErrorCode.CONFLICT, 'Isi paket berubah saat checkout; periksa ulang keranjang');
+  }
+  for (const bundleId of lockedBundleIds) {
+    const bundle = productMap.get(bundleId);
+    const components = componentsByBundle.get(bundleId);
+    if (components.length < 2) throw AppError.conflict(ErrorCode.CONFLICT, `Paket "${bundle.name}" tidak memiliki isi yang valid`);
+    for (const c of components) {
+      const component = productMap.get(c.componentId);
+      if (!component?.active) {
+        throw AppError.conflict(ErrorCode.PRODUCT_INACTIVE, `Komponen "${c.name}" pada paket "${bundle.name}" tidak aktif`);
+      }
+    }
+  }
+  return { productMap, componentsByBundle };
+};
+
+/** Snapshot item order (BC-24, BC-56): produk satuan apa adanya; paket = 1 baris BUNDLE + N baris COMPONENT teralokasi. */
+const buildOrderItems = (items, productMap, componentsByBundle) =>
+  items.flatMap((item) => {
+    const p = productMap.get(item.productId);
+    const lineTotal = Number(p.sellPrice) * item.quantity;
+    const id = randomUUID();
+    if (!isBundle(p)) {
+      return [{ id, productId: item.productId, name: p.name, sellPrice: p.sellPrice, costPrice: p.costPrice ?? null,
+        quantity: item.quantity, unit: p.unit, lineTotal, itemType: 'SINGLE' }];
+    }
+    const components = componentsByBundle.get(item.productId).map((c) => {
+      const component = productMap.get(c.componentId);
+      return { component, quantity: item.quantity * c.quantity };
+    });
+    const allocation = allocateBundleRevenue(
+      lineTotal,
+      components.map(({ component, quantity }) => ({ sellPrice: Number(component.sellPrice), quantity })),
+    );
+    return [
+      { id, productId: item.productId, name: p.name, sellPrice: p.sellPrice, costPrice: null,
+        quantity: item.quantity, unit: p.unit, lineTotal, itemType: 'BUNDLE' },
+      ...components.map(({ component, quantity }, i) => ({
+        id: randomUUID(), productId: component.id, name: component.name, sellPrice: component.sellPrice,
+        costPrice: component.costPrice ?? null, quantity, unit: component.unit, lineTotal: allocation[i],
+        itemType: 'COMPONENT', parentItemId: id,
+      })),
+    ];
+  });
+
+/** Deduct stok outlet `outletId` untuk setiap item (SALE movement); skip unlimited. Paket dipecah ke komponennya
+ *  dan dijumlah dengan produk satuan yang sama (BC-54). Lempar INSUFFICIENT_STOCK jika stok outlet kurang.
+ *  Mengembalikan daftar produk yang stoknya di bawah ambang minimum setelah deduct. */
+const deductStock = async (items, { productMap, componentsByBundle }, merchantId, actor, orderId, outletId, conn) => {
+  const { qtyMap, viaBundle } = expandCartStock(items, productMap, componentsByBundle);
+
+  const limitedIds = [...qtyMap.keys()]
+    .filter((productId) => !productMap.get(productId).unlimitedStock && !isBundle(productMap.get(productId)))
+    .sort();
   const stocks = await repo.lockOutletStocks(merchantId, outletId, limitedIds, conn);
   const lowStock = [];
   for (const productId of limitedIds) {
@@ -752,13 +964,15 @@ const deductStock = async (items, productMap, merchantId, actor, orderId, outlet
     const totalQty = qtyMap.get(productId);
     const stockBefore = stocks.get(productId);
     if (stockBefore < totalQty) {
-      throw new AppError(422, ErrorCode.INSUFFICIENT_STOCK, `Stok produk "${product.name}" tidak mencukupi`);
+      const bundles = viaBundle.get(productId);
+      const where = bundles?.size ? ` (dipakai paket ${[...bundles.keys()].map((n) => `"${n}"`).join(', ')})` : '';
+      throw new AppError(422, ErrorCode.INSUFFICIENT_STOCK, `Stok produk "${product.name}" tidak mencukupi${where}`);
     }
     const stockAfter = stockBefore - totalQty;
     await repo.setOutletStock(outletId, productId, stockAfter, conn);
     await repo.insertStockHistory(
       { id: randomUUID(), productId, merchantId, type: 'SALE', quantity: -totalQty,
-        stockBefore, stockAfter, actor, note: null, orderId, outletId },
+        stockBefore, stockAfter, actor, note: viaBundleNote(viaBundle.get(productId)), orderId, outletId },
       conn,
     );
     if (product.minStockThreshold > 0 && stockAfter < product.minStockThreshold) {
@@ -773,9 +987,8 @@ const deductStock = async (items, productMap, merchantId, actor, orderId, outlet
  * cashReceived diteruskan untuk disimpan langsung (CASH only).
  */
 const buildOrder = async (conn, { merchantId, outletId, userId, items, discount, orderNote, status, method, cashReceived }) => {
-  const productIds = [...new Set(items.map((i) => i.productId))];
-  const products = await repo.findProductsForCheckout(productIds, outletId, conn);
-  const productMap = validateCheckoutItems(items, products, productIds);
+  const locked = await lockCheckoutProducts(items, outletId, conn);
+  const { productMap, componentsByBundle } = locked;
 
   const grossTotal = items.reduce((sum, item) => sum + Number(productMap.get(item.productId).sellPrice) * item.quantity, 0);
   let discountAmt = 0;
@@ -795,12 +1008,7 @@ const buildOrder = async (conn, { merchantId, outletId, userId, items, discount,
 
   const prefix = `TRX-${todayWib()}-`;
   const now = new Date().toISOString();
-  const orderItems = items.map((item) => {
-    const p = productMap.get(item.productId);
-    return { id: randomUUID(), productId: item.productId, name: p.name,
-      sellPrice: p.sellPrice, costPrice: p.costPrice ?? null, quantity: item.quantity,
-      unit: p.unit, lineTotal: Number(p.sellPrice) * item.quantity };
-  });
+  const orderItems = buildOrderItems(items, productMap, componentsByBundle);
 
   // Retry hingga 3x bila terjadi collision order number pada INSERT concurrent
   let orderId;
@@ -823,8 +1031,10 @@ const buildOrder = async (conn, { merchantId, outletId, userId, items, discount,
     }
   }
   await repo.insertOrderItems(orderId, orderItems.map((i) => ({ ...i, orderId })), conn);
+  // Tandai pernah terjual: produk satuan, paket, dan komponennya (BC-25, BC-55; temuan audit #15).
+  await repo.markProductsSold([...productMap.keys()], conn);
 
-  return { orderId, netTotal, productMap };
+  return { orderId, netTotal, locked };
 };
 
 /** Fire-and-forget LOW_STOCK notifikasi ke OWNER setelah checkout berhasil (menyebut outletnya). */
@@ -852,12 +1062,12 @@ export const checkoutCash = async (user, { items, cashReceived, discount, orderN
   const lowStockItems = [];
   const order = await withTransaction(async (conn) => {
     const outletId = await resolveOutletId(user, requestedOutletId, conn);
-    const { orderId, netTotal, productMap } = await buildOrder(conn, {
+    const { orderId, netTotal, locked } = await buildOrder(conn, {
       merchantId, outletId, userId: user.userId, items, discount, orderNote, status: 'PAID', method: 'CASH', cashReceived,
     });
     const payment = await createCashForOrder(conn, { merchantId, outletId, orderId, amount: netTotal, createdBy: user.userId });
     await repo.setOrderPaymentId(orderId, payment.paymentId, conn);
-    const low = await deductStock(items, productMap, merchantId, user.userId, orderId, outletId, conn);
+    const low = await deductStock(items, locked, merchantId, user.userId, orderId, outletId, conn);
     low.forEach((p) => lowStockItems.push(p));
     return toOrder(await repo.findOrderById(orderId, merchantId, conn));
   });
@@ -871,12 +1081,12 @@ export const checkoutQris = async (user, { items, discount, orderNote, outletId:
   const lowStockItems = [];
   const order = await withTransaction(async (conn) => {
     const outletId = await resolveOutletId(user, requestedOutletId, conn);
-    const { orderId, netTotal, productMap } = await buildOrder(conn, {
+    const { orderId, netTotal, locked } = await buildOrder(conn, {
       merchantId, outletId, userId: user.userId, items, discount, orderNote, status: 'PENDING', method: 'QRIS',
     });
     const payment = await createForOrder(conn, { merchantId, outletId, orderId, amount: netTotal, createdBy: user.userId });
     await repo.setOrderPaymentId(orderId, payment.paymentId, conn);
-    const low = await deductStock(items, productMap, merchantId, user.userId, orderId, outletId, conn);
+    const low = await deductStock(items, locked, merchantId, user.userId, orderId, outletId, conn);
     low.forEach((p) => lowStockItems.push(p));
     return toOrder(await repo.findOrderById(orderId, merchantId, conn));
   });
@@ -954,7 +1164,16 @@ export const validateCart = async (user, { items, outletId: requestedOutletId })
     repo.findOutletStocks(outletId, productIds),
   ]);
   const productMap = new Map(products.map((p) => [p.id, p]));
-  const outletStock = (productId) => stocks.get(productId) ?? 0;
+  const componentsByBundle = await repo.listBundleComponents(products.filter(isBundle).map((p) => p.id));
+  // Paket: stok turunan dari komponen (BC-54); paket dengan komponen nonaktif dianggap tidak aktif.
+  const bundleInfo = (p) => {
+    const components = componentsByBundle.get(p.id) ?? [];
+    return { ...bundleStock(components), active: components.length >= 2 && components.every((c) => c.active) };
+  };
+  const outletStock = (productId) => {
+    const p = productMap.get(productId);
+    return isBundle(p) ? bundleInfo(p).stockCurrent : (stocks.get(productId) ?? 0);
+  };
 
   let valid = true;
   const lines = items.map((item) => {
@@ -963,14 +1182,17 @@ export const validateCart = async (user, { items, outletId: requestedOutletId })
       valid = false;
       return { productId: item.productId, name: null, sellPrice: null, requested: item.quantity, available: 0, ok: false, reason: 'NOT_FOUND' };
     }
-    if (!p.active) {
+    const productType = p.productType ?? ProductType.SINGLE;
+    const bundle = isBundle(p) ? bundleInfo(p) : null;
+    if (!p.active || (bundle && !bundle.active)) {
       valid = false;
-      return { productId: item.productId, name: p.name, sellPrice: Number(p.sellPrice), requested: item.quantity, available: outletStock(p.id), ok: false, reason: 'PRODUCT_INACTIVE' };
+      return { productId: item.productId, productType, name: p.name, sellPrice: Number(p.sellPrice), requested: item.quantity, available: outletStock(p.id), ok: false, reason: 'PRODUCT_INACTIVE' };
     }
-    const available = p.unlimitedStock ? 999_999_999 : outletStock(p.id);
-    const ok = p.unlimitedStock || available >= item.quantity;
+    const unlimited = bundle ? bundle.unlimitedStock : p.unlimitedStock;
+    const available = unlimited ? 999_999_999 : outletStock(p.id);
+    const ok = unlimited || available >= item.quantity;
     if (!ok) valid = false;
-    return { productId: item.productId, name: p.name, sellPrice: Number(p.sellPrice), requested: item.quantity, available, ok, reason: ok ? null : 'INSUFFICIENT_STOCK' };
+    return { productId: item.productId, productType, name: p.name, sellPrice: Number(p.sellPrice), requested: item.quantity, available, ok, reason: ok ? null : 'INSUFFICIENT_STOCK' };
   });
   return { valid, lines };
 };

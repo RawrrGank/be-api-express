@@ -4,6 +4,7 @@ import { jakartaStartOfDay, toJakartaIso } from '../../utils/datetime.js';
 import { buildRecapPdf } from '../../utils/recap-pdf.js';
 import { resolveOutletId } from '../../middlewares/auth.js';
 import * as merchantRepo from '../merchant/merchant.repository.js';
+import * as posRepo from '../pos/pos.repository.js';
 import * as repo from './analytics.repository.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -130,9 +131,11 @@ export const exportRevenue = async (user, { month, format, outletId: requestedOu
   const monthLabel = new Date(`${month}-15T00:00:00Z`).toLocaleString('id-ID', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 
   const merchant = await merchantRepo.findMerchantById(user.merchantId);
-  const [{ daily, bySource, posOrders, byOutlet }, outlet] = await Promise.all([
+  const [{ daily, bySource, posOrders, byOutlet }, outlet, productSales] = await Promise.all([
     repo.getMonthlyRecap(user.merchantId, { monthStart, monthEnd, outletId }),
     outletId ? repo.findOutletRef(user.merchantId, outletId) : null,
+    // Penjualan paket & rincian produk (PRD-12, ANL-03); rentang order sama dengan ringkasan order POS (created_at).
+    posRepo.getProductSales(user.merchantId, { fromIso: monthStart, toIso: monthEnd, outletId, dateColumn: 'created_at' }),
   ]);
   const outletLabel = outlet ? `${outlet.code} - ${outlet.name}` : null;
 
@@ -140,7 +143,7 @@ export const exportRevenue = async (user, { month, format, outletId: requestedOu
     return {
       contentType: 'text/csv',
       fileName: `rekap-${month}.csv`,
-      buffer: buildCsv(monthLabel, daily, bySource, posOrders, { byOutlet, outletLabel }),
+      buffer: buildCsv(monthLabel, daily, bySource, posOrders, { byOutlet, outletLabel, productSales }),
     };
   }
   return {
@@ -155,6 +158,7 @@ export const exportRevenue = async (user, { month, format, outletId: requestedOu
       posOrders,
       byOutlet,
       outletLabel,
+      productSales,
     }),
   };
 };
@@ -171,7 +175,9 @@ const csvRow = (...cells) => cells.map(csvCell).join(',');
 const mdrOf = (o) => o?.mdr ?? 0;
 const netOf = (o) => o?.net ?? ((o?.total ?? 0) - mdrOf(o)); // Net = Bruto − MDR
 
-const buildCsv = (monthLabel, daily, bySource, posOrders, { byOutlet = null, outletLabel = null } = {}) => {
+const outletName = (o) => (o ? `${o.code} - ${o.name}` : '-');
+
+const buildCsv = (monthLabel, daily, bySource, posOrders, { byOutlet = null, outletLabel = null, productSales = null } = {}) => {
   const totalBruto = daily.reduce((s, d) => s + d.total, 0);
   const totalMdr = daily.reduce((s, d) => s + mdrOf(d), 0);
   const src = (key) => bySource[key] ?? { total: 0, count: 0 };
@@ -193,6 +199,16 @@ const buildCsv = (monthLabel, daily, bySource, posOrders, { byOutlet = null, out
   if (Object.values(posOrders).some((v) => v.count > 0)) {
     lines.push('', 'Ringkasan Order POS', csvRow('Metode', 'Total (Rp)', 'Order'));
     for (const [method, v] of Object.entries(posOrders)) lines.push(csvRow(method, v.total, v.count));
+  }
+  if (productSales?.bundleSales.length) {
+    lines.push('', 'Penjualan Paket', csvRow('Outlet', 'Paket', 'Terjual', 'Pendapatan (Rp)'));
+    for (const b of productSales.bundleSales) lines.push(csvRow(outletName(b.outlet), b.name, b.quantity, b.total));
+  }
+  if (productSales?.productBreakdown.length) {
+    lines.push('', 'Rincian Produk', csvRow('Outlet', 'Produk', 'Satuan', 'Via Paket', 'Total Terjual', 'Pendapatan (Rp)', 'HPP (Rp)'));
+    for (const p of productSales.productBreakdown) {
+      lines.push(csvRow(outletName(p.outlet), p.name, p.singleQuantity, p.bundleQuantity, p.quantity, p.total, p.cost ?? ''));
+    }
   }
   if (byOutlet) {
     lines.push('', 'Rincian Per Outlet', csvRow('Kode', 'Nama', 'Bruto (Rp)', 'MDR (Rp)', 'Dana Bersih (Rp)', 'Transaksi'));

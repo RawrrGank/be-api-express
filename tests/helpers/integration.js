@@ -187,6 +187,12 @@ export const cleanupUsers = async (createdUserIds) => {
       binds,
     );
     await query(
+      `DELETE FROM bundle_components WHERE bundle_id IN (
+         SELECT p.id FROM products p WHERE p.merchant_id IN (SELECT id FROM merchants WHERE owner_user_id = :id)
+       )`,
+      binds,
+    );
+    await query(
       `DELETE FROM products WHERE merchant_id IN (SELECT id FROM merchants WHERE owner_user_id = :id)`,
       binds,
     );

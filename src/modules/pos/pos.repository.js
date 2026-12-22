@@ -5,7 +5,7 @@ import { exec, isoUtc, isUniqueViolation, NOW_UTC, toUtcParam, utcParam } from '
 const CATEGORY_COLUMNS = `c.id, c.merchant_id, c.outlet_id, c.name, ${isoUtc('c.created_at')} AS created_at`;
 const PRODUCT_COLUMNS = `
   p.id, p.merchant_id, p.outlet_id, p.category_id, p.name, p.sku, p.sell_price, p.cost_price, p.unit, p.description,
-  p.active, p.unlimited_stock, p.min_stock_threshold, p.ever_sold,
+  p.active, p.unlimited_stock, p.min_stock_threshold, p.ever_sold, p.product_type,
   ${isoUtc('p.created_at')} AS created_at, ${isoUtc('p.updated_at')} AS updated_at`;
 
 // Stok per outlet: stok outlet terpilih (baris belum ada = 0) + total seluruh outlet merchant.
@@ -55,6 +55,7 @@ const toProductRow = (r) =>
     unlimitedStock: r.UNLIMITED_STOCK === 1,
     minStockThreshold: r.MIN_STOCK_THRESHOLD,
     everSold: r.EVER_SOLD === 1,
+    productType: r.PRODUCT_TYPE ?? 'SINGLE',
     createdAt: r.CREATED_AT,
     updatedAt: r.UPDATED_AT,
   };
@@ -138,7 +139,7 @@ export const countProductsInCategory = async (categoryId, conn) => {
   return Number(rows[0].N);
 };
 
-const productFilters = ({ outletId, search, categoryId, active }) => {
+const productFilters = ({ outletId, search, categoryId, active, productType }) => {
   const clauses = ['p.outlet_id = :outletId'];
   const binds = { outletId };
   if (search) {
@@ -153,11 +154,15 @@ const productFilters = ({ outletId, search, categoryId, active }) => {
     clauses.push('p.active = :active');
     binds.active = active ? 1 : 0;
   }
+  if (productType) {
+    clauses.push('p.product_type = :productType');
+    binds.productType = productType;
+  }
   return { where: clauses.join(' AND '), binds };
 };
 
-export const listProducts = async ({ outletId, search, categoryId, active, offset, limit }) => {
-  const { where, binds } = productFilters({ outletId, search, categoryId, active });
+export const listProducts = async ({ outletId, search, categoryId, active, productType, offset, limit }) => {
+  const { where, binds } = productFilters({ outletId, search, categoryId, active, productType });
   const [{ rows }, count] = await Promise.all([
     query(
       `SELECT ${productColumns(outletId)} FROM products p WHERE ${where}
@@ -195,6 +200,7 @@ export const insertProduct = async (
     unlimitedStock,
     minStockThreshold,
     active = true,
+    productType = 'SINGLE',
   },
   conn,
 ) => {
@@ -203,10 +209,10 @@ export const insertProduct = async (
     conn,
     `INSERT INTO products
        (id, merchant_id, outlet_id, category_id, name, sku, sell_price, cost_price, unit, description,
-        unlimited_stock, min_stock_threshold, active)
+        unlimited_stock, min_stock_threshold, active, product_type)
      VALUES
        (:id, :merchantId, :outletId, :categoryId, :name, :sku, :sellPrice, :costPrice, :unit, :description,
-        :unlimitedStock, :minStockThreshold, :active)`,
+        :unlimitedStock, :minStockThreshold, :active, :productType)`,
     {
       id,
       merchantId,
@@ -221,6 +227,7 @@ export const insertProduct = async (
       unlimitedStock: unlimitedStock ? 1 : 0,
       minStockThreshold: minStockThreshold ?? null,
       active: active ? 1 : 0,
+      productType,
     },
   );
 };
@@ -257,6 +264,101 @@ export const setProductStatus = async (merchantId, productId, active, conn) => {
     { merchantId, productId, active: active ? 1 : 0 },
   );
   return rowsAffected === 1;
+};
+
+// ---------------- Paket produk / bundle (M12, PRD-12) ----------------
+
+/**
+ * Kunci batch produk merchant dalam satu statement (urut id) — konvensi urutan kunci yang sama dengan checkout,
+ * dipakai saat paket & komponennya harus dikunci bersama (buat/ubah paket, aktif/nonaktif).
+ */
+export const lockProducts = async (merchantId, productIds, conn) => {
+  const ids = [...new Set(productIds)].sort();
+  if (!ids.length) return [];
+  const { binds, sql } = inList(ids);
+  const { rows } = await exec(
+    conn,
+    `SELECT ${PRODUCT_COLUMNS} FROM products p
+     WHERE p.merchant_id = :merchantId AND p.id IN (${sql})
+     ORDER BY p.id FOR UPDATE OF p.id`,
+    { merchantId, ...binds },
+  );
+  return rows.map(toProductRow);
+};
+
+/**
+ * Isi paket beserta data terkini komponennya. Stok komponen = stok di outlet pemilik komponen (= outlet paket).
+ * Mengembalikan Map<bundleId, komponen[]> urut nama komponen.
+ */
+export const listBundleComponents = async (bundleIds, conn = null) => {
+  const ids = [...new Set(bundleIds)];
+  const result = new Map(ids.map((id) => [id, []]));
+  if (!ids.length) return result;
+  const { binds, sql } = inList(ids);
+  const { rows } = await exec(
+    conn,
+    `SELECT bc.bundle_id, bc.component_id, bc.quantity, cp.name, cp.sku, cp.unit, cp.sell_price, cp.cost_price,
+            cp.active, cp.unlimited_stock, cp.product_type, cp.outlet_id, NVL(s.stock_current, 0) AS stock_current
+       FROM bundle_components bc
+       JOIN products cp ON cp.id = bc.component_id
+       LEFT JOIN outlet_product_stock s ON s.product_id = cp.id AND s.outlet_id = cp.outlet_id
+      WHERE bc.bundle_id IN (${sql})
+      ORDER BY bc.bundle_id, LOWER(cp.name), cp.id`,
+    binds,
+  );
+  for (const r of rows) {
+    result.get(r.BUNDLE_ID).push({
+      componentId: r.COMPONENT_ID,
+      quantity: Number(r.QUANTITY),
+      name: r.NAME,
+      sku: r.SKU,
+      unit: r.UNIT,
+      sellPrice: Number(r.SELL_PRICE),
+      costPrice: r.COST_PRICE == null ? null : Number(r.COST_PRICE),
+      active: r.ACTIVE === 1,
+      unlimitedStock: r.UNLIMITED_STOCK === 1,
+      productType: r.PRODUCT_TYPE,
+      outletId: r.OUTLET_ID,
+      stockCurrent: Number(r.STOCK_CURRENT),
+    });
+  }
+  return result;
+};
+
+/** Ganti seluruh isi paket. */
+export const replaceBundleComponents = async (bundleId, components, conn) => {
+  await exec(conn, 'DELETE FROM bundle_components WHERE bundle_id = :bundleId', { bundleId });
+  for (const { productId, quantity } of components) {
+    await exec(
+      conn,
+      'INSERT INTO bundle_components (bundle_id, component_id, quantity) VALUES (:bundleId, :componentId, :quantity)',
+      { bundleId, componentId: productId, quantity },
+    );
+  }
+};
+
+/** Hapus baris isi paket yang merujuk produk ini, sebagai paket maupun sebagai komponen (sebelum DELETE products). */
+export const deleteBundleLinksOfProduct = async (productId, conn) => {
+  await exec(conn, 'DELETE FROM bundle_components WHERE bundle_id = :productId OR component_id = :productId', { productId });
+};
+
+/** Paket yang memakai produk ini sebagai komponen. */
+export const findBundlesUsingComponent = async (productId, conn) => {
+  const { rows } = await exec(
+    conn,
+    `SELECT p.id, p.name, p.active FROM bundle_components bc JOIN products p ON p.id = bc.bundle_id
+      WHERE bc.component_id = :productId ORDER BY LOWER(p.name), p.id`,
+    { productId },
+  );
+  return rows.map((r) => ({ id: r.ID, name: r.NAME, active: r.ACTIVE === 1 }));
+};
+
+/** Tandai produk pernah terjual (BC-25, BC-55): produk satuan, paket, dan komponen lewat paket. */
+export const markProductsSold = async (productIds, conn) => {
+  const ids = [...new Set(productIds)];
+  if (!ids.length) return;
+  const { binds, sql } = inList(ids);
+  await exec(conn, `UPDATE products SET ever_sold = 1 WHERE ever_sold = 0 AND id IN (${sql})`, binds);
 };
 
 // ---------------- Stok per outlet ----------------
@@ -492,7 +594,7 @@ export const listLowStock = async (merchantId, outletId = null) => {
        FROM products p
        JOIN outlets o ON o.id = p.outlet_id
        LEFT JOIN outlet_product_stock s ON s.product_id = p.id AND s.outlet_id = o.id
-      WHERE p.merchant_id = :merchantId AND p.unlimited_stock = 0
+      WHERE p.merchant_id = :merchantId AND p.unlimited_stock = 0 AND p.product_type = 'SINGLE'
         AND p.min_stock_threshold IS NOT NULL AND NVL(s.stock_current, 0) <= p.min_stock_threshold
         AND ${outletId ? 'o.id = :outletId' : "o.status = 'ACTIVE'"}
       ORDER BY NVL(s.stock_current, 0), LOWER(p.name), p.id, o.code`,
@@ -758,8 +860,10 @@ export const insertOrderItems = async (orderId, items, conn) => {
   for (const item of items) {
     await exec(
       conn,
-      `INSERT INTO order_items (id, order_id, product_id, name, sell_price, cost_price, quantity, unit, line_total)
-       VALUES (:id, :orderId, :productId, :name, :sellPrice, :costPrice, :quantity, :unit, :lineTotal)`,
+      `INSERT INTO order_items
+         (id, order_id, product_id, name, sell_price, cost_price, quantity, unit, line_total, item_type, parent_item_id)
+       VALUES
+         (:id, :orderId, :productId, :name, :sellPrice, :costPrice, :quantity, :unit, :lineTotal, :itemType, :parentItemId)`,
       {
         id: item.id,
         orderId,
@@ -770,6 +874,8 @@ export const insertOrderItems = async (orderId, items, conn) => {
         quantity: item.quantity,
         unit: item.unit ?? null,
         lineTotal: item.lineTotal,
+        itemType: item.itemType ?? 'SINGLE',
+        parentItemId: item.parentItemId ?? null,
       },
     );
   }
@@ -828,6 +934,8 @@ const toOrderItemRow = (r) => ({
   quantity: r.QUANTITY,
   unit: r.UNIT,
   lineTotal: r.LINE_TOTAL,
+  itemType: r.ITEM_TYPE ?? 'SINGLE',
+  parentItemId: r.PARENT_ITEM_ID ?? null,
 });
 
 export const findOrderById = async (orderId, merchantId, conn = null) => {
@@ -845,7 +953,7 @@ export const findOrderById = async (orderId, merchantId, conn = null) => {
   if (!order) return null;
   const itemsResult = await exec(
     conn,
-    `SELECT id, product_id, name, sell_price, cost_price, quantity, unit, line_total
+    `SELECT id, product_id, name, sell_price, cost_price, quantity, unit, line_total, item_type, parent_item_id
      FROM order_items WHERE order_id = :orderId ORDER BY id`,
     { orderId },
   );
@@ -922,7 +1030,7 @@ const restoreOrderStock = async (orderId, type, actor, note, conn) => {
                                WHERE ot.merchant_id = o.merchant_id AND ot.is_primary = 1)) AS outlet_id
        FROM order_items oi
        JOIN orders o ON o.id = oi.order_id
-      WHERE oi.order_id = :orderId AND oi.product_id IS NOT NULL`,
+      WHERE oi.order_id = :orderId AND oi.product_id IS NOT NULL AND oi.item_type <> 'BUNDLE'`,
     { orderId },
   );
   if (!rows.length || !rows[0].OUTLET_ID) return;
@@ -954,13 +1062,72 @@ const restoreOrderStock = async (orderId, type, actor, note, conn) => {
 /** Kembalikan stok order yang sudah PAID (REFUND movement). */
 export const refundOrderStock = (orderId, actor, note, conn) => restoreOrderStock(orderId, 'REFUND', actor, note, conn);
 
+/**
+ * Penjualan per paket dan rincian per produk SINGLE (satuan vs lewat paket) untuk order PAID (PRD-12, BC-56).
+ * `dateColumn` = kolom waktu order pembatas rentang: laporan POS memakai completed_at, rekap bulanan created_at.
+ */
+export const getProductSales = async (merchantId, { fromIso, toIso, outletId = null, dateColumn = 'completed_at' }) => {
+  const column = dateColumn === 'created_at' ? 'o.created_at' : 'o.completed_at';
+  const where = `o.merchant_id = :merchantId AND o.status = 'PAID'
+    AND ${column} >= ${utcParam('fromIso')} AND ${column} < ${utcParam('toIso')}${outletId ? ' AND o.outlet_id = :outletId' : ''}`;
+  const binds = { merchantId, fromIso: toUtcParam(fromIso), toIso: toUtcParam(toIso), ...(outletId ? { outletId } : {}) };
+  const [bundles, products] = await Promise.all([
+    query(
+      `SELECT oi.product_id, MAX(oi.name) AS name, ot.id AS outlet_id, ot.code AS outlet_code, ot.name AS outlet_name,
+              SUM(oi.quantity) AS qty, SUM(oi.line_total) AS total
+         FROM order_items oi
+         JOIN orders o ON o.id = oi.order_id
+         LEFT JOIN outlets ot ON ot.id = o.outlet_id
+        WHERE ${where} AND oi.item_type = 'BUNDLE'
+        GROUP BY oi.product_id, ot.id, ot.code, ot.name
+        ORDER BY qty DESC, name`,
+      binds,
+    ),
+    query(
+      `SELECT oi.product_id, MAX(oi.name) AS name, ot.id AS outlet_id, ot.code AS outlet_code, ot.name AS outlet_name,
+              SUM(oi.quantity) AS qty,
+              SUM(CASE WHEN oi.item_type = 'COMPONENT' THEN 0 ELSE oi.quantity END) AS single_qty,
+              SUM(CASE WHEN oi.item_type = 'COMPONENT' THEN oi.quantity ELSE 0 END) AS bundle_qty,
+              SUM(oi.line_total) AS total,
+              CASE WHEN COUNT(*) = COUNT(oi.cost_price) THEN SUM(oi.cost_price * oi.quantity) END AS cost
+         FROM order_items oi
+         JOIN orders o ON o.id = oi.order_id
+         LEFT JOIN outlets ot ON ot.id = o.outlet_id
+        WHERE ${where} AND oi.item_type <> 'BUNDLE' AND oi.product_id IS NOT NULL
+        GROUP BY oi.product_id, ot.id, ot.code, ot.name
+        ORDER BY qty DESC, name`,
+      binds,
+    ),
+  ]);
+  const outletOf = (r) => (r.OUTLET_ID ? { id: r.OUTLET_ID, code: r.OUTLET_CODE, name: r.OUTLET_NAME } : null);
+  return {
+    bundleSales: bundles.rows.map((r) => ({
+      productId: r.PRODUCT_ID,
+      name: r.NAME,
+      outlet: outletOf(r),
+      quantity: Number(r.QTY),
+      total: Number(r.TOTAL),
+    })),
+    productBreakdown: products.rows.map((r) => ({
+      productId: r.PRODUCT_ID,
+      name: r.NAME,
+      outlet: outletOf(r),
+      quantity: Number(r.QTY),
+      singleQuantity: Number(r.SINGLE_QTY),
+      bundleQuantity: Number(r.BUNDLE_QTY),
+      total: Number(r.TOTAL),
+      cost: r.COST == null ? null : Number(r.COST),
+    })),
+  };
+};
+
 /** Laporan penjualan agregat untuk rentang tanggal. */
 export const getSalesReport = async (merchantId, fromIso, toIso, outletId = null) => {
   const rangeFilter = `o.merchant_id = :merchantId AND o.completed_at >= ${utcParam('fromIso')} AND o.completed_at < ${utcParam('toIso')}${outletId ? ' AND o.outlet_id = :outletId' : ''}`;
   const binds = { merchantId, fromIso: toUtcParam(fromIso), toIso: toUtcParam(toIso) };
   if (outletId) binds.outletId = outletId;
 
-  const [agg, topRows, profitRow, extRow, byOutletRows, outletRows] = await Promise.all([
+  const [agg, topRows, profitRow, extRow, byOutletRows, outletRows, productSales] = await Promise.all([
     query(
       `SELECT
          NVL(SUM(CASE WHEN o.status = 'PAID' THEN o.gross_total ELSE 0 END), 0) AS gross_sales,
@@ -974,10 +1141,12 @@ export const getSalesReport = async (merchantId, fromIso, toIso, outletId = null
       binds,
     ),
     query(
-      `SELECT oi.product_id, oi.name, SUM(oi.quantity) AS qty, SUM(oi.line_total) AS total
+      // Produk satuan + komponen paket (PRD-12); baris paket dikecualikan agar tidak terhitung ganda.
+      `SELECT oi.product_id, oi.name, SUM(oi.quantity) AS qty, SUM(oi.line_total) AS total,
+              SUM(CASE WHEN oi.item_type = 'COMPONENT' THEN oi.quantity ELSE 0 END) AS bundle_qty
        FROM order_items oi
        JOIN orders o ON o.id = oi.order_id
-       WHERE ${rangeFilter} AND o.status = 'PAID' AND oi.product_id IS NOT NULL
+       WHERE ${rangeFilter} AND o.status = 'PAID' AND oi.product_id IS NOT NULL AND oi.item_type <> 'BUNDLE'
        GROUP BY oi.product_id, oi.name
        ORDER BY qty DESC, oi.name
        FETCH FIRST 5 ROWS ONLY`,
@@ -989,7 +1158,7 @@ export const getSalesReport = async (merchantId, fromIso, toIso, outletId = null
          COUNT(CASE WHEN oi.cost_price IS NOT NULL THEN 1 END) AS cost_count
        FROM order_items oi
        JOIN orders o ON o.id = oi.order_id
-       WHERE ${rangeFilter} AND o.status = 'PAID'`,
+       WHERE ${rangeFilter} AND o.status = 'PAID' AND oi.item_type <> 'BUNDLE'`,
       binds,
     ),
     query(
@@ -1019,6 +1188,7 @@ export const getSalesReport = async (merchantId, fromIso, toIso, outletId = null
     outletId
       ? query('SELECT id, code, name FROM outlets WHERE id = :outletId AND merchant_id = :merchantId', { merchantId, outletId })
       : Promise.resolve({ rows: [] }),
+    getProductSales(merchantId, { fromIso, toIso, outletId }),
   ]);
 
   const a = agg.rows[0];
@@ -1038,8 +1208,10 @@ export const getSalesReport = async (merchantId, fromIso, toIso, outletId = null
       productId: r.PRODUCT_ID,
       name: r.NAME,
       quantity: Number(r.QTY),
+      bundleQuantity: Number(r.BUNDLE_QTY),
       total: Number(r.TOTAL),
     })),
+    ...productSales,
     grossProfit: hasProfit ? netSales - Number(cost.TOTAL_COST) : null,
     outlet: outletRows.rows[0]
       ? { id: outletRows.rows[0].ID, code: outletRows.rows[0].CODE, name: outletRows.rows[0].NAME }

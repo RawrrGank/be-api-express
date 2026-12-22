@@ -21,7 +21,7 @@ import {
   MAX_CSV_BYTES,
   MAX_PRODUCT_IMAGE_BYTES,
   orderIdParams,
-  productBody,
+  productCreateBody,
   productDetailQuery,
   productIdParams,
   productImageParams,
@@ -85,7 +85,7 @@ router.delete('/categories/:categoryId', validate({ params: categoryIdParams }),
 // Salin/reset katalog antar-outlet (PRD-11) — OWNER only
 router.post('/catalog/copy', validate({ body: copyCatalogBody }), controller.copyCatalog);
 
-router.post('/products', validate({ body: productBody }), controller.createProduct);
+router.post('/products', validate({ body: productCreateBody }), controller.createProduct);
 router.post('/products/import', singleFileUpload('file', { maxBytes: MAX_CSV_BYTES }), controller.importProducts);
 router.patch(
   '/products/:productId',

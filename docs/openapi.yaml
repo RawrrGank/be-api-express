@@ -2704,7 +2704,10 @@ paths:
         mode ganti-total/reset (PRD-11). OWNER only. Reset menjaga integritas: produk tujuan yang pernah
         terjual dinonaktifkan (bukan dihapus) sehingga stok, riwayat transaksi, dan referensi order tetap utuh;
         produk tanpa riwayat dihapus; lalu salinan baru dimasukkan sebagai produk aktif. Salinan berdiri sendiri
-        (tanpa sinkronisasi ke sumber). Foto produk tidak ikut disalin.
+        (tanpa sinkronisasi ke sumber). Foto produk tidak ikut disalin. Sejak M12 (PRD-12): kriteria "pernah terjual"
+        = `ever_sold` atau punya riwayat stok, sehingga paket yang pernah laku ikut dinonaktifkan, bukan dihapus. Paket
+        aktif sumber ikut disalin dengan komponen yang menunjuk salinan produk di outlet tujuan; paket yang komponennya
+        tidak ikut tersalin dilewati dan dihitung di `bundlesSkipped`.
       tags: [POS - Catalog]
       security:
         - bearerAuth: []
@@ -2737,7 +2740,7 @@ paths:
     get:
       operationId: listProducts
       summary: Daftar produk
-      description: Daftar produk pada satu outlet (katalog per outlet, PRD-11); cari nama/SKU, filter kategori & status, paginasi 20 (PRD-07). OWNER pilih outlet (kosong = outlet utama); CASHIER selalu outletnya. `stockCurrent` = stok outlet pemilik produk.
+      description: Daftar produk pada satu outlet (katalog per outlet, PRD-11); cari nama/SKU, filter kategori, status & jenis produk, paginasi 20 (PRD-07). OWNER pilih outlet (kosong = outlet utama); CASHIER selalu outletnya. `stockCurrent` = stok outlet pemilik produk; untuk paket (BUNDLE) = stok turunan dari komponen (PRD-12, BC-54).
       tags: [POS - Catalog]
       security:
         - bearerAuth: []
@@ -2758,6 +2761,11 @@ paths:
           description: "Filter status produk: true = aktif, false = nonaktif."
           required: false
           schema: { type: boolean }
+        - name: productType
+          in: query
+          description: "Filter jenis produk (PRD-12). SINGLE dipakai form paket untuk memilih komponen."
+          required: false
+          schema: { $ref: './openapi/components/schemas.yaml#/ProductType' }
         - $ref: './openapi/components/parameters.yaml#/PageParam'
         - $ref: './openapi/components/parameters.yaml#/SizeParam'
       responses:
@@ -2782,7 +2790,10 @@ paths:
     post:
       operationId: createProduct
       summary: Buat produk
-      description: Nama unik per merchant; SKU unik bila diisi; harga jual ≥ Rp1 (PRD-02).
+      description: >-
+        Nama unik per outlet (di antara produk aktif); SKU unik bila diisi; harga jual ≥ Rp1 (PRD-02, PRD-11). Paket dibuat
+        dengan `productType: BUNDLE` + `components` (PRD-12): minimal 2 produk SINGLE aktif dari outlet yang sama, tanpa
+        paket bersarang; komponen yang tidak memenuhi → 422 VALIDATION_ERROR per field `components.<i>.productId`.
       tags: [POS - Catalog]
       security:
         - bearerAuth: []
@@ -2816,7 +2827,7 @@ paths:
     post:
       operationId: importProductsCsv
       summary: Impor produk via CSV (web)
-      description: "Kolom wajib CSV: categoryId, name, sellPrice, unit. Kolom opsional: sku, costPrice, description, unlimitedStock, initialStock, minStockThreshold. `initialStock` masuk ke outlet utama. Baris gagal dilaporkan tanpa membatalkan baris valid (PRD-09)."
+      description: "Kolom wajib CSV: categoryId, name, sellPrice, unit. Kolom opsional: sku, costPrice, description, unlimitedStock, initialStock, minStockThreshold. `initialStock` masuk ke outlet utama. Baris gagal dilaporkan tanpa membatalkan baris valid (PRD-09). Semua baris dibuat sebagai produk SINGLE; paket hanya lewat `POST /pos/products` (PRD-12)."
       tags: [POS - Catalog]
       security:
         - bearerAuth: []
@@ -2854,7 +2865,7 @@ paths:
     get:
       operationId: getProduct
       summary: Detail produk
-      description: "Detail produk termasuk stok outlet acuan, batas stok minimum, dan foto (PRD-02). OWNER & CASHIER (kasir baca saja, hanya stok outletnya). OWNER juga mendapat `stockTotal` dan `outletStocks`."
+      description: "Detail produk termasuk stok outlet acuan, batas stok minimum, dan foto (PRD-02). OWNER & CASHIER (kasir baca saja, hanya stok outletnya). OWNER juga mendapat `stockTotal` dan `outletStocks`. Paket (BUNDLE) membawa `components` dengan stok dan status terkini setiap komponen (PRD-12)."
       tags: [POS - Catalog]
       security:
         - bearerAuth: []
@@ -2884,7 +2895,7 @@ paths:
     patch:
       operationId: updateProduct
       summary: Ubah produk
-      description: "Ubah field yang dikirim saja; field lain tetap. initialStock hanya berlaku saat create. Perubahan tidak memengaruhi order, struk, atau riwayat yang sudah ada (BC-24)."
+      description: "Ubah field yang dikirim saja; field lain tetap. initialStock hanya berlaku saat create. Perubahan tidak memengaruhi order, struk, atau riwayat yang sudah ada (BC-24). `productType` tidak bisa diubah. Untuk paket, `components` mengganti seluruh isi paket; perubahan harga komponen tidak mengubah harga paket (PRD-12)."
       tags: [POS - Catalog]
       security:
         - bearerAuth: []
@@ -2922,7 +2933,10 @@ paths:
     delete:
       operationId: deleteProduct
       summary: Hapus produk
-      description: Produk yang pernah terjual tak bisa dihapus (nonaktifkan saja) (BC-25).
+      description: >-
+        Produk yang pernah terjual, termasuk lewat paket, tak bisa dihapus (nonaktifkan saja) (BC-25). Produk yang masih
+        menjadi komponen paket mana pun, aktif maupun nonaktif → 409 PRODUCT_USED_IN_BUNDLE (BC-55). Menghapus paket
+        ikut menghapus isi paketnya.
       tags: [POS - Catalog]
       security:
         - bearerAuth: []
@@ -2947,7 +2961,10 @@ paths:
     patch:
       operationId: setProductStatus
       summary: Aktif/nonaktifkan produk
-      description: Nonaktif tak muncul di grid POS, tetap di riwayat (PRD-03).
+      description: >-
+        Nonaktif tak muncul di grid POS, tetap di riwayat (PRD-03). Menonaktifkan produk yang menjadi komponen paket aktif
+        → 409 PRODUCT_USED_IN_BUNDLE (nonaktifkan paketnya dulu). Mengaktifkan paket yang punya komponen nonaktif → 409
+        PRODUCT_INACTIVE (BC-55).
       tags: [POS - Catalog]
       security:
         - bearerAuth: []
@@ -2979,6 +2996,7 @@ paths:
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
   /pos/products/{productId}/images:
@@ -3061,7 +3079,7 @@ paths:
     post:
       operationId: adjustStock
       summary: Tambah / koreksi stok
-      description: IN atau ADJUSTMENT dengan catatan wajib untuk ADJUSTMENT; stok outlet hasilnya tak boleh negatif (PRD-04). Stok per outlet — OWNER memilih outlet lewat `outletId` (kosong = outlet utama) dan boleh IN/ADJUSTMENT; CASHIER hanya boleh IN di outlet penempatannya (ADJUSTMENT → 403). Produk tanpa stok tidak dapat disesuaikan. Tercatat di riwayat stok dengan outletnya. Respons berisi produk dengan `stockCurrent` outlet tersebut.
+      description: IN atau ADJUSTMENT dengan catatan wajib untuk ADJUSTMENT; stok outlet hasilnya tak boleh negatif (PRD-04). Stok per outlet — OWNER memilih outlet lewat `outletId` (kosong = outlet utama) dan boleh IN/ADJUSTMENT; CASHIER hanya boleh IN di outlet penempatannya (ADJUSTMENT → 403). Produk tanpa stok dan paket (BUNDLE, stoknya diturunkan dari komponen; PRD-12) tidak dapat disesuaikan → 409 CONFLICT. Tercatat di riwayat stok dengan outletnya. Respons berisi produk dengan `stockCurrent` outlet tersebut.
       tags: [POS - Stock]
       security:
         - bearerAuth: []
@@ -3101,7 +3119,7 @@ paths:
     get:
       operationId: getStockHistory
       summary: Riwayat stok produk
-      description: Setiap perubahan mencatat tipe, jumlah, sebelum/sesudah (stok outlet), pelaku, waktu, ref order, dan outlet (PRD-05). Immutable (BC-33). OWNER bisa filter `outletId` (kosong = semua outlet); CASHIER hanya riwayat outlet penempatannya.
+      description: Setiap perubahan mencatat tipe, jumlah, sebelum/sesudah (stok outlet), pelaku, waktu, ref order, dan outlet (PRD-05). Immutable (BC-33). OWNER bisa filter `outletId` (kosong = semua outlet); CASHIER hanya riwayat outlet penempatannya. Paket tidak punya riwayat sendiri (daftar kosong); penjualan paket tercatat di riwayat komponennya sebagai SALE bercatatan "Termasuk via paket …", sedangkan RELEASE/REFUND merujuk order yang sama (PRD-12).
       tags: [POS - Stock]
       security:
         - bearerAuth: []
@@ -3139,7 +3157,7 @@ paths:
     get:
       operationId: listLowStock
       summary: Produk stok menipis
-      description: Produk dengan stok outlet ≤ ambang minimum, satu baris per produk per outlet (PRD-06). OWNER tanpa `outletId` = semua outlet aktif; dengan `outletId` = outlet itu. CASHIER hanya outlet penempatannya.
+      description: Produk dengan stok outlet ≤ ambang minimum, satu baris per produk per outlet (PRD-06). OWNER tanpa `outletId` = semua outlet aktif; dengan `outletId` = outlet itu. CASHIER hanya outlet penempatannya. Paket tidak pernah muncul; yang dipantau komponennya (PRD-12).
       tags: [POS - Stock]
       security:
         - bearerAuth: []
@@ -3413,7 +3431,7 @@ paths:
     post:
       operationId: validateCart
       summary: Validasi keranjang
-      description: Ambil harga/stok terkini; tolak bila berubah; stok = stok outlet − reservasi QRIS PENDING (POS-02/03). Stok dihitung per outlet, stok outlet lain tidak ikut dihitung. OWNER boleh kirim `outletId`; CASHIER memakai outlet dari token.
+      description: Ambil harga/stok terkini; tolak bila berubah; stok = stok outlet − reservasi QRIS PENDING (POS-02/03). Stok dihitung per outlet, stok outlet lain tidak ikut dihitung. OWNER boleh kirim `outletId`; CASHIER memakai outlet dari token. Untuk paket, `available` = stok turunan dari komponen dan paket dengan komponen nonaktif → PRODUCT_INACTIVE (PRD-12, BC-54).
       tags: [POS - Orders]
       security:
         - bearerAuth: []
@@ -3446,7 +3464,7 @@ paths:
     post:
       operationId: checkoutCash
       summary: Checkout tunai
-      description: Bayar tunai ≥ total; hitung kembalian; order langsung PAID (POS-03). Konkurensi stok di-handle server. Order dicatat di outlet kasir (token) atau outlet pilihan OWNER (`outletId`, kosong = outlet utama; BC-48). Outlet nonaktif → 409 OUTLET_INACTIVE.
+      description: Bayar tunai ≥ total; hitung kembalian; order langsung PAID (POS-03). Konkurensi stok di-handle server. Order dicatat di outlet kasir (token) atau outlet pilihan OWNER (`outletId`, kosong = outlet utama; BC-48). Outlet nonaktif → 409 OUTLET_INACTIVE. Paket (PRD-12) dipecah ke komponennya, lalu stok komponen dipotong di outlet order (dijumlah dengan produk satuan yang sama), komponen yang kurang → 422 INSUFFICIENT_STOCK yang menyebut komponennya; isi paket berubah saat checkout berlangsung → 409 CONFLICT (validasi ulang keranjang).
       tags: [POS - Orders]
       security:
         - bearerAuth: []
@@ -3480,7 +3498,7 @@ paths:
     post:
       operationId: checkoutQris
       summary: Checkout QRIS
-      description: Buat order PENDING + QR dinamis 15 menit; stok direservasi (POS-04). Outlet diambil dari token kasir atau `outletId` OWNER (kosong = outlet utama; BC-48). Outlet nonaktif → 409 OUTLET_INACTIVE.
+      description: Buat order PENDING + QR dinamis 15 menit; stok direservasi (POS-04). Outlet diambil dari token kasir atau `outletId` OWNER (kosong = outlet utama; BC-48). Outlet nonaktif → 409 OUTLET_INACTIVE. Paket mereservasi stok komponennya dengan aturan yang sama seperti checkout tunai (PRD-12).
       tags: [POS - Orders]
       security:
         - bearerAuth: []
@@ -3563,7 +3581,7 @@ paths:
     get:
       operationId: getOrder
       summary: Detail order
-      description: "Detail order: item dengan harga saat transaksi, kasir, metode bayar, status, dan nomor referensi pembayaran (POS-07). CASHIER hanya bisa membuka order miliknya (POS-13)."
+      description: "Detail order: item dengan harga saat transaksi, kasir, metode bayar, status, dan nomor referensi pembayaran (POS-07). CASHIER hanya bisa membuka order miliknya (POS-13). Paket tampil sebagai satu item `productType: BUNDLE` dengan `components` (PRD-12)."
       tags: [POS - Orders]
       security:
         - bearerAuth: []
@@ -3594,7 +3612,7 @@ paths:
     post:
       operationId: cancelOrder
       summary: Batalkan order QRIS PENDING
-      description: PENDING → CANCELLED; stok reservasi dilepas (POS-05). Kasir hanya order sendiri; OWNER semua.
+      description: PENDING → CANCELLED; stok reservasi dilepas (POS-05), untuk paket ke stok komponennya (PRD-12). Kasir hanya order sendiri; OWNER semua.
       tags: [POS - Orders]
       security:
         - bearerAuth: []
@@ -3658,7 +3676,7 @@ paths:
     get:
       operationId: getReceipt
       summary: Struk digital
-      description: Data struk (nama merchant, nomor transaksi, kasir, item, total, metode, tunai+kembalian) (POS-06). Unduh gambar/PDF via Accept.
+      description: Data struk (nama merchant, nomor transaksi, kasir, item, total, metode, tunai+kembalian) (POS-06). Unduh gambar/PDF via Accept. Paket dicetak satu baris dengan harga paket, rincian komponen di bawahnya tanpa harga (PRD-12).
       tags: [POS - Orders]
       security:
         - bearerAuth: []
@@ -3691,7 +3709,7 @@ paths:
     post:
       operationId: refundOrder
       summary: Refund order (OWNER)
-      description: Order penuh; alasan wajib; ≤7 hari WIB; stok dikembalikan; dicatat di riwayat. QRIS = log saja (tanpa reversal dana) (POS-10).
+      description: Order penuh; alasan wajib; ≤7 hari WIB; stok dikembalikan (untuk paket ke stok komponennya, PRD-12); dicatat di riwayat. QRIS = log saja (tanpa reversal dana) (POS-10).
       tags: [POS - Orders]
       security:
         - bearerAuth: []
@@ -3732,7 +3750,7 @@ paths:
     get:
       operationId: getSalesReport
       summary: Laporan penjualan
-      description: Per hari/rentang & per outlet atau semua outlet — kotor, diskon, bersih, jumlah transaksi, tunai vs QRIS, 5 produk teratas, estimasi laba kotor (POS-08/11 v2.2). Tanpa `outletId` ditambah `byOutlet[]`.
+      description: Per hari/rentang & per outlet atau semua outlet — kotor, diskon, bersih, jumlah transaksi, tunai vs QRIS, 5 produk teratas, estimasi laba kotor (POS-08/11 v2.2). Tanpa `outletId` ditambah `byOutlet[]`. Sejak M12 (PRD-12) ditambah `bundleSales[]` per paket dan `productBreakdown[]` per produk (satuan vs lewat paket); produk terlaris dan laba kotor menghitung komponen paket tanpa menghitung paket dua kali.
       tags: [POS - Orders]
       security:
         - bearerAuth: []
@@ -3901,7 +3919,8 @@ paths:
       description: >-
         Rekap pemasukan + penjualan (bila POS aktif) sebagai PDF/CSV (ANL-03), per outlet atau semua outlet (dengan kolom
         outlet). Total, rincian per sumber, per outlet, dan harian hanya menghitung QRIS SUCCESS; pembayaran TUNAI hanya
-        tampil di bagian ringkasan order POS (POS-03).
+        tampil di bagian ringkasan order POS (POS-03). Bila POS aktif, ditambah bagian Penjualan Paket dan Rincian Produk
+        per outlet (satuan vs lewat paket) dengan aturan yang sama seperti laporan penjualan POS (PRD-12).
       tags: [Analytics]
       security:
         - bearerAuth: []

@@ -3,7 +3,7 @@
 > Rencana implementasi backend yang menurunkan kontrak [`docs/openapi.yaml`](./openapi.yaml) (SSOT).
 > Dua dimensi: **milestone** (urutan/dependensi) + **track kepemilikan** (tim 2–3 orang).
 
-## Status Implementasi (per 2026-12-21)
+## Status Implementasi (per 2026-12-22)
 
 | Milestone | Status | Catatan |
 |---|---|---|
@@ -17,8 +17,9 @@
 | M7 — Backoffice & Admin | ✅ Selesai | Reference module: 7 endpoint, semua mounted di /reference |
 | M8 — Simulasi rekening wondr & Settlement | ✅ Selesai (BE) | PRD 3.14: 15 endpoint baru, peran NASABAH, settlement 5x sehari (08/11/14/17/20 WIB) + manual, ONB-12, ONB-13, email Brevo (NOTIF-06). Test hijau lokal (299/299). Lihat bagian M8 di §5 |
 | M9 — Multi-outlet & nasabah multi-rekening | ✅ Backend selesai & diverifikasi; rollout data & klien pending | PRD v2.2 §3.15 + revisi 3.14: outlet, OTP email, filter/isolasi, kasir per outlet (termasuk bug login-kasir diperbaiki 16 Des), nasabah multi-rekening, dan settlement per outlet. Migrasi aditif dan backfill tersedia; jalankan backfill + aktifkan `CASHIER_LOGIN_REQUIRE_OUTLET` saat klien siap. Lihat bagian M9 di §5 |
-| M10 — Stok per outlet | ✅ Backend selesai di branch `feat/stock-per-outlet` (belum dirilis); klien pending | PRD v2.3: katalog & harga tetap per merchant, jumlah stok per outlet (BC-51 direvisi, PRD-10), kasir boleh stok masuk (POS-18), tanpa transfer antaroutlet. Migrasi `outlet_product_stock` + backfill stok lama ke outlet utama. Test hijau lokal (357/357). Lihat bagian M10 di §5 |
-| M11 — Katalog per outlet | ✅ Backend selesai di branch `feat/catalog-per-outlet` (belum dirilis); klien pending | PRD v2.4: **katalog, harga, & kategori kini per outlet** (BC-51 direvisi lagi, PRD-11). Produk/kategori milik satu outlet; outlet baru mulai kosong, diisi lewat **salin-ganti-total** (`POST /pos/catalog/copy`, OWNER only) dari outlet lain merchant yang sama. Reset menonaktifkan produk ber-riwayat (bukan hapus) → stok/histori/order utuh. Migrasi `products`/`categories` + `outlet_id` (nullable, pola M9; unik per-outlet active-scoped), backfill ke outlet utama (migrasi + `scripts/backfill-outlets.js`). Tanpa sinkronisasi, tanpa mode merge. Test hijau lokal (370/370). |
+| M10 — Stok per outlet | ✅ Backend selesai, di-merge ke `main` (PR #23); klien pending | PRD v2.3: katalog & harga tetap per merchant, jumlah stok per outlet (BC-51 direvisi, PRD-10), kasir boleh stok masuk (POS-18), tanpa transfer antaroutlet. Migrasi `outlet_product_stock` + backfill stok lama ke outlet utama. Test hijau lokal (357/357). Lihat bagian M10 di §5 |
+| M11 — Katalog per outlet | ✅ Backend selesai, di-merge ke `main` (PR #26); klien pending | PRD v2.4: **katalog, harga, & kategori kini per outlet** (BC-51 direvisi lagi, PRD-11). Produk/kategori milik satu outlet; outlet baru mulai kosong, diisi lewat **salin-ganti-total** (`POST /pos/catalog/copy`, OWNER only) dari outlet lain merchant yang sama. Reset menonaktifkan produk ber-riwayat (bukan hapus) → stok/histori/order utuh. Migrasi `products`/`categories` + `outlet_id` (nullable, pola M9; unik per-outlet active-scoped), backfill ke outlet utama (migrasi + `scripts/backfill-outlets.js`). Tanpa sinkronisasi, tanpa mode merge. Test hijau lokal (370/370). |
+| M12 — Paket produk (bundle) | ✅ Backend selesai di branch `feat/bundle-produk` (belum di-merge); klien pending | PRD v2.5: produk `BUNDLE` milik satu outlet berisi ≥ 2 produk SINGLE outlet yang sama (PRD-12, BC-54–56). Stok paket **turunan** dari `outlet_product_stock` komponen, checkout memecah paket ke komponen, snapshot induk + komponen di `order_items` dengan alokasi pendapatan, laporan per paket + rincian per produk. `ever_sold` kini diisi saat checkout (temuan audit #15 tertutup). Migrasi `20261222100001__bundle_products.sql`. Test hijau lokal (395/396; satu-satunya gagal = uji OTP paralel di `auth.test.js` yang juga flaky di `main`). Lihat bagian M12 di §5 dan `docs/research/bundle-produk.md` |
 
 ### M5 — Detail endpoint
 
@@ -96,6 +97,7 @@ Catatan teknis M5:
 | Merchant | `MERCHANTS`, `MERCHANT_STATUS_HISTORY` |
 | Uang | `QRIS_STATIC`, `PAYMENTS`, `WEBHOOK_LOG` (idempotensi X-EXTERNAL-ID juga di Redis) |
 | POS | `CATEGORIES`, `PRODUCTS`, `PRODUCT_IMAGES`, `STOCK_HISTORY`, `CASHIERS`, `ORDERS`, `ORDER_ITEMS` |
+| Paket produk (M12, rencana) | `PRODUCTS.product_type` (`SINGLE`/`BUNDLE`, default `SINGLE`); `BUNDLE_COMPONENTS` (`bundle_id → PRODUCTS`, `component_id → PRODUCTS`, `quantity > 0`; PK `(bundle_id, component_id)`, indeks `component_id`); `ORDER_ITEMS.item_type` (`SINGLE`/`BUNDLE`/`COMPONENT`) + `parent_item_id`. Paket tidak pernah punya baris `OUTLET_PRODUCT_STOCK` |
 | Stok per outlet (M10) | `OUTLET_PRODUCT_STOCK` (`merchant_id`, `outlet_id → OUTLETS`, `product_id → PRODUCTS`, `stock_current ≥ 0`; unik `(outlet_id, product_id)`). Baris belum ada = stok 0, dibuat saat pertama ditulis. `PRODUCTS.stock_current` deprecated (di-drop di migrasi lanjutan) |
 | Pendukung | `NOTIFICATIONS`, `REF_BUSINESS_TYPES`, `REF_CITIES`, `REF_MDR_TARIFFS`, `REF_NOMINAL_LIMITS` |
 | Simulasi rekening & settlement (M8) | `SIM_ACCOUNTS` (FK `USERS` NASABAH), `SIM_ACCOUNT_MUTATIONS` (append-only), `SETTLEMENTS`; `MERCHANTS.settlement_account_id → SIM_ACCOUNTS` (unik), `MERCHANTS.settlement_last_run_at`, `PAYMENTS.settlement_id → SETTLEMENTS` |
@@ -378,6 +380,68 @@ Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (D
 
 - **DoD backend**: ✅ kontrak lulus `lint:api` + bundle; ✅ migrasi + backfill diuji di Oracle lokal; ✅ integrasi `tests/integration/pos-outlet-stock.test.js` (isolasi stok antar outlet, aturan kasir, checkout/release/refund ke outlet order, balapan stok terakhir, outlet merchant lain → 404, produk menjadi tanpa stok); ✅ seluruh suite hijau (357/357). **Gate rilis**: terapkan migrasi di lingkungan target, cek merchant tanpa outlet utama (stoknya ikut `outlet:backfill`), lalu rilis bersamaan dengan klien yang sudah membaca `stockOutletId`.
 
+### M12 — Paket produk (bundle) `[C]` ✅ Backend selesai (branch `feat/bundle-produk`, belum di-merge)
+
+- **Tujuan**: PRD v2.5 / PRD-12 — OWNER membuat paket berharga tetap dari beberapa produk satuan di outlet yang sama. Stok paket selalu mengikuti stok komponennya, dan laporan per produk tetap benar (tidak ada titik buta, tidak ada hitungan ganda). Riset pasar & alternatif: `docs/research/bundle-produk.md`.
+- **Keputusan (22 Des 2026, usulan default; bisa ditinjau ulang)** — rinci di PRD §5:
+  - Paket = baris `products` bertipe `BUNDLE`; komponen = produk `SINGLE` aktif milik **outlet yang sama**, minimal 2, **tanpa bersarang**. `product_type` tidak bisa diubah setelah create.
+  - Komponen kurang → checkout **ditolak** (`INSUFFICIENT_STOCK`), bukan stok negatif (`CHECK stock_current >= 0` tetap).
+  - Alokasi pendapatan proporsional terhadap **harga jual** satuan × qty (BC-56), pembulatan ke bawah + sisa ke komponen bernilai terbesar; semua harga 0 → proporsi qty. Dihitung sekali saat checkout.
+  - Paket ikut disalin di `copyCatalog`. Laporan: POS (`getSalesReport`) + rekap bulanan PDF/CSV. Analitik uang masuk tidak berubah (tidak membaca `order_items`).
+  - Di luar cakupan: paket lintas outlet, bersarang, pilihan komponen, harga otomatis dari komponen, refund sebagian, impor paket via CSV.
+- **Prasyarat** (akhirnya dikerjakan di branch yang sama, bukan PR terpisah):
+  - ✅ **Temuan audit #15** — isi `products.ever_sold = 1` saat checkout untuk semua produk yang terjual (termasuk produk tanpa stok). Wajib: aturan hapus dan reset salin katalog untuk paket bergantung padanya karena paket tidak pernah punya `stock_history`.
+  - **Temuan audit #14** (belum) — laba kotor masih menganggap HPP kosong = 0. Baris `BUNDLE` sudah dikecualikan dari query HPP, jadi perbaikan #14 nanti tidak terganggu oleh paket.
+  - Temuan audit #13 (tanggal refund di laporan) tidak berkaitan langsung.
+- **Perubahan kontrak** (`docs/openapi/**`, aditif — sudah diterapkan, lulus `lint:api`):
+
+| Endpoint / skema | Perubahan |
+|---|---|
+| `ProductType` (enum baru), `ErrorCode.PRODUCT_USED_IN_BUNDLE` (409) | Enum `SINGLE`/`BUNDLE`; kode galat hapus/nonaktif komponen yang dipakai paket |
+| `Product` | `productType`, `components[]` (`BundleComponent`: produk, qty, harga, HPP, status, stok terkini). Untuk BUNDLE: `stockCurrent`/`stockTotal`/`outletStocks` = stok turunan, `unlimitedStock` = semua komponen tanpa stok, `costPrice` = Σ HPP komponen (null bila ada yang kosong), `minStockThreshold` = null |
+| `POST /pos/products`, `PATCH /pos/products/{id}` | Body `productType` (create saja) + `components[]` (`BundleComponentInput`, 2–20, unik). BUNDLE menolak `unlimitedStock`/`initialStock`/`minStockThreshold`/`costPrice`. Komponen tidak valid → 422 per `components.<i>.productId`. PATCH `components` = ganti seluruh isi |
+| `GET /pos/products` | Query `productType` (form paket memilih komponen SINGLE) |
+| `PATCH /pos/products/{id}/status`, `DELETE /pos/products/{id}` | 409 `PRODUCT_USED_IN_BUNDLE`; aktifkan paket dengan komponen nonaktif → 409 `PRODUCT_INACTIVE` (BC-55) |
+| `POST /pos/products/{id}/stock` | Paket → 409 `CONFLICT` |
+| `GET /pos/products/{id}/stock/history`, `GET /pos/stock/low` | Paket: riwayat kosong, tidak pernah muncul di stok menipis |
+| `POST /pos/cart/validate` | `CartLineCheck.productType`; `available` paket = stok turunan |
+| Checkout tunai/QRIS | Paket dipecah ke komponen; isi paket berubah di tengah checkout → 409 `CONFLICT` |
+| `Order.items[]` (detail, struk, checkout) | `OrderItem.productType` + `components[]` (`OrderItemComponent`, total = alokasi). Baris `COMPONENT` **tidak** muncul di level atas `items`, jadi klien lama tetap menampilkan paket sebagai satu baris |
+| `POST /pos/catalog/copy` | `CopyCatalogResult.bundlesCopied`, `bundlesSkipped`; `productsCopied` = produk SINGLE |
+| `GET /pos/reports/sales` | `bundleSales[]` (`BundleSalesItem`), `productBreakdown[]` (`ProductSalesItem`: satuan vs lewat paket), `TopProduct.bundleQuantity` |
+| `GET /analytics/revenue/export` | Bagian Penjualan Paket + Rincian Produk per outlet (PDF & CSV) |
+
+- **Implementasi**:
+  - **Migrasi aditif** `<ts>__bundle_products.sql` (pola M9–M11): `products.product_type`, tabel `bundle_components`, `order_items.item_type` + `parent_item_id`. Rollback: drop kolom/tabel (order paket yang sudah ada kehilangan struktur induk-anak).
+  - `src/constants/enums.js` + `error-codes.js`: ikuti `ProductType` dan `PRODUCT_USED_IN_BUNDLE` dari kontrak.
+  - **CRUD paket** (`pos.service.js` `insertProduct`/`updateProduct`): validasi komponen (SINGLE, aktif, outlet sama, unik, ≥ 2), tulis `bundle_components` dalam transaksi yang sama; PATCH `components` mengunci baris produk paket (`FOR UPDATE`) lalu mengganti isinya. Tolak perubahan `productType` dan field stok/HPP untuk BUNDLE.
+  - **Stok turunan** (`STOCK_COLUMNS` di `pos.repository.js`, `toProduct` di `pos.mapper.js`): satu query agregat `FLOOR(MIN(stok_komponen / qty))` dari `outlet_product_stock` komponen (komponen unlimited diabaikan), dipakai daftar/detail produk dan `validateCart`. Tanpa ini paket selalu tampil stok 0.
+  - **Checkout** (`buildOrder`, `deductStock`):
+    1. Baca komposisi paket di keranjang **tanpa kunci**.
+    2. Kunci paket + semua komponen dalam **satu** `findProductsForCheckout` (urut id), lalu `lockOutletStocks` komponen — konvensi urutan kunci "produk dulu, lalu stok outlet" tetap.
+    3. **Baca ulang** komposisi; bila berbeda dari langkah 1 → 409 `CONFLICT` (klien memvalidasi ulang keranjang). Ini mencegah deadlock akibat mengunci komponen setelah paket.
+    4. Pastikan setiap komponen masih aktif (pengaman tambahan selain BC-55).
+    5. Expand paket ke qty komponen, gabungkan dengan produk satuan yang sama, lalu `deductStock` seperti biasa (LOW_STOCK komponen ikut jalan). `stock_history` tetap **satu baris agregat per produk**; bila ada qty dari paket, `note` = "Termasuk via paket: <nama> ×<qty>, …".
+    6. Tulis `order_items`: satu baris `BUNDLE` (harga paket, `cost_price` NULL) + N baris `COMPONENT` (`parent_item_id`, qty total, `sell_price` snapshot, `line_total` = alokasi, `cost_price` snapshot).
+    7. Set `ever_sold = 1` untuk paket, komponen, dan produk satuan di order itu. Ini juga berlaku untuk order QRIS yang akhirnya batal atau kedaluwarsa, karena produknya sudah dirujuk riwayat order.
+  - **Kembalikan stok** (`restoreOrderStock`): filter `item_type <> 'BUNDLE'`. Tanpa filter, `lockOutletStocks` membuat baris stok fiktif untuk paket. Berlaku untuk refund, batal, dan kedaluwarsa (`payments.service.js` `closePayment` → `releaseOrderStock`).
+  - **Guard katalog**: `adjustStock` menolak BUNDLE (409, pola produk tanpa stok); `deleteProduct` menolak produk yang dirujuk `bundle_components` mana pun (409 `PRODUCT_USED_IN_BUNDLE`) dan menghapus baris komposisi paket sebelum menghapus paket (FK); `setProductStatus` menolak menonaktifkan komponen paket aktif dan mengaktifkan paket berkomponen nonaktif; `importProductsCsv` selalu SINGLE.
+  - **Salin katalog** (`copyCatalog`): kriteria reset = `ever_sold = 1` **atau** punya `stock_history` → nonaktifkan; selain itu hapus. Sebelum menghapus produk, hapus baris `bundle_components` yang merujuknya (sebagai paket maupun komponen) agar FK tidak menolak — termasuk komponen yang ditambahkan ke paket nonaktif setelah paket itu laku. Salin SINGLE dulu sambil mencatat peta `id sumber → id baru`, lalu salin BUNDLE aktif dengan komponen terpetakan; paket yang komponennya tidak tersalin dilewati (`bundlesSkipped`). **Wajib sejak hari pertama**: tanpa perubahan ini, `listActiveProductsForOutlet` + `insertProduct` menyalin paket sebagai produk SINGLE berstok 0.
+  - **Detail order & struk** (`toOrder` di `pos.mapper.js`, `GET /pos/orders/{id}/receipt`): kelompokkan `COMPONENT` di bawah induk `BUNDLE` lewat `parent_item_id`.
+  - **Laporan** (`getSalesReport`): `topProducts` & HPP/laba membaca `SINGLE` + `COMPONENT`; `bundleSales` membaca `BUNDLE`; `productBreakdown` per (outlet, produk) dengan qty satuan vs via paket. Revenue tetap dari `orders`. Rekap PDF/CSV (`recap-pdf.js`, `analytics.service.js` `buildCsv`): dua bagian baru per outlet.
+- **Catatan teknis / risiko**:
+  - **Konkurensi**: checkout paket mengunci baris `products` komponen, sehingga checkout produk satuan yang sama ikut diserialkan (benar, sama seperti M10).
+  - **Kompatibilitas klien**: aditif. Klien lama melihat paket sebagai produk biasa dengan stok turunan, dan item order paket sebagai satu baris. Klien wajib membaca `productType` sebelum menawarkan stok masuk/koreksi.
+  - **Data lama**: semua produk dan item order lama otomatis `SINGLE` lewat default kolom.
+- **Status klien (rencana)**:
+
+| Klien | Pekerjaan | Rujukan |
+|---|---|---|
+| fe-web | Form paket (pilih komponen SINGLE + qty), label & stok turunan paket di daftar/detail produk dan grid Kasir, sembunyikan stok masuk/koreksi untuk paket, struk & detail transaksi berkelompok, laporan penjualan paket + rincian produk, hasil salin katalog, galat `PRODUCT_USED_IN_BUNDLE` | `fe-web/docs/BUNDLE-PRODUK-FE.md` |
+| fe-mobile | Sama dengan web (tanpa impor CSV). Butuh dukungan katalog per outlet (PRD v2.4) di mobile lebih dulu | `fe-mobile/docs/bundle-produk-handoff.md` |
+
+- **DoD backend**: kontrak lulus `lint:api` + bundle (✅ sudah); migrasi up/down diuji di Oracle lokal; unit: alokasi pembulatan (Σ alokasi = harga paket, sisa ke komponen terbesar, semua harga 0) dan stok turunan (komponen unlimited, semua unlimited, qty > 1); integrasi di `pos.test.js` / `pos-outlet-stock.test.js` (lihat `docs/TESTING_STRATEGY.md` baris M12): checkout paket memotong stok komponen di outlet order saja, gabungan paket + satuan, komponen kurang → 422, cancel/expiry/refund mengembalikan stok komponen tanpa baris stok paket, adjust stok paket → 409, guard hapus/nonaktif komponen, komponen beda outlet → 422, salin katalog membawa paket terpetakan, laporan tanpa hitungan ganda; seluruh suite lama tetap hijau.
+
 ---
 
 ## 6. Pembagian Tim & Paralelisasi (3 track, ciut ke 2)
@@ -444,3 +508,4 @@ Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (D
 4. `M6` lalu `M7` saat data & modul stabil.
 5. `M8` (rekening simulasi → ONB-12/13 → settlement + email), lalu klien: fe-backoffice ✅, fe-web, fe-mobile, simulator (lihat "Status klien" di M8).
 6. `M9` (PRD v2.2): kontrak OpenAPI → migrasi aditif + `outlet:backfill` → modul `outlets` + OTP → routing QRIS/pembayaran/settlement per outlet ∥ POS/kasir per outlet → migrasi `NOT NULL` → klien (lihat "Status klien" di M9). Login kasir dengan `outletCode` dirilis serentak dengan fe-web & fe-mobile.
+7. `M12` (PRD v2.5): perbaikan `ever_sold` (#15, + #14) di PR terpisah → kontrak (✅) → migrasi aditif → CRUD paket + stok turunan → checkout/restore/guard → salin katalog → laporan & rekap → klien (lihat "Status klien" di M12). Kontrak aditif, jadi backend bisa dirilis sebelum klien.

@@ -193,6 +193,9 @@ const resetSeed = async (conn, merchant) => {
     ['settlements', `DELETE FROM settlements WHERE merchant_id = :merchantId AND id LIKE :seedLike`],
     ['product_images', `DELETE FROM product_images WHERE product_id LIKE :seedLike AND :merchantId IS NOT NULL`],
     ['outlet_product_stock', `DELETE FROM outlet_product_stock WHERE merchant_id = :merchantId AND product_id LIKE :seedLike`],
+    // Paket buatan pengguna yang memakai produk seed sebagai komponen ikut kehilangan baris isinya (FK, PRD-12).
+    ['bundle_components', `DELETE FROM bundle_components WHERE (bundle_id LIKE :seedLike OR component_id LIKE :seedLike)
+                           AND :merchantId IS NOT NULL`],
     ['products', `DELETE FROM products WHERE merchant_id = :merchantId AND id LIKE :seedLike`],
     ['categories', `DELETE FROM categories c WHERE c.merchant_id = :merchantId AND c.id LIKE :seedLike
                     AND NOT EXISTS (SELECT 1 FROM products p WHERE p.category_id = c.id)`],

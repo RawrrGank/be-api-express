@@ -12,6 +12,9 @@ export const PaymentSource = values('STATIC_QRIS', 'TERIMA_PEMBAYARAN', 'POS');
 export const PaymentMethod = values('CASH', 'QRIS');
 export const PaymentStatus = values('PENDING', 'SUCCESS', 'EXPIRED', 'CANCELLED', 'NEEDS_REVIEW');
 export const StockMovementType = values('IN', 'SALE', 'ADJUSTMENT', 'RELEASE', 'REFUND');
+export const ProductType = values('SINGLE', 'BUNDLE');
+// Jenis baris order_items (internal; API hanya menampilkan SINGLE/BUNDLE, COMPONENT bersarang di paketnya).
+export const OrderItemType = values('SINGLE', 'BUNDLE', 'COMPONENT');
 export const OtpPurpose = values('REGISTRATION', 'PASSWORD_RESET');
 // OUTLET_CHANGE sengaja TIDAK masuk OtpPurpose publik (dipakai validasi /auth/otp/*):
 // OTP perubahan outlet (OUT-07) terikat changeId & hanya diverifikasi di /outlets/changes/{changeId}/confirm.

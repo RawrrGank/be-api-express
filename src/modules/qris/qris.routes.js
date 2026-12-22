@@ -4,7 +4,7 @@ import { Role } from '../../constants/enums.js';
 import { authenticate, requireMerchantActive, requireRole } from '../../middlewares/auth.js';
 import { validate } from '../../middlewares/validate.js';
 import { created, ok } from '../../utils/response.js';
-import { createDynamicQrisBody, qrisStaticQuery } from '../payments/payments.schema.js';
+import { createCpmBody, createDynamicQrisBody, qrisStaticQuery } from '../payments/payments.schema.js';
 import * as paymentsService from '../payments/payments.service.js';
 import * as qrisService from './qris.service.js';
 
@@ -34,6 +34,12 @@ router.get('/static/pdf', requireRole(Role.OWNER, Role.CASHIER), validate({ quer
 router.post('/dynamic', requireRole(Role.OWNER), requireMerchantActive, validate({ body: createDynamicQrisBody }), async (req, res) => {
   const data = await paymentsService.createDynamicQris(req.user, req.validated.body);
   return created(res, data, `${env.apiPrefix}/payments/${data.paymentId}`);
+});
+
+// QR-16: QRIS CPM — kasir memindai QR pelanggan. Use-case kasir (OWNER + CASHIER), beda dari /dynamic (OWNER saja).
+router.post('/cpm', requireRole(Role.OWNER, Role.CASHIER), requireMerchantActive, validate({ body: createCpmBody }), async (req, res) => {
+  const data = await paymentsService.createCpmPayment(req.user, req.validated.body);
+  return created(res, data, `${env.apiPrefix}/payments/${data.id}`);
 });
 
 export default router;

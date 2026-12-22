@@ -2256,6 +2256,47 @@ paths:
         '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
+  /qris/cpm:
+    post:
+      operationId: createCpmPayment
+      summary: QRIS CPM (merchant memindai QR pelanggan)
+      description: >-
+        OWNER/CASHIER memindai QR pelanggan (CPM, QR-16) → backend mengirim `qrContent` ke penyedia (SNAP qr-cpm-payment,
+        Service Code 60) dan mengembalikan hasil sinkron. Membuat `Payment` (source=TERIMA_PEMBAYARAN, qrMode=CPM, tanpa
+        order & tanpa qrString): penyedia balas `00` → SUCCESS; `06` → FAILED; `03` → PENDING (dituntaskan job qr-cpm-query).
+        Penyedia timeout/tak dapat dihubungi → tetap PENDING (hindari dobel debit). Nominal melebihi batas CPM → 422.
+        CASHIER dikunci ke outlet penempatannya (klaim JWT menang atas `outletId`). Tidak ada webhook callback untuk CPM.
+      tags: [QRIS]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/CpmPaymentRequest' }
+      responses:
+        '201':
+          description: 'Transaksi CPM dibuat (status final SUCCESS/PENDING/FAILED pada data).'
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+            Location: { $ref: './openapi/components/headers.yaml#/Location' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/Payment' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403': { $ref: './openapi/components/responses.yaml#/Forbidden' }
+        '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
+        '409': { $ref: './openapi/components/responses.yaml#/Conflict' }
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+        '503': { $ref: './openapi/components/responses.yaml#/ServiceUnavailable' }
+
   # ================= Payments / Mutasi (B2, OWNER) =================
   /payments:
     get:

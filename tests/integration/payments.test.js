@@ -19,13 +19,15 @@ const providerServer = createServer((req, res) => {
   if (provider.mode === 'timeout') return setTimeout(() => send(200, {}), 2000);
   if (provider.mode === 'error') return send(500, { responseCode: '5004700', responseMessage: 'General Error' });
   const paid = provider.mode === 'paid';
+  const failed = provider.mode === 'failed'; // CPM ditolak penyedia (QR-16)
   return send(200, {
     responseCode: '2004700',
     responseMessage: 'Successful',
-    latestTransactionStatus: paid ? '00' : '03',
+    latestTransactionStatus: failed ? '06' : paid ? '00' : '03',
     paidTime: paid ? (provider.paidTime ?? new Date().toISOString()) : null,
     ...(provider.amountValue ? { amount: { value: provider.amountValue, currency: 'IDR' } } : {}),
-    ...(provider.referenceNo ? { originalReferenceNo: provider.referenceNo } : {}),
+    ...(provider.referenceNo ? { referenceNo: provider.referenceNo, originalReferenceNo: provider.referenceNo } : {}),
+    additionalInfo: { issuerName: 'Bank Uji', issuerRrn: '123456789012' },
   });
 });
 await new Promise((resolve) => providerServer.listen(0, '127.0.0.1', resolve));
@@ -238,6 +240,67 @@ describe('M3 Pembayaran & QRIS (integrasi)', { skip: !infraReady && 'Oracle/Redi
       const again = await api(owner.token).post(`/payments/${qr.paymentId}/cancel`);
       assert.equal(again.status, 409);
       assert.equal(again.body.error.code, 'INVALID_STATUS_TRANSITION');
+    });
+  });
+
+  describe('QRIS CPM — merchant memindai QR pelanggan (QR-16)', () => {
+    it('penyedia 00 → SUCCESS sinkron: qrMode CPM, tanpa qrString, MDR terhitung', async () => {
+      const owner = await merchantOwner({ scale: 'KECIL' });
+      provider.mode = 'paid';
+      provider.referenceNo = providerRef();
+      const res = await api(owner.token).post('/qris/cpm').send({ amount: 150000, qrContent: 'QR-PELANGGAN-XYZ' });
+      assert.equal(res.status, 201, JSON.stringify(res.body));
+      assert.equal(res.headers.location, `${env.apiPrefix}/payments/${res.body.data.id}`);
+      const d = res.body.data;
+      assert.equal(d.status, 'SUCCESS');
+      assert.equal(d.qrMode, 'CPM');
+      assert.equal(d.qrString, null);
+      assert.equal(d.mdr.mdrAmount, 1050); // KECIL 0,7% dari 150.000
+      const row = await paymentRow(d.id);
+      assert.equal(row.STATUS, 'SUCCESS');
+      assert.equal(row.REFERENCE_NO, provider.referenceNo);
+    });
+
+    it('penyedia 06 → FAILED', async () => {
+      const owner = await merchantOwner();
+      provider.mode = 'failed';
+      const res = await api(owner.token).post('/qris/cpm').send({ amount: 20000, qrContent: 'QR-SALDO-KURANG' });
+      assert.equal(res.status, 201, JSON.stringify(res.body));
+      assert.equal(res.body.data.status, 'FAILED');
+      assert.equal((await paymentRow(res.body.data.id)).STATUS, 'FAILED');
+    });
+
+    it('nominal melebihi batas CPM → 422; merchant SUSPENDED → 403', async () => {
+      const owner = await merchantOwner();
+      const over = await api(owner.token).post('/qris/cpm').send({ amount: 6_000_000, qrContent: 'Q' });
+      assert.equal(over.status, 422);
+      assert.equal(over.body.error.details[0].field, 'amount');
+      const suspended = await merchantOwner({ status: 'SUSPENDED' });
+      const res = await api(suspended.token).post('/qris/cpm').send({ amount: 1000, qrContent: 'Q' });
+      assert.equal(res.status, 403);
+      assert.equal(res.body.error.code, 'MERCHANT_SUSPENDED');
+    });
+
+    it('job: penyedia 03 → PENDING; tak terjangkau + lewat TTL tetap PENDING (tak FAILED palsu); 03 + lewat TTL → FAILED', async () => {
+      const owner = await merchantOwner();
+      provider.mode = 'unpaid'; // penyedia balas 03 (pending)
+      const res = await api(owner.token).post('/qris/cpm').send({ amount: 30000, qrContent: 'QR-PENDING' });
+      assert.equal(res.status, 201, JSON.stringify(res.body));
+      assert.equal(res.body.data.status, 'PENDING');
+      const id = res.body.data.id;
+
+      // Tuakan transaksi melewati CPM_PENDING_TTL_SEC.
+      await query(`UPDATE payments SET created_at = SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '1' HOUR WHERE id = :id`, { id });
+
+      // Penyedia tak terjangkau → JANGAN FAILED (pembayaran mungkin sudah terdebit).
+      provider.mode = 'error';
+      await paymentsService.finalizeCpmOne(id);
+      assert.equal((await paymentRow(id)).STATUS, 'PENDING');
+
+      // Penyedia terjangkau & tetap 03 setelah lewat TTL → FAILED.
+      provider.mode = 'unpaid';
+      assert.equal(await paymentsService.finalizeCpmOne(id), 'FAILED');
+      assert.equal((await paymentRow(id)).STATUS, 'FAILED');
     });
   });
 

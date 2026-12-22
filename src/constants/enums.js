@@ -10,7 +10,9 @@ export const OrderStatus = values('PENDING', 'PAID', 'EXPIRED', 'CANCELLED', 'RE
 export const OrderSource = values('POS');
 export const PaymentSource = values('STATIC_QRIS', 'TERIMA_PEMBAYARAN', 'POS');
 export const PaymentMethod = values('CASH', 'QRIS');
-export const PaymentStatus = values('PENDING', 'SUCCESS', 'EXPIRED', 'CANCELLED', 'NEEDS_REVIEW');
+export const PaymentStatus = values('PENDING', 'SUCCESS', 'EXPIRED', 'CANCELLED', 'NEEDS_REVIEW', 'FAILED');
+// Mode QRIS: MPM (merchant menampilkan QR) atau CPM (merchant memindai QR pelanggan, QR-16).
+export const QrMode = values('MPM', 'CPM');
 export const StockMovementType = values('IN', 'SALE', 'ADJUSTMENT', 'RELEASE', 'REFUND');
 export const OtpPurpose = values('REGISTRATION', 'PASSWORD_RESET');
 // OUTLET_CHANGE sengaja TIDAK masuk OtpPurpose publik (dipakai validasi /auth/otp/*):

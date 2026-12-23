@@ -15,7 +15,6 @@ const start = async () => {
   const app = createApp();
   const server = createServer(app);
 
-  // TODO: pasang WebSocket /ws/orders/{orderId} (src/websocket) dan job kedaluwarsa order (src/jobs).
   startOnboardingJob();
   startPaymentExpiryJob();
   startSettlementJob();

@@ -2,11 +2,12 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { env } from '../../config/env.js';
 import { MerchantStatus, OtpPurpose, Role } from '../../constants/enums.js';
 import { ErrorCode, FieldErrorCode } from '../../constants/error-codes.js';
+import { createNoteToken, isFirebaseConfigured } from '../../lib/firebase-token.js';
 import { sendMail } from '../../lib/mailer.js';
 import { withTransaction } from '../../lib/oracle.js';
 import { getRedis } from '../../lib/redis.js';
 import { markSessionsRevoked, RevokeReason } from '../../lib/session-revocation.js';
-import { signAccessToken } from '../../middlewares/auth.js';
+import { resolveOutletId, signAccessToken } from '../../middlewares/auth.js';
 import { AppError } from '../../utils/app-error.js';
 import { hashPassword, verifyPassword } from '../../utils/password.js';
 import { toAuthSession, toTokenPair, toUserProfile } from './auth.mapper.js';
@@ -445,6 +446,20 @@ export const changePassword = async (authUser, { oldPassword, newPassword }) => 
     return repo.revokeUserSessions(user.id, { exceptSessionId: authUser.sessionId }, conn);
   });
   await announceRevoked(revoked, RevokeReason.PASSWORD_CHANGED);
+};
+
+/** Firebase custom token untuk template catatan satu outlet di Firestore (POS-20). */
+export const issueFirebaseToken = async (user, { outletId }) => {
+  // resolveOutletId mengabaikan outletId dari CASHIER, jadi permintaan outlet lain ditolak di sini.
+  // Kodenya harus FORBIDDEN: mobile me-logout kasir bila menerima 403 OUTLET_INACTIVE.
+  if (user.role === Role.CASHIER && outletId !== user.outletId) {
+    throw AppError.forbidden('Kasir hanya dapat membuka template di outlet penempatannya');
+  }
+  const allowedOutletId = await resolveOutletId(user, outletId);
+  if (!isFirebaseConfigured()) {
+    throw new AppError(503, ErrorCode.SERVICE_UNAVAILABLE, 'Template catatan belum tersedia: Firebase belum dikonfigurasi');
+  }
+  return createNoteToken({ userId: user.userId, outletId: allowedOutletId });
 };
 
 // ---------------- Antarmuka untuk modul lain ----------------

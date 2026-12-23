@@ -588,6 +588,56 @@ paths:
           $ref: '#/components/responses/ValidationError'
         '500':
           $ref: '#/components/responses/InternalError'
+  /auth/firebase-token:
+    post:
+      operationId: createFirebaseToken
+      summary: Token Firebase untuk template catatan kasir
+      description: 'Terbitkan Firebase custom token yang memberi akses ke template catatan **satu outlet** di Cloud Firestore selama 5 menit (POS-20). Backend tidak membaca atau menulis Firestore. Token membawa claim `noteOutletId` dan `noteAccessUntil` (= `expiresAt`) yang diperiksa Firestore Security Rules. OWNER: outlet aktif miliknya. CASHIER: hanya outlet penempatannya. Butuh merchant ACTIVE dan modul POS aktif.'
+      tags:
+        - Auth
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FirebaseTokenRequest'
+      responses:
+        '200':
+          description: Token diterbitkan.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/FirebaseToken'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 403 — FORBIDDEN (peran lain, CASHIER meminta outlet lain, atau modul POS tidak aktif), OUTLET_INACTIVE (outlet penempatan CASHIER nonaktif), atau MERCHANT_SUSPENDED (merchant tidak aktif).
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: 404 — OUTLET_NOT_FOUND (outlet tidak ada atau milik merchant lain).
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: 409 — OUTLET_INACTIVE (outlet milik OWNER nonaktif).
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          description: 503 — SERVICE_UNAVAILABLE (kredensial Firebase belum dipasang di server).
+          $ref: '#/components/responses/ServiceUnavailable'
   /onboarding/application:
     get:
       operationId: getMyApplication
@@ -6105,6 +6155,31 @@ components:
         newPassword:
           type: string
           minLength: 8
+    FirebaseTokenRequest:
+      type: object
+      required:
+        - outletId
+      additionalProperties: false
+      properties:
+        outletId:
+          type: string
+          format: uuid
+          description: Outlet yang templatenya akan dibuka.
+    FirebaseToken:
+      type: object
+      required:
+        - token
+        - expiresAt
+      properties:
+        token:
+          type: string
+          description: Firebase custom token untuk `signInWithCustomToken`.
+        expiresAt:
+          type: integer
+          format: int64
+          description: Batas akses ke template, epoch dalam MILIDETIK (waktu terbit + 5 menit). Sama dengan claim `noteAccessUntil`.
+          examples:
+            - 1798020000000
     ApplicationStatus:
       type: string
       description: Status pengajuan onboarding (BC-06). Transisi DRAFT→SUBMITTED→IN_REVIEW→{APPROVED,NEED_REVISION,REJECTED}; NEED_REVISION→SUBMITTED.

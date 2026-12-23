@@ -80,3 +80,7 @@ export const changePasswordBody = z.strictObject({
   oldPassword: z.string().min(1, 'Password lama wajib diisi').max(128),
   newPassword: passwordRule(),
 });
+
+export const firebaseTokenBody = z.strictObject({
+  outletId: z.uuid('outletId harus UUID'),
+});

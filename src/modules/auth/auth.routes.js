@@ -1,11 +1,13 @@
 import { Router } from 'express';
-import { authenticate } from '../../middlewares/auth.js';
+import { Role } from '../../constants/enums.js';
+import { authenticate, requireOutletActive, requirePosActive, requireRole } from '../../middlewares/auth.js';
 import { authRateLimiter, loginRateLimiter } from '../../middlewares/rate-limit.js';
 import { validate } from '../../middlewares/validate.js';
 import * as authController from './auth.controller.js';
 import {
   cashierLoginBody,
   changePasswordBody,
+  firebaseTokenBody,
   forgotPasswordBody,
   loginBody,
   logoutBody,
@@ -42,5 +44,17 @@ router.post('/logout', authenticate, validate({ body: logoutBody }), authControl
 router.post('/logout-all', authenticate, authController.logoutAll);
 router.get('/me', authenticate, authController.getMe);
 router.patch('/me/password', authenticate, validate({ body: changePasswordBody }), authController.changePassword);
+
+// ---- Template catatan kasir di Firestore (POS-20) ----
+// Tanpa rate limit per IP: tiap HP meminta token baru ±4 menit sekali dan satu toko bisa berbagi IP.
+router.post(
+  '/firebase-token',
+  authenticate,
+  requireRole(Role.OWNER, Role.CASHIER),
+  requirePosActive,
+  requireOutletActive,
+  validate({ body: firebaseTokenBody }),
+  authController.issueFirebaseToken,
+);
 
 export default router;

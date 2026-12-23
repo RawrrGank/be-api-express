@@ -52,6 +52,10 @@ const schema = z.object({
   MAIL_FROM_NAME: z.string().default('wondr Merchant'),
   MAIL_TIMEOUT_MS: z.coerce.number().int().positive().default(10000),
 
+  // Service account Firebase (berkas JSON → base64) untuk token template catatan (POS-20).
+  // Isinya diperiksa di lib/firebase-token.js, bukan di sini: nilai rusak tidak boleh mematikan server.
+  FIREBASE_SERVICE_ACCOUNT_B64: z.string().optional(),
+
   // Oracle
   DB_USER: z.string().optional(),
   DB_PASSWORD: z.string().optional(),
@@ -166,6 +170,7 @@ export const env = {
     fromName: e.MAIL_FROM_NAME,
     timeoutMs: e.MAIL_TIMEOUT_MS,
   },
+  firebase: { serviceAccountB64: e.FIREBASE_SERVICE_ACCOUNT_B64 },
   db: {
     user: e.DB_USER,
     password: e.DB_PASSWORD,

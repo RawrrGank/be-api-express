@@ -126,6 +126,7 @@ export const toOrder = ({ order, items }) => ({
     ? {
         paymentId: order.paymentId,
         status: order.paymentStatus,
+        qrMode: order.method === 'QRIS' ? order.paymentQrMode : null,
         qrString: order.method === 'QRIS' ? (order.paymentQrString ?? null) : null,
         validityPeriod: iso(order.paymentValidityPeriod),
       }

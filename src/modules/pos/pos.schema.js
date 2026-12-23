@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { OrderStatus, PaymentMethod } from '../../constants/enums.js';
 import { paginationQuery } from '../../utils/pagination.js';
+import { cpmFields } from '../payments/payments.schema.js';
 
 const name = z.string().trim().min(1).max(50);
 const uuid = z.string().uuid();
@@ -125,6 +126,8 @@ export const checkoutQrisBody = z.strictObject({
   orderNote: z.string().trim().max(500).optional(),
   outletId: uuid.optional(),
 });
+
+export const checkoutCpmBody = checkoutQrisBody.extend(cpmFields);
 
 export const orderIdParams = z.strictObject({ orderId: uuid });
 

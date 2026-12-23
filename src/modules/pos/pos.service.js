@@ -8,7 +8,15 @@ import { resolveOutletId } from '../../middlewares/auth.js';
 import { deleteFile, putFile, signedFileUrl } from '../../lib/storage.js';
 import * as authService from '../auth/auth.service.js';
 import * as merchantRepo from '../merchant/merchant.repository.js';
-import { createCashForOrder, createForOrder, cancelForOrder } from '../payments/payments.service.js';
+import {
+  assertCpmAvailable,
+  cancelForOrder,
+  chargeCpm,
+  createCashForOrder,
+  createCpmForOrder,
+  createForOrder,
+  findCpmByRequestId,
+} from '../payments/payments.service.js';
 import { AppError } from '../../utils/app-error.js';
 import { earliestFilterDate, toJakartaIso, withinDaysWib } from '../../utils/datetime.js';
 import { toOffset } from '../../utils/pagination.js';
@@ -893,22 +901,53 @@ export const checkoutCash = async (user, { items, cashReceived, discount, orderN
   return order;
 };
 
-/** POST /pos/orders/checkout/qris (POS-04). */
-export const checkoutQris = async (user, { items, discount, orderNote, outletId: requestedOutletId }) => {
-  const merchantId = merchantIdFrom(user);
-  const lowStockItems = [];
-  const order = await withTransaction(async (conn) => {
-    const outletId = await resolveOutletId(user, requestedOutletId, conn);
-    const { orderId, netTotal, productMap } = await buildOrder(conn, {
-      merchantId, outletId, userId: user.userId, items, discount, orderNote, status: 'PENDING', method: 'QRIS',
-    });
-    const payment = await createForOrder(conn, { merchantId, outletId, orderId, amount: netTotal, createdBy: user.userId });
-    await repo.setOrderPaymentId(orderId, payment.paymentId, conn);
-    const low = await deductStock(items, productMap, merchantId, user.userId, orderId, outletId, conn);
-    low.forEach((p) => lowStockItems.push(p));
-    return toOrder(await repo.findOrderById(orderId, merchantId, conn));
+/** Order QRIS PENDING + pembayaran + reservasi stok dalam transaksi `conn`; dipakai MPM & CPM (beda di createPayment). */
+const createPendingQrisOrder = async (conn, user, outletId, { items, discount, orderNote }, createPayment) => {
+  const { merchantId, userId } = user;
+  const { orderId, netTotal, productMap } = await buildOrder(conn, {
+    merchantId, outletId, userId, items, discount, orderNote, status: 'PENDING', method: 'QRIS',
   });
-  notifyLowStockIfNeeded(lowStockItems, merchantId);
+  const payment = await createPayment(conn, { merchantId, outletId, orderId, amount: netTotal, createdBy: userId });
+  await repo.setOrderPaymentId(orderId, payment.paymentId, conn);
+  const lowStock = await deductStock(items, productMap, merchantId, userId, orderId, outletId, conn);
+  return { orderId, payment, lowStock };
+};
+
+/** POST /pos/orders/checkout/qris (POS-04). */
+export const checkoutQris = async (user, { outletId: requestedOutletId, ...cart }) => {
+  const merchantId = merchantIdFrom(user);
+  const { order, lowStock } = await withTransaction(async (conn) => {
+    const outletId = await resolveOutletId(user, requestedOutletId, conn);
+    const { orderId, lowStock } = await createPendingQrisOrder(conn, user, outletId, cart, createForOrder);
+    return { order: toOrder(await repo.findOrderById(orderId, merchantId, conn)), lowStock };
+  });
+  notifyLowStockIfNeeded(lowStock, merchantId);
+  return order;
+};
+
+/**
+ * POST /pos/orders/checkout/cpm (POS-19): bayar keranjang dengan memindai QR pelanggan. Order & stok di-commit dulu,
+ * baru penyedia dipanggil: 00 → PAID; 06 → CANCELLED + stok kembali; 03/timeout → PENDING (job menuntaskan).
+ */
+export const checkoutCpm = async (user, { outletId: requestedOutletId, qrContent, requestId, ...cart }) => {
+  assertCpmAvailable();
+  const merchantId = merchantIdFrom(user);
+  const { replay, orderId, payment, lowStock } = await withTransaction(async (conn) => {
+    // Kunci outlet menyerialkan request ganda, jadi cek requestId di bawah aman dari balapan.
+    const outletId = await resolveOutletId(user, requestedOutletId, conn);
+    const existing = await findCpmByRequestId(merchantId, requestId, conn);
+    if (existing) return { replay: existing };
+    return createPendingQrisOrder(conn, user, outletId, cart, (c, p) => createCpmForOrder(c, { ...p, requestId }));
+  });
+  if (replay) {
+    if (!replay.orderId) throw productConflict('requestId sudah dipakai transaksi lain');
+    return getOrder(user, replay.orderId);
+  }
+
+  await chargeCpm(payment, qrContent);
+  const order = toOrder(await repo.findOrderById(orderId, merchantId));
+  // Pembayaran ditolak → stok sudah kembali, jangan kirim peringatan palsu.
+  if (order.status !== 'CANCELLED') notifyLowStockIfNeeded(lowStock, merchantId);
   return order;
 };
 

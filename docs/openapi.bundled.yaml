@@ -2700,7 +2700,7 @@ paths:
     post:
       operationId: createCpmPayment
       summary: QRIS CPM (merchant memindai QR pelanggan)
-      description: 'OWNER/CASHIER memindai QR pelanggan (CPM, QR-16) → backend mengirim `qrContent` ke penyedia (SNAP qr-cpm-payment, Service Code 60) dan mengembalikan hasil sinkron. Membuat `Payment` (source=TERIMA_PEMBAYARAN, qrMode=CPM, tanpa order & tanpa qrString): penyedia balas `00` → SUCCESS; `06` → FAILED; `03` → PENDING (dituntaskan job qr-cpm-query). Penyedia timeout/tak dapat dihubungi → tetap PENDING (hindari dobel debit). Nominal melebihi batas CPM → 422. CASHIER dikunci ke outlet penempatannya (klaim JWT menang atas `outletId`). Tidak ada webhook callback untuk CPM.'
+      description: 'OWNER/CASHIER memindai QR pelanggan (CPM, QR-16) → backend mengirim `qrContent` ke penyedia (SNAP qr-cpm-payment, Service Code 60) dan mengembalikan hasil sinkron. Membuat `Payment` (source=TERIMA_PEMBAYARAN, qrMode=CPM, tanpa order & tanpa qrString): penyedia balas `00` → SUCCESS; `06` → FAILED; `03` → PENDING (dituntaskan job qr-cpm-query). Penyedia timeout/tak dapat dihubungi → tetap PENDING (hindari dobel debit). Nominal melebihi batas CPM → 422. CASHIER dikunci ke outlet penempatannya (klaim JWT menang atas `outletId`). Tidak ada webhook callback untuk CPM. `requestId` yang sama → pembayaran pertama dikembalikan tanpa menagih lagi. Untuk membayar keranjang POS pakai `/pos/orders/checkout/cpm`.'
       tags:
         - QRIS
       security:
@@ -2882,7 +2882,7 @@ paths:
     post:
       operationId: cancelPayment
       summary: Batalkan pembayaran PENDING
-      description: Batalkan QRIS dinamis Terima Pembayaran yang masih PENDING (QR-09). Tak berlaku untuk order POS (pakai pembatalan order).
+      description: Batalkan QRIS dinamis Terima Pembayaran yang masih PENDING (QR-09). Tak berlaku untuk order POS (pakai pembatalan order). QRIS CPM PENDING tidak bisa dibatalkan → 409 INVALID_STATUS_TRANSITION (QR-16).
       tags:
         - Payments
       security:
@@ -4314,6 +4314,54 @@ paths:
           $ref: '#/components/responses/ValidationError'
         '500':
           $ref: '#/components/responses/InternalError'
+  /pos/orders/checkout/cpm:
+    post:
+      operationId: checkoutCpm
+      summary: Checkout QRIS CPM (pindai QR pelanggan)
+      description: 'Bayar keranjang dengan memindai QR pelanggan (POS-19). Order PENDING + reservasi stok dibuat dulu, lalu penyedia ditagih (QR-16) dan hasilnya dikembalikan sinkron: `00` → order PAID; `06` → order CANCELLED, `payment.status=FAILED`, stok kembali; `03`/timeout → order PENDING (dituntaskan job; pantau lewat GET /pos/orders/{orderId}). Penolakan pembayaran tetap 201, periksa `status`. Stok kurang, nominal di luar batas → 422 sebelum pelanggan ditagih. `requestId` yang sama → order pertama dikembalikan tanpa menagih lagi. Outlet seperti checkout QRIS. Respons bisa memakan waktu sampai batas waktu penyedia.'
+      tags:
+        - POS - Orders
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CheckoutCpmRequest'
+      responses:
+        '201':
+          description: Order dibuat (status PAID/PENDING/CANCELLED pada data).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Location:
+              $ref: '#/components/headers/Location'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Order'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /pos/orders:
     get:
       operationId: listOrders
@@ -4415,7 +4463,7 @@ paths:
     post:
       operationId: cancelOrder
       summary: Batalkan order QRIS PENDING
-      description: PENDING → CANCELLED; stok reservasi dilepas (POS-05). Kasir hanya order sendiri; OWNER semua.
+      description: PENDING → CANCELLED; stok reservasi dilepas (POS-05). Kasir hanya order sendiri; OWNER semua. Order QRIS CPM PENDING tidak bisa dibatalkan → 409 INVALID_STATUS_TRANSITION (POS-05).
       tags:
         - POS - Orders
       security:
@@ -4455,7 +4503,7 @@ paths:
     post:
       operationId: reopenOrder
       summary: Buka kembali order QRIS PENDING
-      description: Tampilkan QR + sisa validitas; sesi berakhir tak otomatis membatalkan (POS-17).
+      description: Tampilkan QR + sisa validitas; sesi berakhir tak otomatis membatalkan (POS-17). Order CPM (`payment.qrMode=CPM`) hanya status, `qrString` null.
       tags:
         - POS - Orders
       security:
@@ -5201,7 +5249,7 @@ paths:
     get:
       operationId: getNominalLimits
       summary: Batas nominal transaksi QRIS
-      description: Min/maks nominal (BC-37).
+      description: Min/maks nominal (BC-37) dan maks per transaksi QRIS CPM (QR-16).
       tags:
         - Reference
       security:
@@ -7700,6 +7748,10 @@ components:
           type: string
         outlet:
           $ref: '#/components/schemas/OutletRef'
+    CpmRequestId:
+      type: string
+      format: uuid
+      description: 'Kunci idempotensi buatan klien (QR-16), menjadi `id` pembayaran. Kirim ulang nilai yang sama bila respons hilang: transaksi pertama dikembalikan tanpa menagih lagi. Percobaan baru (mis. setelah FAILED) wajib memakai nilai baru. Sudah dipakai transaksi lain → 409 CONFLICT.'
     CpmPaymentRequest:
       type: object
       required:
@@ -7716,6 +7768,8 @@ components:
           type: string
           maxLength: 512
           description: String QR pelanggan hasil scan (CPM, kredensial sekali pakai). Tidak pernah dipersist.
+        requestId:
+          $ref: '#/components/schemas/CpmRequestId'
         note:
           type: string
         outletId:
@@ -8617,11 +8671,20 @@ components:
           format: uuid
         status:
           $ref: '#/components/schemas/PaymentStatus'
+        qrMode:
+          type:
+            - string
+            - 'null'
+          enum:
+            - MPM
+            - CPM
+            - null
+          description: 'Lihat QrMode; null untuk CASH. CPM: tidak ada QR untuk ditampilkan dan tidak bisa dibatalkan selama PENDING (POS-19).'
         qrString:
           type:
             - string
             - 'null'
-          description: QRIS dinamis bila metode QRIS.
+          description: QRIS dinamis bila metode QRIS (null untuk CPM).
         validityPeriod:
           type:
             - string
@@ -8718,6 +8781,31 @@ components:
           type: string
         outletId:
           $ref: '#/components/schemas/CheckoutOutletId'
+    CheckoutCpmRequest:
+      type: object
+      required:
+        - items
+        - qrContent
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/CartItemInput'
+        discount:
+          $ref: '#/components/schemas/DiscountInput'
+        orderNote:
+          type: string
+        outletId:
+          $ref: '#/components/schemas/CheckoutOutletId'
+        qrContent:
+          type: string
+          minLength: 1
+          maxLength: 512
+          description: String QR pelanggan hasil scan (CPM, kredensial sekali pakai). Tidak pernah dipersist.
+        requestId:
+          $ref: '#/components/schemas/CpmRequestId'
     OrderListItem:
       type: object
       required:
@@ -9113,6 +9201,10 @@ components:
         max:
           type: integer
           example: 10000000
+        cpmMax:
+          type: integer
+          example: 5000000
+          description: Maksimal per transaksi QRIS CPM (QR-16, POS-19).
     SettlementAccountRef:
       type: object
       required:

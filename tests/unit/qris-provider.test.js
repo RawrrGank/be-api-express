@@ -73,6 +73,17 @@ describe('qris-provider CPM (QR-16)', () => {
     await assert.rejects(cpmPayment({ partnerReferenceNo: 'P1', qrContent: 'Q', amount: 1000 }), (err) => err instanceof ProviderError && err.kind === 'TIMEOUT');
   });
 
+  it('query: "Transaction Not Found" SNAP → NOT_FOUND; 404 tanpa body SNAP / 404 lain → UPSTREAM', async () => {
+    const kindOf = async (body) => {
+      globalThis.fetch = async () => ({ ok: false, status: 404, json: async () => body });
+      return cpmQuery({ partnerReferenceNo: 'P1' }).then(() => null, (err) => err.kind);
+    };
+    assert.equal(await kindOf({ responseCode: '4046001' }), 'NOT_FOUND');
+    assert.equal(await kindOf({ responseCode: '4046000' }), 'NOT_FOUND'); // wondr-qris-simulator
+    assert.equal(await kindOf({ responseCode: '4046008' }), 'UPSTREAM'); // Invalid Merchant
+    assert.equal(await kindOf(null), 'UPSTREAM');
+  });
+
   it('responseCode non-200 → ProviderError UPSTREAM', async () => {
     globalThis.fetch = async () => ({ ok: false, status: 500, json: async () => ({ responseCode: '5006000' }) });
     await assert.rejects(cpmPayment({ partnerReferenceNo: 'P1', qrContent: 'Q', amount: 1000 }), (err) => err instanceof ProviderError && err.kind === 'UPSTREAM');

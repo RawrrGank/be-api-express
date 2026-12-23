@@ -302,6 +302,35 @@ describe('M3 Pembayaran & QRIS (integrasi)', { skip: !infraReady && 'Oracle/Redi
       assert.equal(await paymentsService.finalizeCpmOne(id), 'FAILED');
       assert.equal((await paymentRow(id)).STATUS, 'FAILED');
     });
+
+    it('kasir boleh memantau CPM PENDING miliknya: GET 200 + inquiry melewati MPM (updated:false)', async () => {
+      const owner = await merchantOwner();
+      provider.mode = 'unpaid'; // CPM 03 → PENDING, tunggu job
+      const res = await api(owner.token).post('/qris/cpm').send({ amount: 30000, qrContent: 'QR-PENDING' });
+      assert.equal(res.status, 201, JSON.stringify(res.body));
+      assert.equal(res.body.data.status, 'PENDING');
+      const id = res.body.data.id;
+
+      const { hashPassword } = await import('../../src/utils/password.js');
+      const cashierId = randomUUID();
+      const username = `${runId.slice(0, 4)}.c${randomInt(1e6)}`;
+      await query(
+        `INSERT INTO users (id, merchant_id, role, name, username, password_hash, is_verified) VALUES (:id, :m, 'CASHIER', 'Budi', :u, :h, 1)`,
+        { id: cashierId, m: owner.merchantId, u: username, h: await hashPassword('kasir12345') },
+      );
+      createdUserIds.add(cashierId);
+      await query('UPDATE merchants SET pos_active = 1 WHERE id = :id', { id: owner.merchantId });
+      const login = await api().post('/auth/cashier/login').send({ username, password: 'kasir12345' });
+      const cashier = api(login.body.data.tokens.accessToken);
+
+      const own = await cashier.get(`/payments/${id}`);
+      assert.equal(own.status, 200, JSON.stringify(own.body));
+      assert.equal(own.body.data.qrMode, 'CPM');
+      const inq = await cashier.post(`/payments/${id}/inquiry`);
+      assert.equal(inq.status, 200);
+      assert.equal(inq.body.data.status, 'PENDING');
+      assert.equal(inq.body.data.updated, false, 'CPM tidak di-inquire lewat MPM');
+    });
   });
 
   describe('SNAP access token B2B (QR-05 langkah 1)', () => {

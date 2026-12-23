@@ -462,7 +462,8 @@ const findOwnPayment = async (authUser, paymentId) => {
   const merchantId = await resolveMerchantId(authUser);
   const payment = merchantId ? await repo.findPaymentForMerchant(paymentId, merchantId) : null;
   if (!payment) throw notFound();
-  if (authUser.role === Role.CASHIER && payment.source !== PaymentSource.POS) throw notFound();
+  // Kasir hanya boleh pembayaran POS, kecuali QRIS CPM (QR-16) yang memang alur kasir — agar bisa polling status PENDING.
+  if (authUser.role === Role.CASHIER && payment.source !== PaymentSource.POS && payment.qrMode !== QrMode.CPM) throw notFound();
   return payment;
 };
 
@@ -477,6 +478,8 @@ export const inquiryPaymentStatus = async (authUser, paymentId) => {
   const payment = await findOwnPayment(authUser, paymentId);
   const unchanged = { paymentId: payment.id, status: payment.status, updated: false };
   if (payment.status !== P.PENDING || payment.method !== PaymentMethod.QRIS) return unchanged;
+  // CPM diselesaikan lewat cpmQuery (alur sinkron + job), bukan inquire() MPM. Biarkan job yang menuntaskan.
+  if (payment.qrMode === QrMode.CPM) return unchanged;
 
   let result;
   try {

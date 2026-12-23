@@ -16,7 +16,8 @@ router.get('/', requireRole(Role.OWNER), validate({ query: listPaymentsQuery }),
   return paged(res, items, pageInfo);
 });
 
-router.get('/:paymentId', requireRole(Role.OWNER), async (req, res) =>
+// OWNER + CASHIER: kasir boleh memantau CPM miliknya (QR-16, polling status PENDING). Scope dibatasi di service.
+router.get('/:paymentId', requireRole(Role.OWNER, Role.CASHIER), async (req, res) =>
   ok(res, await paymentsService.getPayment(req.user, req.params.paymentId)),
 );
 

@@ -14,6 +14,8 @@ PRD v2 hanya memuat kebutuhan fungsional (FR) dan business constraint untuk apli
 
 **Pembaruan 23 Des 2026 (v2.6):** kasir bisa membayar **keranjang** dengan memindai QR pelanggan (**checkout QRIS CPM**, POS-19). Stok terpotong dan penjualan masuk laporan POS, sama seperti checkout QRIS biasa. CPM nominal bebas (QR-16) tetap ada. Lihat POS-19, revisi pada QR-16, POS-05, POS-14, POS-17, BC-23, BC-34, BC-37, dan BC-40, serta keputusan di bagian 5. Requirement yang direvisi ditandai *(v2.6)*. (v2.5 dipakai paket produk.)
 
+**Pembaruan 23 Des 2026 (v2.7):** ditambahkan **template catatan kasir** (POS-20) di aplikasi mobile, disimpan per outlet di Cloud Firestore. Backend hanya menerbitkan token akses sementara dan tidak membaca isi template. Lihat POS-20 dan keputusan di bagian 5.
+
 Prioritas memakai MoSCoW: **M** = inti, produk tidak berfungsi tanpanya; **S** = penting, tetapi produk tetap berfungsi tanpanya; **C** = nilai tambah.
 
 ## 1. Ruang lingkup
@@ -261,6 +263,7 @@ Dipakai CASHIER, dan OWNER lewat menu “Kasir”, di aplikasi mobile maupun web
 | POS-09 | Diskon per transaksi | C | Diskon nominal atau persen; tidak boleh membuat total negatif; order dengan total Rp0 setelah diskon hanya bisa diselesaikan lewat checkout tunai karena QRIS minimal Rp1 (BC-37) |
 | POS-18 | Stok masuk dari mode Kasir *(v2.3)* | S | CASHIER bisa melihat stok produk di outletnya, riwayat stok outletnya, dan daftar stok menipis outletnya, serta mencatat stok masuk (tipe IN, jumlah lebih dari 0, catatan opsional) misalnya saat menerima barang dari pemasok. Stok masuk selalu tercatat di outlet penempatan kasir (CSH-04) dengan kasir sebagai pelaku. Kasir tidak bisa mengoreksi stok (ADJUSTMENT), mengubah batas minimum, atau melihat stok outlet lain |
 | POS-19 | Checkout QRIS CPM *(v2.6)* | M | Dari keranjang yang sama dengan POS-04, kasir memilih “Pindai QR pelanggan” lalu memindai QR sekali pakai di aplikasi pelanggan (QR-16). Nominal = total keranjang setelah diskon, tunduk pada BC-37 dan batas CPM per transaksi; keranjang yang melebihi batas atau stoknya kurang ditolak **sebelum** pelanggan ditagih. Order dibuat PENDING dan stok direservasi dulu, baru penyedia dipanggil: berhasil → order PAID; ditolak → pembayaran FAILED, order CANCELLED, dan stok kembali; belum pasti → order tetap PENDING dengan stok tertahan sampai sistem menuntaskannya, dan tidak bisa dibatalkan (POS-05). Penjualan masuk laporan POS (POS-08, POS-12) dan analitik sumber POS dengan `qrMode=CPM`. Permintaan ulang dengan `requestId` yang sama tidak membuat order atau tagihan kedua. OWNER dan CASHIER (outlet penempatannya) |
+| POS-20 | Template catatan kasir *(v2.7)* | C | Aplikasi mobile menyediakan daftar catatan siap pakai per outlet, untuk satu pesanan (mis. “Takeaway”) dan untuk satu produk (mis. “Tanpa gula”), agar kasir tidak mengetik ulang. OWNER dan CASHIER bisa menambah, mengubah, dan menghapus; maksimal 20 template per jenis per outlet dan 20 karakter per template. OWNER bisa membuka template outlet aktif miliknya, CASHIER hanya outlet penempatannya (CSH-04), dan merchant lain tidak bisa membacanya. Hanya tersedia saat merchant dan modul POS aktif. Bila layanan template tidak tersedia, transaksi tetap berjalan dan catatan bisa diketik manual |
 
 ### 3.13 Sistem: penerimaan pembayaran
 
@@ -504,6 +507,9 @@ Requirement terkait sudah ditulis memakai usulan di bawah. Kalau tim memilih lai
 - [x] Bolehkah order atau pembayaran QRIS CPM yang masih PENDING dibatalkan?
 
   Diputuskan 23 Des 2026 (v2.6): tidak, baik oleh kasir maupun OWNER (POS-05, QR-16). Pelanggan mungkin sudah terdebit dan CPM tidak punya callback yang bisa mencatat uang masuk setelah pembatalan. Konsekuensinya, bila penyedia tidak terjangkau lama, stok order itu tertahan sampai penyedia pulih.
+- [x] Di mana template catatan kasir disimpan, dan siapa yang mengatur aksesnya?
+
+  Diputuskan 23 Des 2026 (v2.7): di Cloud Firestore, diakses langsung oleh aplikasi mobile (POS-20). Firestore dipakai untuk memenuhi syarat proyek dan hanya memuat data sekunder non-finansial; order, pembayaran, stok, dan data pribadi tetap di backend. Hak akses tetap ditentukan backend: aplikasi meminta token yang hanya berlaku untuk satu outlet selama 5 menit, lalu Firestore Security Rules memeriksa outlet dan batas waktunya. Konsekuensinya, setelah akses dicabut, token yang sudah terbit masih bisa dipakai paling lama 5 menit.
 - [x] Settlement per outlet memicu banyak email. Bagaimana laporannya?
 
   Diputuskan 15 Des 2026 (v2.2): satu email dan satu notifikasi ringkasan per merchant per jadwal, berisi rincian per outlet (NOTIF-06).

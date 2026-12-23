@@ -48,7 +48,7 @@ Linter Apidog (Spectral `spectral:oas`) juga mewajibkan: `description` di setiap
   daftar berpaginasi pakai `PaginatedEnvelope` dengan `data: { type: array, items: <Schema> }`.
 - Setiap respons inline WAJIB header `X-Request-Id`; `201` juga `Location`. Galat validasi = `422`, JSON rusak = `400`.
 
-## Status pembangunan (122 operation, lint bersih)
+## Status pembangunan (131 operation, lint bersih)
 - [x] B0 — Fondasi (envelope, kode galat, enum, paginasi, securitySchemes, `/health`).
 - [x] B1 — Auth, Onboarding, Merchant, Backoffice-verification.
 - [x] B2 — QRIS, Payments, Webhook SNAP.

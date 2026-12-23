@@ -453,7 +453,25 @@ ChangePasswordRequest:
     oldPassword: { type: string }
     newPassword: { type: string, minLength: 8 }
 
+FirebaseTokenRequest:
+  type: object
+  required: [outletId]
+  additionalProperties: false
+  properties:
+    outletId: { type: string, format: uuid, description: 'Outlet yang templatenya akan dibuka.' }
+
 # ---------- Auth: response ----------
+FirebaseToken:
+  type: object
+  required: [token, expiresAt]
+  properties:
+    token: { type: string, description: 'Firebase custom token untuk `signInWithCustomToken`.' }
+    expiresAt:
+      type: integer
+      format: int64
+      description: Batas akses ke template, epoch dalam MILIDETIK (waktu terbit + 5 menit). Sama dengan claim `noteAccessUntil`.
+      examples: [1798020000000]
+
 TokenPair:
   type: object
   required: [accessToken, refreshToken, tokenType, expiresIn]

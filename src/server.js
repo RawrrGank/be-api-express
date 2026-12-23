@@ -4,6 +4,7 @@ import { env } from './config/env.js';
 import { startOnboardingJob } from './jobs/onboarding.job.js';
 import { startPaymentExpiryJob } from './jobs/payment-expiry.job.js';
 import { startSettlementJob } from './jobs/settlement.job.js';
+import { isFirebaseConfigured } from './lib/firebase-token.js';
 import { closeOraclePool, initOraclePool } from './lib/oracle.js';
 import { closeRedis, initRedis } from './lib/redis.js';
 
@@ -11,6 +12,10 @@ const start = async () => {
   // Inisialisasi infra resilient: bila gagal, server tetap jalan & /health melaporkan 'down'.
   await initOraclePool().catch((err) => console.error('Oracle pool gagal diinisialisasi:', err.message));
   await initRedis().catch((err) => console.error('Redis gagal diinisialisasi:', err.message));
+
+  if (!isFirebaseConfigured()) {
+    console.warn('[firebase] FIREBASE_SERVICE_ACCOUNT_B64 kosong atau tidak valid: template catatan kasir tidak tersedia (503).');
+  }
 
   const app = createApp();
   const server = createServer(app);

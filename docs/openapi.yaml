@@ -511,6 +511,55 @@ paths:
         '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
 
+  /auth/firebase-token:
+    post:
+      operationId: createFirebaseToken
+      summary: Token Firebase untuk template catatan kasir
+      description: >-
+        Terbitkan Firebase custom token yang memberi akses ke template catatan **satu outlet** di Cloud Firestore selama
+        5 menit (POS-20). Backend tidak membaca atau menulis Firestore. Token membawa claim `noteOutletId` dan
+        `noteAccessUntil` (= `expiresAt`) yang diperiksa Firestore Security Rules. OWNER: outlet aktif miliknya.
+        CASHIER: hanya outlet penempatannya. Butuh merchant ACTIVE dan modul POS aktif.
+      tags: [Auth]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './openapi/components/schemas.yaml#/FirebaseTokenRequest' }
+      responses:
+        '200':
+          description: Token diterbitkan.
+          headers:
+            X-Request-Id: { $ref: './openapi/components/headers.yaml#/XRequestId' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './openapi/components/schemas.yaml#/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data: { $ref: './openapi/components/schemas.yaml#/FirebaseToken' }
+        '400': { $ref: './openapi/components/responses.yaml#/MalformedRequest' }
+        '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
+        '403':
+          description: >-
+            403 — FORBIDDEN (peran lain, CASHIER meminta outlet lain, atau modul POS tidak aktif), OUTLET_INACTIVE
+            (outlet penempatan CASHIER nonaktif), atau MERCHANT_SUSPENDED (merchant tidak aktif).
+          $ref: './openapi/components/responses.yaml#/Forbidden'
+        '404':
+          description: 404 — OUTLET_NOT_FOUND (outlet tidak ada atau milik merchant lain).
+          $ref: './openapi/components/responses.yaml#/NotFound'
+        '409':
+          description: 409 — OUTLET_INACTIVE (outlet milik OWNER nonaktif).
+          $ref: './openapi/components/responses.yaml#/Conflict'
+        '422': { $ref: './openapi/components/responses.yaml#/ValidationError' }
+        '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
+        '503':
+          description: 503 — SERVICE_UNAVAILABLE (kredensial Firebase belum dipasang di server).
+          $ref: './openapi/components/responses.yaml#/ServiceUnavailable'
+
   # ================= Onboarding (B1, OWNER mobile) =================
   /onboarding/application:
     get:

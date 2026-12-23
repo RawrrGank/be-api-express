@@ -785,6 +785,14 @@ CreateDynamicQrisRequest:
       format: uuid
       description: 'Outlet penerima (BC-48). Kosong = outlet utama. Outlet INACTIVE → 409 OUTLET_INACTIVE.'
 
+CpmRequestId:
+  type: string
+  format: uuid
+  description: >-
+    Kunci idempotensi buatan klien (QR-16), menjadi `id` pembayaran. Kirim ulang nilai yang sama bila respons hilang:
+    transaksi pertama dikembalikan tanpa menagih lagi. Percobaan baru (mis. setelah FAILED) wajib memakai nilai baru.
+    Sudah dipakai transaksi lain → 409 CONFLICT.
+
 CpmPaymentRequest:
   type: object
   required: [amount, qrContent]
@@ -792,6 +800,7 @@ CpmPaymentRequest:
   properties:
     amount: { type: integer, minimum: 1, maximum: 10000000, description: 'Nominal rupiah bulat (BC-15/37). Batas CPM per transaksi diterapkan server (QR-16).' }
     qrContent: { type: string, maxLength: 512, description: 'String QR pelanggan hasil scan (CPM, kredensial sekali pakai). Tidak pernah dipersist.' }
+    requestId: { $ref: '#/CpmRequestId' }
     note: { type: string }
     outletId:
       type: string
@@ -1241,6 +1250,18 @@ CheckoutQrisRequest:
     orderNote: { type: string }
     outletId: { $ref: '#/CheckoutOutletId' }
 
+CheckoutCpmRequest:
+  type: object
+  required: [items, qrContent]
+  additionalProperties: false
+  properties:
+    items: { type: array, minItems: 1, items: { $ref: '#/CartItemInput' } }
+    discount: { $ref: '#/DiscountInput' }
+    orderNote: { type: string }
+    outletId: { $ref: '#/CheckoutOutletId' }
+    qrContent: { type: string, minLength: 1, maxLength: 512, description: 'String QR pelanggan hasil scan (CPM, kredensial sekali pakai). Tidak pernah dipersist.' }
+    requestId: { $ref: '#/CpmRequestId' }
+
 OrderItem:
   type: object
   required: [productId, name, sellPrice, quantity, total]
@@ -1258,7 +1279,8 @@ OrderPayment:
   properties:
     paymentId: { type: [string, 'null'], format: uuid }
     status: { $ref: '#/PaymentStatus' }
-    qrString: { type: [string, 'null'], description: 'QRIS dinamis bila metode QRIS.' }
+    qrMode: { type: [string, 'null'], enum: [MPM, CPM, null], description: 'Lihat QrMode; null untuk CASH. CPM: tidak ada QR untuk ditampilkan dan tidak bisa dibatalkan selama PENDING (POS-19).' }
+    qrString: { type: [string, 'null'], description: 'QRIS dinamis bila metode QRIS (null untuk CPM).' }
     validityPeriod: { type: [string, 'null'], format: date-time }
 
 Order:
@@ -1468,6 +1490,7 @@ NominalLimit:
   properties:
     min: { type: integer, example: 1 }
     max: { type: integer, example: 10000000 }
+    cpmMax: { type: integer, example: 5000000, description: 'Maksimal per transaksi QRIS CPM (QR-16, POS-19).' }
 
 BusinessTypeRequest:
   type: object

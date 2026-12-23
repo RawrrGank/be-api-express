@@ -799,7 +799,7 @@ const ORDER_COLS = `
   u.name AS cashier_name,
   ot.code AS outlet_code, ot.name AS outlet_name,
   p.status AS payment_status,
-  p.qr_string AS payment_qr_string,
+  p.qr_mode AS payment_qr_mode, p.qr_string AS payment_qr_string,
   ${isoUtc('p.validity_period')} AS payment_validity`;
 
 const toOrderRow = (r) =>
@@ -825,6 +825,7 @@ const toOrderRow = (r) =>
     refundedAt: r.REFUNDED_AT,
     cashierName: r.CASHIER_NAME,
     paymentStatus: r.PAYMENT_STATUS,
+    paymentQrMode: r.PAYMENT_QR_MODE,
     paymentQrString: r.PAYMENT_QR_STRING,
     paymentValidityPeriod: r.PAYMENT_VALIDITY,
   };

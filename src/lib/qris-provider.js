@@ -13,6 +13,7 @@ import { hmacSha512, minifyBody, sha256Hex } from '../utils/snap-signature.js';
  *   respons : { responseCode: '200....', latestTransactionStatus: '00'|'03'|'06', referenceNo, paidTime,
  *               amount: { value, currency }, additionalInfo: { issuerName, issuerRrn } }
  *   Kontrak: penyedia selalu balas HTTP 200 + responseCode 200xx; penolakan (saldo kurang dll) = status '06'.
+ *   Query atas transaksi yang tidak pernah diterima penyedia = responseCode 404xx01 (simulator: 404xx00).
  */
 
 export const INQUIRY_PATH = '/snap/v1.0/qr/qr-mpm-query';
@@ -20,7 +21,7 @@ export const CPM_PAYMENT_PATH = '/snap/v1.0/qr/qr-cpm-payment';
 export const CPM_QUERY_PATH = '/snap/v1.0/qr/qr-cpm-query';
 
 export class ProviderError extends Error {
-  /** @param {'NOT_CONFIGURED'|'TIMEOUT'|'UPSTREAM'} kind */
+  /** @param {'NOT_CONFIGURED'|'TIMEOUT'|'UPSTREAM'|'NOT_FOUND'} kind */
   constructor(kind, message) {
     super(message);
     this.name = 'ProviderError';
@@ -60,8 +61,9 @@ const postSnap = async (path, body) => {
   }
 
   const payload = await res.json().catch(() => null);
-  if (!res.ok || !payload || !String(payload.responseCode ?? '').startsWith('200')) {
-    throw new ProviderError('UPSTREAM', `Permintaan ditolak penyedia (${res.status} ${payload?.responseCode ?? ''})`);
+  const responseCode = String(payload?.responseCode ?? '');
+  if (!res.ok || !responseCode.startsWith('200')) {
+    throw new ProviderError(/^404\d{2}0[01]$/.test(responseCode) ? 'NOT_FOUND' : 'UPSTREAM', `Permintaan ditolak penyedia (${res.status} ${responseCode})`);
   }
   return payload;
 };

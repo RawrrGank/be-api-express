@@ -11,10 +11,16 @@ export const createDynamicQrisBody = z.strictObject({
   outletId: z.uuid('outletId harus UUID').optional(), // kosong = outlet utama (BC-48)
 });
 
-/** QRIS CPM (QR-16): kasir memindai QR pelanggan → qrContent (kredensial sekali pakai, ≤512 char SNAP). */
+/** Field khas CPM (QR-16, POS-19): qrContent = kredensial sekali pakai (≤512 char SNAP); requestId = kunci idempotensi. */
+export const cpmFields = {
+  qrContent: z.string({ error: 'QR pelanggan wajib diisi' }).trim().min(1, 'QR pelanggan wajib diisi').max(512),
+  requestId: z.uuid('requestId harus UUID').optional(),
+};
+
+/** QRIS CPM (QR-16): kasir memindai QR pelanggan. */
 export const createCpmBody = z.strictObject({
   amount: z.number({ error: 'Nominal wajib berupa angka' }).int('Nominal harus rupiah bulat').min(1).max(10_000_000),
-  qrContent: z.string({ error: 'QR pelanggan wajib diisi' }).trim().min(1, 'QR pelanggan wajib diisi').max(512),
+  ...cpmFields,
   note: z.string().trim().max(500).optional(),
   outletId: z.uuid('outletId harus UUID').optional(), // kosong = outlet utama (BC-48)
 });

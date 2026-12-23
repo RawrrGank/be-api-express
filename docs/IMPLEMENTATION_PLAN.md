@@ -19,6 +19,7 @@
 | M9 — Multi-outlet & nasabah multi-rekening | ✅ Backend selesai & diverifikasi; rollout data & klien pending | PRD v2.2 §3.15 + revisi 3.14: outlet, OTP email, filter/isolasi, kasir per outlet (termasuk bug login-kasir diperbaiki 16 Des), nasabah multi-rekening, dan settlement per outlet. Migrasi aditif dan backfill tersedia; jalankan backfill + aktifkan `CASHIER_LOGIN_REQUIRE_OUTLET` saat klien siap. Lihat bagian M9 di §5 |
 | M10 — Stok per outlet | ✅ Backend selesai di branch `feat/stock-per-outlet` (belum dirilis); klien pending | PRD v2.3: katalog & harga tetap per merchant, jumlah stok per outlet (BC-51 direvisi, PRD-10), kasir boleh stok masuk (POS-18), tanpa transfer antaroutlet. Migrasi `outlet_product_stock` + backfill stok lama ke outlet utama. Test hijau lokal (357/357). Lihat bagian M10 di §5 |
 | M11 — Katalog per outlet | ✅ Backend & FE selesai & merged (PR #26 / fe-web #5); multi-outlet add menyusul | PRD v2.4: **katalog, harga, & kategori kini per outlet** (BC-51 direvisi lagi, PRD-11). Produk/kategori milik satu outlet; outlet baru mulai kosong, diisi lewat **salin-ganti-total** (`POST /pos/catalog/copy`, OWNER only) dari outlet lain merchant yang sama. Reset menonaktifkan produk ber-riwayat (bukan hapus) → stok/histori/order utuh. Migrasi `products`/`categories` + `outlet_id` (nullable, pola M9; unik per-outlet active-scoped), backfill ke outlet utama (migrasi + `scripts/backfill-outlets.js`). **Tambah produk ke beberapa outlet sekaligus** lewat `ProductRequest.outletIds[]` (satu baris per outlet, stok awal sama, kategori per outlet by-name). Tanpa sinkronisasi, tanpa mode merge. Test hijau lokal (373/373). |
+| M13 — Checkout POS dengan QRIS CPM | ✅ Backend selesai di branch `feat/pos-checkout-cpm` (belum dirilis); klien pending | PRD v2.6 (POS-19, revisi QR-16/POS-05/BC-34). M12 dipakai paket produk. Lihat §5 |
 
 ### M5 — Detail endpoint
 
@@ -377,6 +378,20 @@ Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (D
 | fe-mobile | Sama dengan web (tanpa import CSV) | `fe-mobile/docs/stock-per-outlet-handoff.md` |
 
 - **DoD backend**: ✅ kontrak lulus `lint:api` + bundle; ✅ migrasi + backfill diuji di Oracle lokal; ✅ integrasi `tests/integration/pos-outlet-stock.test.js` (isolasi stok antar outlet, aturan kasir, checkout/release/refund ke outlet order, balapan stok terakhir, outlet merchant lain → 404, produk menjadi tanpa stok); ✅ seluruh suite hijau (357/357). **Gate rilis**: terapkan migrasi di lingkungan target, cek merchant tanpa outlet utama (stoknya ikut `outlet:backfill`), lalu rilis bersamaan dengan klien yang sudah membaca `stockOutletId`.
+
+### M13 — Checkout POS dengan QRIS CPM `[B+C]` ✅ Backend selesai (branch `feat/pos-checkout-cpm`, belum dirilis)
+
+- **Tujuan**: PRD v2.6 POS-19 — keranjang dibayar dengan memindai QR pelanggan; stok & laporan sama dengan checkout QRIS MPM. Tanpa migrasi DB.
+- **Keputusan (23 Des 2026)**:
+  - Endpoint terpisah `POST /pos/orders/checkout/cpm`; `/qris/cpm` (nominal bebas) tetap. Payment `source=POS` + `qrMode=CPM`, sehingga analitik, laporan, dan settlement tidak berubah.
+  - Penyedia dipanggil **setelah** order & reservasi stok di-commit (HTTP tidak memegang lock).
+  - CPM PENDING tidak bisa dibatalkan (POS-05); idempotensi lewat `requestId` = id pembayaran.
+- **Perubahan kontrak (aditif)**: `CheckoutCpmRequest`, `requestId` di `/qris/cpm`, `Order.payment.qrMode`, `cpmMax` di `/reference/nominal-limits`. Perubahan perilaku: batal CPM PENDING kini 409.
+- **Catatan teknis / risiko**:
+  - `CPM_PENDING_TTL_SEC` harus > (1 + `CPM_SYNC_POLL_ATTEMPTS`) × `QRIS_PROVIDER_TIMEOUT_MS`, agar job tidak menggagalkan transaksi yang masih ditagih.
+  - `03` yang melewati TTL menjadi FAILED (QR-16). Bila penyedia melunasinya setelah itu, uangnya tidak tercatat; penyedia sungguhan butuh reversal.
+  - Merge dengan paket produk (M12): `buildOrder`/`deductStock` di sana mengganti `productMap` menjadi `locked`; sesuaikan `createPendingQrisOrder` dan tambah uji CPM dengan paket.
+- **Klien (pending)**: tombol "Pindai QR pelanggan" di keranjang (fe-web, fe-mobile), kirim `requestId`, sembunyikan QR & "Batalkan" bila `payment.qrMode=CPM` dan PENDING.
 
 ---
 

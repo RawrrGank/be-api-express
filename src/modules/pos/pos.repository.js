@@ -114,11 +114,16 @@ export const insertCategory = async ({ id, merchantId, outletId, name }, conn) =
   );
 };
 
-/** Kategori satu outlet berdasarkan nama (untuk sebar produk ke beberapa outlet / salin katalog, PRD-11). */
-export const findCategoryByName = async (outletId, name, conn) => {
+/**
+ * Kategori satu outlet berdasarkan nama (untuk sebar produk ke beberapa outlet / salin katalog, PRD-11).
+ * `ignoreCase` (impor CSV): tanpa beda huruf besar/kecil; ejaan yang persis sama didahulukan.
+ */
+export const findCategoryByName = async (outletId, name, conn, { ignoreCase = false } = {}) => {
   const { rows } = await exec(
     conn,
-    `SELECT ${CATEGORY_COLUMNS} FROM categories c WHERE c.outlet_id = :outletId AND c.name = :name`,
+    `SELECT ${CATEGORY_COLUMNS} FROM categories c WHERE c.outlet_id = :outletId AND ${
+      ignoreCase ? 'LOWER(c.name) = LOWER(:name) ORDER BY DECODE(c.name, :name, 0, 1), c.id' : 'c.name = :name'
+    }`,
     { outletId, name },
   );
   return toCategoryRow(rows[0]) ?? null;

@@ -279,9 +279,8 @@ ErrorCode:
            BANK_ACCOUNT_NOT_OWNED (rekening outlet bukan milik nasabah ber-NIK sama dengan OWNER, OUT-05)
     - 429: RATE_LIMITED, OTP_RESEND_LIMIT, ACCOUNT_LOCKED (selalu dengan header Retry-After)
     - 500: INTERNAL_ERROR (pesan generik; detail hanya di log bersama requestId)
-    - 502: UPSTREAM_ERROR (penyedia QRIS/SNAP membalas galat)
-    - 503: SERVICE_UNAVAILABLE (maintenance/dependensi tidak sehat; header Retry-After)
-    - 504: UPSTREAM_TIMEOUT (penyedia QRIS/SNAP timeout)
+    - 503: SERVICE_UNAVAILABLE (maintenance/dependensi tidak sehat; header Retry-After),
+           UPSTREAM_ERROR (penyedia QRIS/SNAP membalas galat), UPSTREAM_TIMEOUT (penyedia QRIS/SNAP timeout)
   enum:
     - MALFORMED_REQUEST
     - UNAUTHENTICATED

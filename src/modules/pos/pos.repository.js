@@ -5,7 +5,7 @@ import { exec, isoUtc, isUniqueViolation, NOW_UTC, toUtcParam, utcParam } from '
 const CATEGORY_COLUMNS = `c.id, c.merchant_id, c.outlet_id, c.name, ${isoUtc('c.created_at')} AS created_at`;
 const PRODUCT_COLUMNS = `
   p.id, p.merchant_id, p.outlet_id, p.category_id, p.name, p.sku, p.sell_price, p.cost_price, p.unit, p.description,
-  p.active, p.unlimited_stock, p.min_stock_threshold, p.ever_sold,
+  p.active, p.unlimited_stock, p.min_stock_threshold,
   ${isoUtc('p.created_at')} AS created_at, ${isoUtc('p.updated_at')} AS updated_at`;
 
 // Stok per outlet: stok outlet terpilih (baris belum ada = 0) + total seluruh outlet merchant.
@@ -54,7 +54,6 @@ const toProductRow = (r) =>
     stockTotal: r.STOCK_TOTAL ?? null,
     unlimitedStock: r.UNLIMITED_STOCK === 1,
     minStockThreshold: r.MIN_STOCK_THRESHOLD,
-    everSold: r.EVER_SOLD === 1,
     createdAt: r.CREATED_AT,
     updatedAt: r.UPDATED_AT,
   };
@@ -371,6 +370,14 @@ export const deleteProduct = async (merchantId, productId, conn) => {
     { merchantId, productId },
   );
   return rowsAffected === 1;
+};
+
+/** Produk pernah masuk order (BC-25). Produk tanpa batas stok tidak punya riwayat stok, jadi order_items acuannya. */
+export const hasOrderItems = async (productId, conn) => {
+  const { rows } = await exec(conn, 'SELECT 1 FROM order_items WHERE product_id = :productId FETCH FIRST 1 ROWS ONLY', {
+    productId,
+  });
+  return rows.length > 0;
 };
 
 export const countStockHistory = async (productId, conn) => {
@@ -725,10 +732,10 @@ export const listActiveProductsForOutlet = async (outletId, conn) => {
 export const listProductsForOutlet = async (outletId, conn) => {
   const { rows } = await exec(
     conn,
-    `SELECT id, ever_sold FROM products WHERE outlet_id = :outletId ORDER BY id FOR UPDATE`,
+    `SELECT id FROM products WHERE outlet_id = :outletId ORDER BY id FOR UPDATE`,
     { outletId },
   );
-  return rows.map((r) => ({ id: r.ID, everSold: r.EVER_SOLD === 1 }));
+  return rows.map((r) => ({ id: r.ID }));
 };
 
 /** Nomor urut harian berikutnya untuk order_number TRX-YYYYMMDD-NNNN. */

@@ -295,6 +295,12 @@ export const chargeCpm = async ({ paymentId, partnerReferenceNo, amount, nmid },
   await applyCpm(paymentId, result);
 };
 
+/** Kasir hanya boleh mengakses pembayaran yang dibuatnya sendiri di outletnya (POS-13), sama seperti order; selain itu 404. */
+const assertCashierOwns = (authUser, payment) => {
+  if (authUser.role === Role.CASHIER && (payment.outletId !== authUser.outletId || payment.createdBy !== authUser.userId)) throw notFound();
+  return payment;
+};
+
 /**
  * POST /qris/cpm (QR-16): kasir memindai QR pelanggan → backend kirim ke penyedia (CPM, SC 60).
  * Hasil sinkron: 00 → SUCCESS; 06 → FAILED; 03 → poll qr-cpm-query singkat lalu PENDING (job menuntaskan).
@@ -306,7 +312,7 @@ export const createCpmPayment = async (authUser, { amount, qrContent, note, outl
   const merchantId = await requireMerchantId(authUser);
   const view = async (payment) => toPayment(payment, await mdrOfPayment(payment));
   const replay = await findCpmByRequestId(merchantId, requestId);
-  if (replay) return view(replay);
+  if (replay) return view(assertCashierOwns(authUser, replay));
   // CASHIER dikunci ke outlet penempatannya (klaim JWT menang atas outletId request, sama seperti QRIS statis).
   if (authUser.role === Role.CASHIER) {
     if (!authUser.outletId) throw AppError.forbidden('Outlet kasir tidak ditemukan', ErrorCode.OUTLET_INACTIVE);
@@ -331,7 +337,7 @@ export const createCpmPayment = async (authUser, { amount, qrContent, note, outl
     // Request ganda bersamaan: yang kalah insert mengembalikan pembayaran milik yang menang.
     const winner = isUniqueViolation(err) ? await findCpmByRequestId(merchantId, requestId) : null;
     if (!winner) throw err;
-    return view(winner);
+    return view(assertCashierOwns(authUser, winner));
   }
   await chargeCpm(charge, qrContent);
   return view(await repo.findPaymentById(charge.paymentId));
@@ -489,10 +495,11 @@ const inquire = async (payment) => {
   };
 };
 
+/** 503, bukan 502/504: proxy di depan API (Cloudflare) mengganti isi respons 502/504 sehingga kode galat JSON hilang. */
 const toUpstreamError = (err) => {
   if (!(err instanceof ProviderError)) return err;
-  if (err.kind === 'TIMEOUT') return new AppError(504, ErrorCode.UPSTREAM_TIMEOUT, 'Penyedia QRIS tidak merespons. Silakan coba lagi.');
-  return new AppError(502, ErrorCode.UPSTREAM_ERROR, 'Penyedia QRIS sedang bermasalah. Silakan coba lagi.');
+  if (err.kind === 'TIMEOUT') return new AppError(503, ErrorCode.UPSTREAM_TIMEOUT, 'Penyedia QRIS tidak merespons. Silakan coba lagi.');
+  return new AppError(503, ErrorCode.UPSTREAM_ERROR, 'Penyedia QRIS sedang bermasalah. Silakan coba lagi.');
 };
 
 // ---------------- Endpoint ----------------
@@ -521,14 +528,14 @@ export const listPayments = async (authUser, { outletId, source, status, dateFro
   return { items: items.map(toPaymentListItem), pageInfo: { page, size, total } };
 };
 
-/** Pembayaran milik merchant pengguna; kasir hanya pembayaran POS (BC-28/30). */
+/** Pembayaran milik merchant pengguna; kasir hanya pembayaran POS miliknya (BC-28/30, POS-13). */
 const findOwnPayment = async (authUser, paymentId) => {
   const merchantId = await resolveMerchantId(authUser);
   const payment = merchantId ? await repo.findPaymentForMerchant(paymentId, merchantId) : null;
   if (!payment) throw notFound();
   // Kasir hanya boleh pembayaran POS, kecuali QRIS CPM (QR-16) yang memang alur kasir — agar bisa polling status PENDING.
   if (authUser.role === Role.CASHIER && payment.source !== PaymentSource.POS && payment.qrMode !== QrMode.CPM) throw notFound();
-  return payment;
+  return assertCashierOwns(authUser, payment);
 };
 
 /** GET /payments/{id} (QR-11). */
@@ -549,6 +556,8 @@ export const inquiryPaymentStatus = async (authUser, paymentId) => {
   try {
     result = await inquire(payment);
   } catch (err) {
+    // Penyedia baru mengenal QR setelah dibayar: "tidak ditemukan" = belum ada pembayaran, bukan gangguan.
+    if (err instanceof ProviderError && err.kind === 'NOT_FOUND') return unchanged;
     throw toUpstreamError(err);
   }
   if (!result.paidInTime) return unchanged;

@@ -219,6 +219,27 @@ describe('M4 POS (integrasi)', { skip: !infraReady && 'Oracle/Redis tidak tersed
     assert.equal((await api(owner.token).delete(`/pos/products/${product.id}`)).status, 409);
   });
 
+  it('produk tanpa batas stok yang pernah terjual tidak bisa dihapus (BC-25)', async () => {
+    const owner = await ownerWithMerchant();
+    await activate(owner);
+    const category = await createCategory(owner);
+    const sold = await createProduct(owner, category.id, { unlimitedStock: true });
+    const unsold = await createProduct(owner, category.id, { unlimitedStock: true });
+    const sale = await api(owner.token)
+      .post('/pos/orders/checkout/cash')
+      .send({ items: [{ productId: sold.id, quantity: 1 }], cashReceived: 50_000 });
+    assert.equal(sale.status, 201, JSON.stringify(sale.body));
+
+    const rejected = await api(owner.token).delete(`/pos/products/${sold.id}`);
+    assert.equal(rejected.status, 409, JSON.stringify(rejected.body));
+    assert.match(rejected.body.error.message, /pernah terjual/);
+    assert.equal((await api(owner.token).get(`/pos/products/${sold.id}`)).status, 200);
+    // Pengaman DB: hapus langsung pun ditolak foreign key.
+    await assert.rejects(query('DELETE FROM products WHERE id = :id', { id: sold.id }), /ORA-02292/);
+
+    assert.equal((await api(owner.token).delete(`/pos/products/${unsold.id}`)).status, 204, 'belum terjual tetap bisa dihapus');
+  });
+
   it('mengimpor baris CSV valid tanpa membatalkan baris invalid dan mengunggah maksimal tiga foto', async () => {
     const owner = await ownerWithMerchant();
     await activate(owner);

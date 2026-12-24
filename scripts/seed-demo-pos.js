@@ -187,6 +187,9 @@ const resetSeed = async (conn, merchant) => {
   const steps = [
     ['sim_account_mutations', `DELETE FROM sim_account_mutations WHERE id LIKE :seedLike AND :merchantId IS NOT NULL`],
     ['order_items', `DELETE FROM order_items WHERE order_id LIKE :seedLike AND :merchantId IS NOT NULL`],
+    // Order asli yang memakai produk seed: lepas tautannya (nama & harga tetap di order) agar FK tidak menolak hapus produk.
+    ['order_items (order asli dilepas)', `UPDATE order_items SET product_id = NULL WHERE product_id LIKE :seedLike
+                    AND order_id IN (SELECT id FROM orders WHERE merchant_id = :merchantId)`],
     ['stock_history', `DELETE FROM stock_history WHERE merchant_id = :merchantId AND (id LIKE :seedLike OR product_id LIKE :seedLike)`],
     ['orders', `DELETE FROM orders WHERE merchant_id = :merchantId AND id LIKE :seedLike`],
     ['payments', `DELETE FROM payments WHERE merchant_id = :merchantId AND id LIKE :seedLike`],

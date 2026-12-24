@@ -316,6 +316,24 @@ describe('Katalog & stok per outlet (integrasi)', { skip: !infraReady && 'Oracle
     assert.equal((await api(owner.token).get(`/pos/orders/${sale.body.data.id}`)).status, 200, 'order lama tetap bisa dibuka');
   });
 
+  it('salin katalog: produk tanpa batas stok yang pernah terjual dinonaktifkan, yang belum terjual dihapus', async () => {
+    const { owner, outletA, outletB } = await merchantWithTwoOutlets();
+    const categoryB = await createCategory(owner.token, outletB);
+    const sold = await createProduct(owner.token, categoryB, { outletId: outletB, unlimitedStock: true });
+    const unsold = await createProduct(owner.token, categoryB, { outletId: outletB, unlimitedStock: true });
+    const sale = await api(owner.token)
+      .post('/pos/orders/checkout/cash')
+      .send({ items: [{ productId: sold.id, quantity: 1 }], cashReceived: 50_000, outletId: outletB });
+    assert.equal(sale.status, 201, JSON.stringify(sale.body));
+
+    const copy = await api(owner.token).post('/pos/catalog/copy').send({ sourceOutletId: outletA, targetOutletId: outletB });
+    assert.equal(copy.status, 200, JSON.stringify(copy.body));
+    const kept = await api(owner.token).get(`/pos/products/${sold.id}`);
+    assert.equal(kept.status, 200, 'produk terjual tidak dihapus');
+    assert.equal(kept.body.data.active, false);
+    assert.equal((await api(owner.token).get(`/pos/products/${unsold.id}`)).status, 404);
+  });
+
   it('salin katalog: tolak sumber = tujuan, outlet merchant lain, dan non-OWNER', async () => {
     const { owner, outletA, outletB } = await merchantWithTwoOutlets();
     const other = await merchantWithTwoOutlets();

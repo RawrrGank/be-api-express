@@ -357,7 +357,7 @@ export const deleteProduct = async (user, productId) => {
   await withTransaction(async (conn) => {
     const product = await repo.findProduct(merchantId, productId, conn, { forUpdate: true });
     if (!product) throw productNotFound();
-    if (product.everSold) {
+    if (await repo.hasOrderItems(productId, conn)) {
       throw productConflict('Produk yang pernah terjual tidak dapat dihapus; nonaktifkan produk');
     }
 
@@ -384,8 +384,8 @@ export const setProductStatus = async (user, productId, { active }) => {
 
 /**
  * Salin katalog (kategori + produk aktif) dari satu outlet ke outlet lain milik merchant yang sama,
- * mode ganti-total/reset (PRD-11). OWNER only. Reset menjaga integritas: produk tujuan yang punya riwayat
- * stok dinonaktifkan (bukan dihapus) agar stok, riwayat, dan referensi order tetap utuh; produk tanpa
+ * mode ganti-total/reset (PRD-11). OWNER only. Reset menjaga integritas: produk tujuan yang pernah terjual atau punya
+ * riwayat stok dinonaktifkan (bukan dihapus) agar stok, riwayat, dan referensi order tetap utuh; produk tanpa
  * riwayat dihapus; lalu salinan baru dimasukkan sebagai produk aktif. shortcut: foto produk tidak ikut
  * disalin (hindari duplikasi objek R2); OWNER bisa unggah ulang. Upgrade bila klien butuh foto ikut tersalin.
  */
@@ -399,10 +399,10 @@ export const copyCatalog = async (user, { sourceOutletId: requestedSource, targe
 
   let filesToDelete = [];
   const result = await withTransaction(async (conn) => {
-    // 1) Reset katalog outlet tujuan: nonaktifkan produk ber-riwayat, hapus produk tanpa riwayat.
+    // 1) Reset katalog outlet tujuan: nonaktifkan produk terjual/ber-riwayat, hapus sisanya.
     const targetProducts = await repo.listProductsForOutlet(targetOutletId, conn);
     for (const { id } of targetProducts) {
-      if ((await repo.countStockHistory(id, conn)) > 0) {
+      if ((await repo.hasOrderItems(id, conn)) || (await repo.countStockHistory(id, conn)) > 0) {
         await repo.setProductStatus(merchantId, id, false, conn);
       } else {
         const images = await repo.listProductImages(id, conn);

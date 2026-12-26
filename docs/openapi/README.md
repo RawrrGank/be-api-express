@@ -11,7 +11,7 @@ docs/
     └── components/
         ├── schemas.yaml         # envelope + enum + ErrorCode (SUMBER KEBENARAN)
         ├── parameters.yaml      # paginasi & filter umum
-        ├── responses.yaml       # respons galat standar (400–504), bentuk { error: {...} }
+        ├── responses.yaml       # respons galat standar (400–503), bentuk { error: {...} }
         └── headers.yaml         # X-Request-Id, Location, Retry-After, dll.
 ```
 

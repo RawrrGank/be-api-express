@@ -1,6 +1,8 @@
-import { productBody } from './pos.schema.js';
+import { categoryBody, productBody } from './pos.schema.js';
 
-const IMPORT_COLUMNS = ['categoryId', 'name', 'sellPrice', 'unit'];
+const IMPORT_COLUMNS = ['name', 'sellPrice', 'unit'];
+/** Wajib salah satu: nama kategori (dibuat bila belum ada) atau categoryId. */
+const CATEGORY_COLUMNS = ['category', 'categoryId'];
 const OPTIONAL_COLUMNS = [
   'sku',
   'costPrice',
@@ -9,7 +11,22 @@ const OPTIONAL_COLUMNS = [
   'initialStock',
   'minStockThreshold',
 ];
-const ALLOWED_COLUMNS = new Set([...IMPORT_COLUMNS, ...OPTIONAL_COLUMNS]);
+const ALLOWED_COLUMNS = new Set([...IMPORT_COLUMNS, ...CATEGORY_COLUMNS, ...OPTIONAL_COLUMNS]);
+/** Header berbahasa Indonesia dari template dashboard → nama field API. */
+const HEADER_ALIASES = {
+  nama: 'name',
+  kategori: 'category',
+  harga_jual: 'sellPrice',
+  harga_modal: 'costPrice',
+  satuan: 'unit',
+  stok_awal: 'initialStock',
+  stok_minimum: 'minStockThreshold',
+};
+
+const importRowBody = productBody.extend({
+  categoryId: productBody.shape.categoryId.optional(),
+  category: categoryBody.shape.name.optional(),
+});
 
 export class CsvRowError extends Error {}
 
@@ -31,8 +48,11 @@ export const parseProductCsvRow = (values) => {
   };
   const sellPrice = values.sellPrice?.trim();
   if (!/^\d+$/.test(sellPrice ?? '')) throw new CsvRowError('sellPrice harus bilangan bulat');
-  const result = productBody.safeParse({
-    categoryId: values.categoryId?.trim(),
+  const categoryId = values.categoryId?.trim();
+  const category = values.category?.trim();
+  if (!categoryId && !category) throw new CsvRowError('Kategori wajib diisi');
+  const result = importRowBody.safeParse({
+    ...(categoryId ? { categoryId } : { category }),
     name: values.name?.trim(),
     sellPrice: Number(sellPrice),
     unit: values.unit?.trim(),
@@ -106,9 +126,10 @@ export const parseProductCsv = (input) => {
   const rows = parseCsvRows(input);
   if (!rows.length) throw new Error('CSV kosong');
 
-  const headers = rows[0].map((header) => header.trim());
-  if (new Set(headers).size !== headers.length || IMPORT_COLUMNS.some((column) => !headers.includes(column))) {
-    throw new Error(`Kolom wajib CSV: ${IMPORT_COLUMNS.join(', ')}`);
+  const headers = rows[0].map((header) => HEADER_ALIASES[header.trim()] ?? header.trim());
+  if (new Set(headers).size !== headers.length) throw new Error('Ada kolom CSV yang ditulis lebih dari sekali');
+  if (IMPORT_COLUMNS.some((column) => !headers.includes(column)) || !CATEGORY_COLUMNS.some((column) => headers.includes(column))) {
+    throw new Error('Kolom wajib CSV: nama, kategori, harga_jual, satuan (atau name, categoryId, sellPrice, unit)');
   }
   const unknown = headers.filter((header) => !ALLOWED_COLUMNS.has(header));
   if (unknown.length) throw new Error(`Kolom CSV tidak dikenal: ${unknown.join(', ')}`);

@@ -17,7 +17,7 @@ const providerServer = createServer((req, res) => {
   provider.calls += 1;
   const send = (status, body) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
   if (provider.mode === 'timeout') return setTimeout(() => send(200, {}), 2000);
-  if (provider.mode === 'notfound') return send(404, { responseCode: '4046000', responseMessage: 'Transaction Not Found' });
+  if (provider.mode === 'notfound') return send(404, { responseCode: req.url.includes('mpm') ? '4044701' : '4046000', responseMessage: 'Transaction Not Found' });
   if (provider.mode === 'error') return send(500, { responseCode: '5004700', responseMessage: 'General Error' });
   const paid = provider.mode === 'paid';
   const failed = provider.mode === 'failed'; // CPM ditolak penyedia (QR-16)
@@ -99,6 +99,23 @@ const paymentRow = async (id) =>
 
 const expireNow = (id) =>
   query(`UPDATE payments SET validity_period = SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '1' SECOND WHERE id = :id`, { id });
+
+/** Kasir login di satu outlet. Mengembalikan klien API ber-token kasir. */
+const cashierAt = async (merchantId, outletId) => {
+  const { hashPassword } = await import('../../src/utils/password.js');
+  const id = randomUUID();
+  const username = `${runId.slice(0, 4)}.k${randomInt(1e6)}`;
+  await query(
+    `INSERT INTO users (id, merchant_id, outlet_id, role, name, username, password_hash, is_verified)
+     VALUES (:id, :m, :o, 'CASHIER', 'Kasir Uji', :u, :h, 1)`,
+    { id, m: merchantId, o: outletId, u: username, h: await hashPassword('kasir12345') },
+  );
+  createdUserIds.add(id);
+  await query('UPDATE merchants SET pos_active = 1 WHERE id = :id', { id: merchantId });
+  const login = await api().post('/auth/cashier/login').send({ username, password: 'kasir12345' });
+  assert.equal(login.status, 200, JSON.stringify(login.body));
+  return api(login.body.data.tokens.accessToken);
+};
 
 // ---------------- SNAP (peran penyedia) ----------------
 
@@ -307,22 +324,11 @@ describe('M3 Pembayaran & QRIS (integrasi)', { skip: !infraReady && 'Oracle/Redi
     it('kasir boleh memantau CPM PENDING miliknya: GET 200 + inquiry melewati MPM (updated:false)', async () => {
       const owner = await merchantOwner();
       provider.mode = 'unpaid'; // CPM 03 → PENDING, tunggu job
-      const res = await api(owner.token).post('/qris/cpm').send({ amount: 30000, qrContent: 'QR-PENDING' });
+      const cashier = await cashierAt(owner.merchantId, owner.outletId);
+      const res = await cashier.post('/qris/cpm').send({ amount: 30000, qrContent: 'QR-PENDING' });
       assert.equal(res.status, 201, JSON.stringify(res.body));
       assert.equal(res.body.data.status, 'PENDING');
       const id = res.body.data.id;
-
-      const { hashPassword } = await import('../../src/utils/password.js');
-      const cashierId = randomUUID();
-      const username = `${runId.slice(0, 4)}.c${randomInt(1e6)}`;
-      await query(
-        `INSERT INTO users (id, merchant_id, role, name, username, password_hash, is_verified) VALUES (:id, :m, 'CASHIER', 'Budi', :u, :h, 1)`,
-        { id: cashierId, m: owner.merchantId, u: username, h: await hashPassword('kasir12345') },
-      );
-      createdUserIds.add(cashierId);
-      await query('UPDATE merchants SET pos_active = 1 WHERE id = :id', { id: owner.merchantId });
-      const login = await api().post('/auth/cashier/login').send({ username, password: 'kasir12345' });
-      const cashier = api(login.body.data.tokens.accessToken);
 
       const own = await cashier.get(`/payments/${id}`);
       assert.equal(own.status, 200, JSON.stringify(own.body));
@@ -331,6 +337,36 @@ describe('M3 Pembayaran & QRIS (integrasi)', { skip: !infraReady && 'Oracle/Redi
       assert.equal(inq.status, 200);
       assert.equal(inq.body.data.status, 'PENDING');
       assert.equal(inq.body.data.updated, false, 'CPM tidak di-inquire lewat MPM');
+    });
+
+    it('pembayaran kasir lain → 404 untuk rekan satu outlet, outlet lain, dan milik pemilik; pemilik tetap 200 (POS-13)', async () => {
+      const owner = await merchantOwner();
+      const branchId = randomUUID();
+      await query(
+        `INSERT INTO outlets (id, merchant_id, code, name, display_name_qris, address, city_code, nmid, status, is_primary)
+         VALUES (:id, :m, :code, 'Cabang', 'CABANG', 'Jl. Uji', 'JKT', :nmid, 'ACTIVE', 0)`,
+        { id: branchId, m: owner.merchantId, code: `${runId.slice(0, 2)}${randomInt(10, 99)}-02`, nmid: `ID10${String(randomInt(1e10, 1e11))}` },
+      );
+      const budi = await cashierAt(owner.merchantId, owner.outletId);
+      const rekan = await cashierAt(owner.merchantId, owner.outletId);
+      const cabang = await cashierAt(owner.merchantId, branchId);
+      provider.mode = 'unpaid';
+      const requestId = randomUUID();
+      const body = { amount: 30000, qrContent: 'QR-MILIK-BUDI', requestId };
+      const paid = await budi.post('/qris/cpm').send(body);
+      assert.equal(paid.status, 201, JSON.stringify(paid.body));
+      const calls = provider.calls;
+      for (const [who, client] of [['rekan', rekan], ['cabang', cabang]]) {
+        assert.equal((await client.get(`/payments/${paid.body.data.id}`)).status, 404, who);
+        assert.equal((await client.post(`/payments/${paid.body.data.id}/inquiry`)).status, 404, who);
+        assert.equal((await client.post('/qris/cpm').send(body)).status, 404, `${who}: replay requestId`);
+      }
+      assert.equal(provider.calls, calls, 'tidak menagih ulang');
+      assert.equal((await budi.post('/qris/cpm').send(body)).body.data.id, paid.body.data.id, 'replay milik sendiri');
+      assert.equal((await api(owner.token).get(`/payments/${paid.body.data.id}`)).status, 200);
+
+      const byOwner = await api(owner.token).post('/qris/cpm').send({ amount: 30000, qrContent: 'QR-MILIK-PEMILIK' });
+      assert.equal((await budi.get(`/payments/${byOwner.body.data.id}`)).status, 404);
     });
   });
 
@@ -730,15 +766,24 @@ describe('M3 Pembayaran & QRIS (integrasi)', { skip: !infraReady && 'Oracle/Redi
       assert.equal(provider.calls, calls);
     });
 
-    it('penyedia galat → 502 UPSTREAM_ERROR; timeout → 504 UPSTREAM_TIMEOUT', async () => {
+    it('penyedia belum mengenal QR (4044701, belum dibayar) → 200 updated=false, tetap PENDING', async () => {
+      const owner = await merchantOwner();
+      const qr = await createDynamic(owner);
+      provider.mode = 'notfound';
+      const res = await api(owner.token).post(`/payments/${qr.paymentId}/inquiry`);
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      assert.deepEqual(res.body.data, { paymentId: qr.paymentId, status: 'PENDING', updated: false });
+    });
+
+    it('penyedia galat → 503 UPSTREAM_ERROR; timeout → 503 UPSTREAM_TIMEOUT', async () => {
       const owner = await merchantOwner();
       const qr = await createDynamic(owner);
       provider.mode = 'error';
       const err = await api(owner.token).post(`/payments/${qr.paymentId}/inquiry`);
-      assert.deepEqual([err.status, err.body.error.code], [502, 'UPSTREAM_ERROR']);
+      assert.deepEqual([err.status, err.body.error.code], [503, 'UPSTREAM_ERROR']);
       provider.mode = 'timeout';
       const slow = await api(owner.token).post(`/payments/${qr.paymentId}/inquiry`);
-      assert.deepEqual([slow.status, slow.body.error.code], [504, 'UPSTREAM_TIMEOUT']);
+      assert.deepEqual([slow.status, slow.body.error.code], [503, 'UPSTREAM_TIMEOUT']);
     });
   });
 

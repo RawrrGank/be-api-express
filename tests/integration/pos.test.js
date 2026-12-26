@@ -240,6 +240,34 @@ describe('M4 POS (integrasi)', { skip: !infraReady && 'Oracle/Redis tidak tersed
     assert.equal((await api(owner.token).delete(`/pos/products/${unsold.id}`)).status, 204, 'belum terjual tetap bisa dihapus');
   });
 
+  it('impor template dashboard: kategori dicocokkan tanpa beda huruf, dibuat bila belum ada, baris gagal tidak meninggalkan kategori', async () => {
+    const owner = await ownerWithMerchant();
+    await activate(owner);
+    const minuman = await createCategory(owner, 'Minuman');
+    const csv = [
+      'nama,kategori,harga_jual,harga_modal,satuan,sku,stok_awal,stok_minimum',
+      'Es Teh,MINUMAN,5000,2000,gelas,TEH-1,10,2',
+      'Roti Bakar,Makanan,12000,,porsi,,5,',
+      'Roti Keju,makanan,15000,,porsi,,5,',
+      'Es Teh,Kategori Yatim,5000,,gelas,,1,',
+      `Kopi,${'é'.repeat(50)},5000,,gelas,,1,`,
+      'Air Mineral,Minuman,3000,,botol,,8,',
+    ].join('\n');
+    const res = await request(app)
+      .post(`${env.apiPrefix}/pos/products/import`)
+      .set('Authorization', `Bearer ${owner.token}`)
+      .attach('file', Buffer.from(csv), { filename: 'produk.csv', contentType: 'text/csv' });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.data.imported, 4, JSON.stringify(res.body.data));
+    assert.deepEqual(res.body.data.errors.map((e) => e.row), [5, 6]);
+    assert.match(res.body.data.errors[1].message, /terlalu panjang/);
+
+    const categories = (await api(owner.token).get('/pos/categories')).body.data;
+    assert.deepEqual(categories.map((c) => c.name).sort(), ['Makanan', 'Minuman']);
+    const products = (await api(owner.token).get(`/pos/products?categoryId=${minuman.id}`)).body.data;
+    assert.deepEqual(products.map((p) => [p.name, p.stockCurrent]).sort(), [['Air Mineral', 8], ['Es Teh', 10]]);
+  });
+
   it('mengimpor baris CSV valid tanpa membatalkan baris invalid dan mengunggah maksimal tiga foto', async () => {
     const owner = await ownerWithMerchant();
     await activate(owner);

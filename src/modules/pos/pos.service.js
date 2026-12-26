@@ -21,7 +21,7 @@ import { AppError } from '../../utils/app-error.js';
 import { earliestFilterDate, toJakartaIso, withinDaysWib } from '../../utils/datetime.js';
 import { toOffset } from '../../utils/pagination.js';
 import { hashPassword } from '../../utils/password.js';
-import { isUniqueViolation } from '../../utils/sql.js';
+import { isUniqueViolation, isValueTooLong } from '../../utils/sql.js';
 import {
   toCashier,
   toCashierLoginHistoryItem,
@@ -232,16 +232,9 @@ const insertProductRow = async (conn, { merchantId, outletId, actorId, ...values
   return id;
 };
 
-/** Buat produk di `outletId`; stok awal masuk ke outlet itu. Dipakai impor CSV (kategori wajib sudah ada). */
-const insertProduct = async (merchantId, values, actorId, outletId) =>
-  withTransaction(async (conn) => {
-    await ensureCategory(merchantId, values.categoryId, conn, outletId);
-    return insertProductRow(conn, { merchantId, outletId, actorId, ...values });
-  });
-
-/** Kategori outlet berdasarkan nama; buat bila belum ada (tambah produk ke beberapa outlet, PRD-11). */
-const findOrCreateCategory = async (merchantId, outletId, name, conn) => {
-  const existing = await repo.findCategoryByName(outletId, name, conn);
+/** Kategori outlet berdasarkan nama; buat bila belum ada (tambah produk ke beberapa outlet PRD-11, impor CSV PRD-09). */
+const findOrCreateCategory = async (merchantId, outletId, name, conn, opts) => {
+  const existing = await repo.findCategoryByName(outletId, name, conn, opts);
   if (existing) return existing.id;
   const id = randomUUID();
   try {
@@ -255,6 +248,17 @@ const findOrCreateCategory = async (merchantId, outletId, name, conn) => {
     throw err;
   }
 };
+
+/**
+ * Satu baris impor CSV: produk di `outletId`, stok awal masuk ke outlet itu. Kategori lewat id atau nama; kategori baru dibuat
+ * dalam transaksi yang sama, jadi baris yang gagal tidak meninggalkan kategori kosong.
+ */
+const insertImportedProduct = async (merchantId, { category, ...values }, actorId, outletId) =>
+  withTransaction(async (conn) => {
+    const categoryId = values.categoryId ?? (await findOrCreateCategory(merchantId, outletId, category, conn, { ignoreCase: true }));
+    await ensureCategory(merchantId, categoryId, conn, outletId);
+    return insertProductRow(conn, { merchantId, outletId, actorId, ...values, categoryId });
+  });
 
 const productUniqueError = (err) => {
   if (isUniqueViolation(err, 'UX_PRODUCTS_OUTLET_SKU')) return skuConflict();
@@ -556,10 +560,10 @@ export const importProductsCsv = async (user, file) => {
     }
     try {
       const product = parseProductCsvRow(values);
-      await insertProduct(merchantId, product, user.userId, outletId);
+      await insertImportedProduct(merchantId, product, user.userId, outletId);
       imported += 1;
     } catch (err) {
-      const mapped = productUniqueError(err) ?? err;
+      const mapped = isValueTooLong(err) ? new CsvRowError('Ada isian yang terlalu panjang') : (productUniqueError(err) ?? err);
       if (mapped instanceof CsvRowError) {
         errors.push({ row, message: mapped.message });
         continue;

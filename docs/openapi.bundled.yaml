@@ -2924,10 +2924,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalError'
-        '502':
-          $ref: '#/components/responses/UpstreamError'
-        '504':
-          $ref: '#/components/responses/UpstreamTimeout'
+        '503':
+          $ref: '#/components/responses/UpstreamUnavailable'
   /payments/{paymentId}/cancel:
     post:
       operationId: cancelPayment
@@ -3476,7 +3474,7 @@ paths:
     post:
       operationId: importProductsCsv
       summary: Impor produk via CSV (web)
-      description: 'Kolom wajib CSV: categoryId, name, sellPrice, unit. Kolom opsional: sku, costPrice, description, unlimitedStock, initialStock, minStockThreshold. `initialStock` masuk ke outlet utama. Baris gagal dilaporkan tanpa membatalkan baris valid (PRD-09).'
+      description: 'Kolom wajib CSV: `nama`, `kategori`, `harga_jual`, `satuan`. Kolom opsional: `harga_modal`, `sku`, `stok_awal`, `stok_minimum`, `description`, `unlimitedStock`. Nama field API juga diterima sebagai header (`name`, `category`, `sellPrice`, `unit`, `costPrice`, `initialStock`, `minStockThreshold`), dan `kategori` boleh diganti `categoryId`. Kategori dicocokkan berdasarkan nama tanpa beda huruf besar/kecil, dan dibuat bila belum ada. Stok awal masuk ke outlet utama. Baris gagal dilaporkan tanpa membatalkan baris valid (PRD-09).'
       tags:
         - POS - Catalog
       security:
@@ -5728,9 +5726,8 @@ components:
                BANK_ACCOUNT_NOT_OWNED (rekening outlet bukan milik nasabah ber-NIK sama dengan OWNER, OUT-05)
         - 429: RATE_LIMITED, OTP_RESEND_LIMIT, ACCOUNT_LOCKED (selalu dengan header Retry-After)
         - 500: INTERNAL_ERROR (pesan generik; detail hanya di log bersama requestId)
-        - 502: UPSTREAM_ERROR (penyedia QRIS/SNAP membalas galat)
-        - 503: SERVICE_UNAVAILABLE (maintenance/dependensi tidak sehat; header Retry-After)
-        - 504: UPSTREAM_TIMEOUT (penyedia QRIS/SNAP timeout)
+        - 503: SERVICE_UNAVAILABLE (maintenance/dependensi tidak sehat; header Retry-After),
+               UPSTREAM_ERROR (penyedia QRIS/SNAP membalas galat), UPSTREAM_TIMEOUT (penyedia QRIS/SNAP timeout)
       enum:
         - MALFORMED_REQUEST
         - UNAUTHENTICATED
@@ -9606,8 +9603,8 @@ components:
               code: UNSUPPORTED_FILE_TYPE
               message: Hanya berkas JPG, PNG, atau PDF.
               requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
-    UpstreamError:
-      description: 502 — Layanan pihak ketiga (penyedia QRIS/SNAP) membalas galat.
+    UpstreamUnavailable:
+      description: 503 — Layanan pihak ketiga (penyedia QRIS/SNAP) membalas galat (UPSTREAM_ERROR) atau timeout (UPSTREAM_TIMEOUT). Bukan 502/504, karena proxy di depan API mengganti isi respons kedua status itu.
       headers:
         X-Request-Id:
           $ref: '#/components/headers/XRequestId'
@@ -9615,25 +9612,19 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorEnvelope'
-          example:
-            error:
-              code: UPSTREAM_ERROR
-              message: Layanan mitra sedang bermasalah. Silakan coba lagi.
-              requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
-    UpstreamTimeout:
-      description: 504 — Layanan pihak ketiga (penyedia QRIS/SNAP) timeout.
-      headers:
-        X-Request-Id:
-          $ref: '#/components/headers/XRequestId'
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/ErrorEnvelope'
-          example:
-            error:
-              code: UPSTREAM_TIMEOUT
-              message: Layanan mitra tidak merespons. Silakan coba lagi.
-              requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
+          examples:
+            galat:
+              value:
+                error:
+                  code: UPSTREAM_ERROR
+                  message: Penyedia QRIS sedang bermasalah. Silakan coba lagi.
+                  requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
+            timeout:
+              value:
+                error:
+                  code: UPSTREAM_TIMEOUT
+                  message: Penyedia QRIS tidak merespons. Silakan coba lagi.
+                  requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
   parameters:
     PageParam:
       name: page

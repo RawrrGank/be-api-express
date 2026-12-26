@@ -2455,8 +2455,7 @@ paths:
         '401': { $ref: './openapi/components/responses.yaml#/Unauthorized' }
         '404': { $ref: './openapi/components/responses.yaml#/NotFound' }
         '500': { $ref: './openapi/components/responses.yaml#/InternalError' }
-        '502': { $ref: './openapi/components/responses.yaml#/UpstreamError' }
-        '504': { $ref: './openapi/components/responses.yaml#/UpstreamTimeout' }
+        '503': { $ref: './openapi/components/responses.yaml#/UpstreamUnavailable' }
 
   /payments/{paymentId}/cancel:
     post:
@@ -2908,7 +2907,7 @@ paths:
     post:
       operationId: importProductsCsv
       summary: Impor produk via CSV (web)
-      description: "Kolom wajib CSV: categoryId, name, sellPrice, unit. Kolom opsional: sku, costPrice, description, unlimitedStock, initialStock, minStockThreshold. `initialStock` masuk ke outlet utama. Baris gagal dilaporkan tanpa membatalkan baris valid (PRD-09)."
+      description: "Kolom wajib CSV: `nama`, `kategori`, `harga_jual`, `satuan`. Kolom opsional: `harga_modal`, `sku`, `stok_awal`, `stok_minimum`, `description`, `unlimitedStock`. Nama field API juga diterima sebagai header (`name`, `category`, `sellPrice`, `unit`, `costPrice`, `initialStock`, `minStockThreshold`), dan `kategori` boleh diganti `categoryId`. Kategori dicocokkan berdasarkan nama tanpa beda huruf besar/kecil, dan dibuat bila belum ada. Stok awal masuk ke outlet utama. Baris gagal dilaporkan tanpa membatalkan baris valid (PRD-09)."
       tags: [POS - Catalog]
       security:
         - bearerAuth: []

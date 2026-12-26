@@ -23,6 +23,9 @@ export const toUtcParam = (date) => new Date(date).toISOString();
 export const exec = (conn, sql, binds = {}, opts = {}) =>
   conn ? conn.execute(sql, binds, opts) : query(sql, binds, { autoCommit: true, ...opts });
 
+/** ORA-12899: teks melebihi ukuran kolom (kolom dihitung dalam byte, validasi zod dalam karakter). */
+export const isValueTooLong = (err) => err?.errorNum === 12899;
+
 /** ORA-00001 (unique constraint) — opsional dicocokkan dengan nama index/constraint. */
 export const isUniqueViolation = (err, constraint) =>
   err?.errorNum === 1 && (!constraint || new RegExp(constraint, 'i').test(err.message ?? ''));

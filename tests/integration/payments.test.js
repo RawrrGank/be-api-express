@@ -511,6 +511,36 @@ describe('M3 Pembayaran & QRIS (integrasi)', { skip: !infraReady && 'Oracle/Redi
       assert.deepEqual(await movements(owner), ['RELEASE', 'SALE']);
     });
 
+    it('paket produk (PRD-12): 00 memotong stok komponen; 06 mengembalikan stok komponen tanpa baris stok paket', async () => {
+      const owner = await posOwner(); // Kopi stok 5
+      const categoryId = (await api(owner.token).get(`/pos/products/${owner.productId}`)).body.data.categoryId;
+      const roti = await api(owner.token).post('/pos/products').send({ categoryId, name: 'Roti', sellPrice: 10_000, unit: 'pcs', initialStock: 6 });
+      assert.equal(roti.status, 201, JSON.stringify(roti.body));
+      const bundle = await api(owner.token).post('/pos/products').send({
+        categoryId, name: 'Paket Sarapan', sellPrice: 35_000, unit: 'pkt', productType: 'BUNDLE',
+        components: [{ productId: owner.productId, quantity: 1 }, { productId: roti.body.data.id, quantity: 2 }],
+      });
+      assert.equal(bundle.status, 201, JSON.stringify(bundle.body));
+      const stockOf = async (id) => (await api(owner.token).get(`/pos/products/${id}`)).body.data.stockCurrent;
+      const cart = (requestId) => ({ items: [{ productId: bundle.body.data.id, quantity: 2 }], requestId });
+
+      provider.mode = 'paid';
+      const paid = await checkout(owner, cart(randomUUID()));
+      assert.equal(paid.status, 201, JSON.stringify(paid.body));
+      assert.deepEqual([paid.body.data.status, paid.body.data.netTotal], ['PAID', 70_000]);
+      const line = paid.body.data.items.find((i) => i.productType === 'BUNDLE');
+      assert.equal(line.components.reduce((s, c) => s + c.total, 0), 70_000);
+      assert.deepEqual([await stockOf(owner.productId), await stockOf(roti.body.data.id), await stockOf(bundle.body.data.id)], [3, 2, 1]);
+
+      provider.mode = 'failed';
+      const rejected = await checkout(owner, { items: [{ productId: bundle.body.data.id, quantity: 1 }], requestId: randomUUID() });
+      assert.equal(rejected.status, 201, JSON.stringify(rejected.body));
+      assert.equal(rejected.body.data.status, 'CANCELLED');
+      assert.deepEqual([await stockOf(owner.productId), await stockOf(roti.body.data.id)], [3, 2], 'stok komponen kembali');
+      const bundleStockRows = await query('SELECT COUNT(*) AS n FROM outlet_product_stock WHERE product_id = :id', { id: bundle.body.data.id });
+      assert.equal(Number(bundleStockRows.rows[0].N), 0, 'tidak ada stok fiktif untuk paket');
+    });
+
     it('penyedia timeout → PENDING (bukan gagal); job menemukan 00 → PAID', async () => {
       const owner = await posOwner();
       provider.mode = 'timeout';

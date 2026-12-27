@@ -14,6 +14,9 @@ export const PaymentStatus = values('PENDING', 'SUCCESS', 'EXPIRED', 'CANCELLED'
 // Mode QRIS: MPM (merchant menampilkan QR) atau CPM (merchant memindai QR pelanggan, QR-16).
 export const QrMode = values('MPM', 'CPM');
 export const StockMovementType = values('IN', 'SALE', 'ADJUSTMENT', 'RELEASE', 'REFUND');
+export const ProductType = values('SINGLE', 'BUNDLE');
+// Jenis baris order_items (internal; API hanya menampilkan SINGLE/BUNDLE, COMPONENT bersarang di paketnya).
+export const OrderItemType = values('SINGLE', 'BUNDLE', 'COMPONENT');
 export const OtpPurpose = values('REGISTRATION', 'PASSWORD_RESET');
 // OUTLET_CHANGE sengaja TIDAK masuk OtpPurpose publik (dipakai validasi /auth/otp/*):
 // OTP perubahan outlet (OUT-07) terikat changeId & hanya diverifikasi di /outlets/changes/{changeId}/confirm.

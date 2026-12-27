@@ -1,6 +1,8 @@
 # Riset: Mode Bundle / Paket Produk
 
-Tanggal: 21 Des 2026 · Status: **riset, belum keputusan**. Fitur ini belum ada di PRD (v2.4), kontrak OpenAPI, maupun `docs/IMPLEMENTATION_PLAN.md`.
+Tanggal: 21 Des 2026 · Status: **keputusan diambil 22 Des 2026 (usulan default; bisa ditinjau ulang)**. Fitur ini sudah masuk PRD v2.5 (PRD-12, BC-54 sampai BC-56), kontrak OpenAPI, dan `docs/IMPLEMENTATION_PLAN.md` (M12). Backend sudah diimplementasikan di branch `feat/bundle-produk`; klien web dan mobile belum.
+
+> **Revisi 22 Des 2026 (review rancangan).** Rancangan §5 dicek ulang terhadap kode `main` dan ditemukan beberapa celah. Celah itu kini ditulis sebagai aturan #12 sampai #17 di §5, dan koreksi kecil di bagian laporan. Keputusan §6 sudah diisi.
 
 > **Revisi 21 Des 2026 (sinkron dengan `main` @ `ac98566`, 22 Des 2026).** Sejak versi pertama dokumen ini, ada tiga perubahan di repo yang memengaruhi rancangan:
 > - **M10, stok per outlet (PRD v2.3).** Stok pindah ke tabel `outlet_product_stock`, dan `products.stock_current` sudah tidak ditulis lagi.
@@ -107,7 +109,7 @@ Bundle tetap memakai tabel `products`, sehingga `outlet_id`, kategori outlet, ga
    - Kunci baris `products` untuk bundle dan komponennya (urut id), lalu `lockOutletStocks` untuk komponen.
    - Tulis satu baris `BUNDLE`: harga paket, `line_total` = harga × qty, `cost_price` = NULL.
    - Tulis N baris `COMPONENT`: qty = qty paket × qty komponen, `sell_price` = harga satuan snapshot, `line_total` = **pendapatan teralokasi**, `cost_price` = HPP komponen snapshot.
-4. `stock_history` SALE untuk komponen di outlet order, dengan `note` "via paket <nama>" agar mutasi stok bisa ditelusuri.
+4. `stock_history` SALE untuk komponen di outlet order. `deductStock` menulis **satu baris agregat per produk** (qty paket dan qty satuan sudah dijumlah), jadi `note` diisi "Termasuk via paket: <nama> ×<qty>, …" hanya bila ada qty dari paket. Catatan "via paket <nama>" tunggal akan menyesatkan bila produk yang sama juga terjual satuan atau lewat paket lain.
 5. Diskon order tetap di level order seperti sekarang (tidak dialokasikan ke item).
 6. Refund tetap per order utuh (refund sebagian di luar cakupan PRD). `restoreOrderStock` hanya membaca baris `SINGLE`/`COMPONENT`.
 7. Edit komposisi/harga paket diperbolehkan. Order lama tidak berubah karena memakai snapshot.
@@ -115,9 +117,15 @@ Bundle tetap memakai tabel `products`, sehingga `outlet_id`, kategori outlet, ga
 9. `adjustStock` untuk produk BUNDLE ditolak (`409 CONFLICT`, sama seperti produk tanpa stok).
 10. Salin katalog (PRD-11) ikut menyalin bundle aktif sumber beserta komposisinya. Komponen dipetakan dari id sumber ke id salinan baru. Bundle yang komponennya tidak ikut tersalin (karena nonaktif di sumber) dilewati dan dihitung di respons. Saat reset, produk tujuan dengan `ever_sold = 1` **atau** punya `stock_history` dinonaktifkan, bukan dihapus.
 11. `ever_sold = 1` diisi saat checkout untuk **semua** produk yang terjual, termasuk bundle dan produk unlimited. Ini sekaligus menutup temuan audit #15.
+12. **Urutan kunci checkout.** Id komponen baru diketahui setelah membaca `bundle_components`, padahal komposisi bisa diedit di antara pembacaan dan penguncian. Mengunci paket dulu lalu komponennya melanggar urut id dan berisiko deadlock. Alurnya: baca komposisi tanpa kunci → kunci paket + semua komponen dalam satu `findProductsForCheckout` (urut id) → `lockOutletStocks` komponen → baca ulang komposisi. Bila berbeda, tolak `409 CONFLICT` agar klien memvalidasi ulang keranjang. Edit komposisi wajib mengunci baris produk paket (`FOR UPDATE`), seperti `updateProduct`.
+13. **Salin katalog wajib menangani paket sejak hari pertama.** Tanpa perubahan, `listActiveProductsForOutlet` mengembalikan paket dan `insertProduct` menyalinnya tanpa `product_type`, sehingga paket jadi produk SINGLE berstok 0 di outlet tujuan. Kalau penyalinan paket (aturan #10) ditunda, paket minimal harus dikecualikan.
+14. **FK `bundle_components` saat hapus.** Aturan #8 hanya melindungi komponen dari paket **aktif**. Menghapus komponen dari paket **nonaktif** akan ditolak FK (500). Aturannya: produk yang dirujuk paket mana pun tidak bisa dihapus (`409 PRODUCT_USED_IN_BUNDLE`). Saat reset salin katalog, baris komposisi yang merujuk produk yang akan dihapus dihapus lebih dulu. Contoh kasus: paket yang sudah laku dinonaktifkan, tetapi komponen yang ditambahkan setelah penjualan (belum pernah laku) dihapus.
+15. **Mengaktifkan kembali paket.** `setProductStatus(active: true)` untuk paket ditolak (`409 PRODUCT_INACTIVE`) bila ada komponen nonaktif. Checkout juga memeriksa status aktif komponen sebagai pengaman, tidak hanya item di keranjang (`validateCheckoutItems`).
+16. **`product_type` tidak bisa diubah** setelah produk dibuat. Produk SINGLE yang berubah jadi BUNDLE akan meninggalkan `outlet_product_stock` dan riwayat yatim. Ditolak di `updateProduct` dan di impor CSV (CSV selalu SINGLE).
+17. Kode galat baru hanya satu: `PRODUCT_USED_IN_BUNDLE` (409). Sisanya memakai kode yang ada: komponen tidak valid → `422 VALIDATION_ERROR` per `components.<i>.productId`, adjust stok paket → `409 CONFLICT`, aktifkan paket berkomponen nonaktif → `409 PRODUCT_INACTIVE`.
 
 **Laporan, agar tidak ada titik buta:**
-- `topProducts` dan HPP/laba: baca baris `SINGLE` + `COMPONENT` (abaikan `BUNDLE`).
+- `topProducts` dan HPP/laba: baca baris `SINGLE` + `COMPONENT` (abaikan `BUNDLE`). Koreksi: query laba kotor sekarang (`SUM(cost_price × qty)`) sebenarnya tidak terhitung ganda karena SUM mengabaikan NULL. Yang terhitung ganda adalah `topProducts`. Filter tetap wajib karena begitu temuan #14 diperbaiki (HPP kosong ⇒ laba `null`), baris `BUNDLE` yang HPP-nya NULL akan membuat laba selalu `null`.
 - Bagian baru **Penjualan Paket**: baris `BUNDLE` (nama, qty terjual, pendapatan), per outlet.
 - **Rincian Produk** di laporan POS dan rekap PDF/CSV: Outlet | Produk | Qty satuan | Qty via paket | Pendapatan (termasuk alokasi) | HPP. Contohnya: "Kopi (Outlet 01) terjual 120: 80 satuan + 40 dari Paket Hemat".
 - Invarian yang wajib dites:
@@ -125,21 +133,21 @@ Bundle tetap memakai tabel `products`, sehingga `outlet_id`, kategori outlet, ga
   - Total per produk + paket tidak terhitung ganda terhadap `orders.gross_total`.
   - Stok komponen di outlet lain tidak tersentuh.
 
-## 6. Keputusan yang perlu Anda ambil
+## 6. Keputusan (22 Des 2026, usulan default; bisa ditinjau ulang)
 
-1. **Cakupan**: masukkan bundle ke PRD v2.5 sebagai **M12** (requirement baru misalnya PRD-12, BC-54)? Ini mengubah pengecualian "promo" di §Di luar cakupan.
-2. **Komponen habis**: tolak penjualan (rekomendasi) atau izinkan stok negatif seperti Mekari? Sejak M10, `outlet_product_stock.stock_current` punya `CHECK (stock_current >= 0)`, jadi stok negatif juga butuh perubahan skema.
-3. **Basis alokasi pendapatan**: proporsional terhadap harga jual satuan (rekomendasi, sesuai standar akuntansi) atau terhadap HPP?
+1. **Cakupan** → masuk PRD v2.5 sebagai **M12** (PRD-12, BC-54 sampai BC-56). Paket ditegaskan **bukan promo** (harga tetap, bukan diskon bersyarat), jadi pengecualian "promo" di §Di luar cakupan tetap berlaku.
+2. **Komponen habis** → **tolak penjualan**. Sudah sesuai dengan `CHECK (stock_current >= 0)`.
+3. **Basis alokasi pendapatan** → proporsional terhadap **harga jual** satuan × qty (BC-56). Bila semua harga 0, pakai proporsi qty.
 4. ~~Harga paket per outlet~~ → **sudah terjawab oleh M11**. Bundle milik satu outlet, jadi harganya otomatis per outlet.
-5. **Salin katalog**: bundle ikut disalin (rekomendasi, aturan #10) atau tidak?
-6. **Laporan**: cukup laporan POS + rekap PDF/CSV, atau juga dashboard analytics?
-7. **Prasyarat**: perbaiki dulu temuan audit yang masih terbuka dan bersinggungan dengan bundle, yaitu #15 (`ever_sold`), #14 (laba kotor), dan #13 (tanggal refund)?
+5. **Salin katalog** → paket ikut disalin (aturan #10, #13).
+6. **Laporan** → laporan POS + rekap PDF/CSV. Dashboard analytics tidak terdampak, karena dari hasil grep hanya `pos.repository.js` yang membaca `order_items`.
+7. **Prasyarat** → **#15 (`ever_sold`) wajib**, karena aturan hapus dan reset paket bergantung padanya. #14 sebaiknya sekalian. #13 tidak berkaitan langsung.
 
 ## 7. Langkah berikutnya (urutan sesuai alur repo)
 
-1. Putuskan poin §6, lalu perbarui **PRD (v2.5) terlebih dahulu**, kemudian `docs/IMPLEMENTATION_PLAN.md` (M12).
+1. ✅ Putuskan poin §6, lalu perbarui **PRD (v2.5) terlebih dahulu**, kemudian `docs/IMPLEMENTATION_PLAN.md` (M12) dan `docs/TESTING_STRATEGY.md`. Dokumen klien: `fe-web/docs/BUNDLE-PRODUK-FE.md` dan `fe-mobile/docs/bundle-produk-handoff.md`.
 2. (Opsional, disarankan) Perbaiki prasyarat #15, #14, #13 di PR terpisah.
-3. Kontrak: `docs/openapi/**`. Tambahkan `productType` dan `components[]` di `Product`, `itemType`/`parentItemId` di `OrderItem`, bundle di `CopyCatalogResult`, serta `bundleSales` + `productBreakdown` di `SalesReport`. Lalu jalankan `npm run bundle:api` + `lint:api`.
+3. ✅ Kontrak: `docs/openapi/**`. Ditambahkan `productType` dan `components[]` di `Product`, `productType` + `components[]` (bersarang) di `OrderItem` alih-alih `itemType`/`parentItemId` datar, supaya klien lama tetap melihat paket sebagai satu baris; `bundlesCopied`/`bundlesSkipped` di `CopyCatalogResult`; `bundleSales` + `productBreakdown` di `SalesReport`; kode galat `PRODUCT_USED_IN_BUNDLE`. `npm run bundle:api` + `lint:api` lulus tanpa peringatan.
 4. Migrasi aditif (§5).
 5. POS:
    - CRUD komposisi dengan validasi outlet sama dan tidak bersarang.

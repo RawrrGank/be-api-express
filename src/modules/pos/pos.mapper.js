@@ -1,4 +1,5 @@
 import { toJakartaIso } from '../../utils/datetime.js';
+import { bundleCostPrice, bundleStock, isBundle } from './pos.bundle.js';
 
 const iso = (value) => (value ? toJakartaIso(value) : null);
 
@@ -12,13 +13,45 @@ export const toCategory = (category) => ({
 
 const outletRef = (id, code, name) => (id ? { id, code, name } : null);
 
+const toBundleComponent = (c) => ({
+  productId: c.componentId,
+  name: c.name,
+  sku: c.sku ?? null,
+  unit: c.unit,
+  quantity: c.quantity,
+  sellPrice: c.sellPrice,
+  costPrice: c.costPrice,
+  active: c.active,
+  unlimitedStock: c.unlimitedStock,
+  stockCurrent: c.unlimitedStock ? 0 : c.stockCurrent,
+});
+
 /**
  * `stock.outletId` = outlet acuan `stockCurrent`. `includeTotal` (OWNER) menambah `stockTotal` semua outlet;
- * `outletStocks` (detail OWNER) berisi rincian stok per outlet.
+ * `outletStocks` (detail OWNER) berisi rincian stok per outlet. `components` (paket) = isi paket dari
+ * repo.listBundleComponents; stok, harga modal, dan status tanpa-stok paket diturunkan dari sana (BC-54).
  */
-export const toProduct = (product, images = [], { outletId = null, includeTotal = false, outletStocks = null } = {}) => ({
+export const toProduct = (product, images = [], { outletId = null, includeTotal = false, outletStocks = null, components = null } = {}) => {
+  if (isBundle(product)) {
+    const list = components ?? [];
+    const { stockCurrent, unlimitedStock } = bundleStock(list);
+    product = {
+      ...product,
+      stockCurrent,
+      stockTotal: stockCurrent,
+      unlimitedStock,
+      costPrice: bundleCostPrice(list),
+      minStockThreshold: null,
+    };
+    outletStocks = outletStocks?.map((item) => ({ ...item, stockCurrent }));
+  }
+  return toProductBase(product, images, { outletId, includeTotal, outletStocks, components });
+};
+
+const toProductBase = (product, images, { outletId, includeTotal, outletStocks, components }) => ({
   id: product.id,
   outletId: product.outletId ?? null,
+  productType: product.productType ?? 'SINGLE',
   categoryId: product.categoryId,
   name: product.name,
   sku: product.sku ?? null,
@@ -43,6 +76,7 @@ export const toProduct = (product, images = [], { outletId = null, includeTotal 
   }),
   unlimitedStock: product.unlimitedStock,
   minStockThreshold: product.minStockThreshold == null ? null : Number(product.minStockThreshold),
+  components: isBundle(product) ? (components ?? []).map(toBundleComponent) : null,
   createdAt: iso(product.createdAt),
   updatedAt: iso(product.updatedAt),
 });
@@ -94,7 +128,7 @@ export const toCashierLoginHistoryItem = (item) => ({
 
 // ---------------- Orders (M5) ----------------
 
-const toOrderItem = (item) => ({
+const toOrderLine = (item) => ({
   productId: item.productId ?? null,
   name: item.name,
   sellPrice: Number(item.sellPrice),
@@ -103,6 +137,34 @@ const toOrderItem = (item) => ({
   unit: item.unit ?? null,
   total: Number(item.lineTotal),
 });
+
+/**
+ * Item order level atas: SINGLE & BUNDLE. Baris COMPONENT dikelompokkan di bawah paketnya (`components`),
+ * sehingga klien lama tetap melihat paket sebagai satu baris (PRD-12, POS-06).
+ */
+const toOrderItems = (items) => {
+  const byParent = new Map();
+  for (const item of items) {
+    if (item.itemType !== 'COMPONENT') continue;
+    const list = byParent.get(item.parentItemId) ?? [];
+    list.push(item);
+    byParent.set(item.parentItemId, list);
+  }
+  return items
+    .filter((item) => item.itemType !== 'COMPONENT')
+    .map((item) => {
+      const bundle = item.itemType === 'BUNDLE';
+      return {
+        ...toOrderLine(item),
+        productType: bundle ? 'BUNDLE' : 'SINGLE',
+        components: bundle
+          ? (byParent.get(item.id) ?? [])
+            .sort((a, b) => a.name.localeCompare(b.name, 'id'))
+            .map(toOrderLine)
+          : null,
+      };
+    });
+};
 
 /** Mapper lengkap untuk Order schema (detail). `result` dari repo.findOrderById. */
 export const toOrder = ({ order, items }) => ({
@@ -120,7 +182,7 @@ export const toOrder = ({ order, items }) => ({
   netTotal: Number(order.netTotal),
   cashReceived: order.cashReceived == null ? null : Number(order.cashReceived),
   change: order.changeAmount == null ? null : Number(order.changeAmount),
-  items: items.map(toOrderItem),
+  items: toOrderItems(items),
   note: order.note ?? null,
   payment: order.paymentId
     ? {

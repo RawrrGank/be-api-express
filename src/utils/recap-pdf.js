@@ -94,7 +94,9 @@ const num = (n) => ({ text: String(n ?? 0), alignment: 'right' });
 /**
  * @returns {Promise<Buffer>} PDF rekap bulanan.
  */
-export const buildRecapPdf = async ({ merchantName, month, monthLabel, daily, bySource, posOrders, byOutlet = null, outletLabel = null }) => {
+export const buildRecapPdf = async ({
+  merchantName, month, monthLabel, daily, bySource, posOrders, byOutlet = null, outletLabel = null, productSales = null,
+}) => {
   const totalRevenue = daily.reduce((s, d) => s + d.total, 0);
   const totalCount = daily.reduce((s, d) => s + d.count, 0);
   const totalMdr = daily.reduce((s, d) => s + mdrOf(d), 0);
@@ -142,6 +144,38 @@ export const buildRecapPdf = async ({ merchantName, month, monthLabel, daily, by
       'Ringkasan Order POS',
       [{ text: 'Metode', width: '*' }, { text: 'Total', width: 'auto', alignment: 'right' }, { text: 'Order', width: 'auto', alignment: 'right' }],
       Object.entries(posOrders).map(([method, v]) => [method, money(v.total), num(v.count)]),
+    ));
+  }
+
+  // Penjualan paket & rincian produk (PRD-12): komponen paket ikut dihitung per produk tanpa hitungan ganda.
+  const outletName = (o) => (o ? `${o.code} - ${o.name}` : '-');
+  if (productSales?.bundleSales?.length) {
+    content.push(...section(
+      'Penjualan Paket',
+      [
+        { text: 'Outlet', width: 'auto' },
+        { text: 'Paket', width: '*' },
+        { text: 'Terjual', width: 'auto', alignment: 'right' },
+        { text: 'Pendapatan', width: 'auto', alignment: 'right' },
+      ],
+      productSales.bundleSales.map((b) => [outletName(b.outlet), b.name, num(b.quantity), money(b.total)]),
+    ));
+  }
+  if (productSales?.productBreakdown?.length) {
+    content.push(...section(
+      'Rincian Produk',
+      [
+        { text: 'Outlet', width: 'auto' },
+        { text: 'Produk', width: '*' },
+        { text: 'Satuan', width: 'auto', alignment: 'right' },
+        { text: 'Via Paket', width: 'auto', alignment: 'right' },
+        { text: 'Pendapatan', width: 'auto', alignment: 'right' },
+        { text: 'HPP', width: 'auto', alignment: 'right' },
+      ],
+      productSales.productBreakdown.map((p) => [
+        outletName(p.outlet), p.name, num(p.singleQuantity), num(p.bundleQuantity), money(p.total),
+        p.cost == null ? { text: '-', alignment: 'right' } : money(p.cost),
+      ]),
     ));
   }
 

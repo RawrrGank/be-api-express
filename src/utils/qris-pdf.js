@@ -1,73 +1,178 @@
 import QRCode from 'qrcode';
+import { LOGO_VIEWBOX_WIDTH, MERCHANT_TEXT, PILL, WORDMARK } from './qris-logo.js';
 
 /**
- * PDF QRIS statis siap cetak (QR-12): penanda QRIS, nama merchant, QR, NMID. Ukuran A5 potret.
+ * PDF QRIS statis siap cetak (QR-12), ukuran A4 potret: header teal (QRIS, logo, nama, NMID),
+ * kartu QR, langkah "Cara bayar", dan footer.
  * Ditulis langsung sebagai PDF 1.4 vektor (QR = kumpulan persegi; font standar Helvetica) tanpa dependensi PDF.
+ * Tata letak memakai satuan px 96 dpi (794 x 1123) dengan titik nol di kiri atas, sama dengan file desain.
  *
  * Catatan: logo resmi QRIS adalah aset berlisensi dan tidak disertakan di repo; dipakai penanda teks "QRIS".
  */
 
-const W = 420; // A5: 148 x 210 mm dalam point
-const H = 595;
+const PAGE_W = 595.28; // A4 dalam point
+const PAGE_H = 841.89;
+const W = 794;
+const H = 1123;
+const MARGIN = 56;
 
-// Helvetica (WinAnsi) — buang karakter di luar ASCII cetak & escape karakter khusus PDF.
-const pdfText = (s) =>
-  String(s ?? '')
-    .replace(/[^\x20-\x7e]/g, '')
-    .replace(/[\\()]/g, (c) => `\\${c}`);
+const COLOR = {
+  white: '#FFFFFF',
+  ink: '#12302D',
+  tealDeep: '#0F6E6A',
+  tealShade: '#17766F',
+  teal: '#3FD8D5',
+  tealSoft: '#DCF8F7',
+  dash: '#7FB5B1',
+  border: '#E5E8E8',
+  divider: '#CDD4D3',
+  lime: '#E9F777',
+};
 
-// Perkiraan lebar teks Helvetica (rata-rata 0.52 em) untuk perataan tengah.
-const centerX = (text, size, bold = false) => (W - pdfText(text).length * size * (bold ? 0.58 : 0.52)) / 2;
+const STEPS = [
+  ['Buka aplikasi bank', 'atau e-wallet'],
+  ['Scan kode QR', 'di atas'],
+  ['Cek nama, isi', 'nominal, lalu bayar'],
+];
 
-const textOp = (text, size, y, { bold = false, color = '0.07 0.19 0.18' } = {}) =>
-  `BT ${color} rg /${bold ? 'F2' : 'F1'} ${size} Tf ${centerX(text, size, bold).toFixed(1)} ${y} Td (${pdfText(text)}) Tj ET`;
+// Lebar glyph (per 1000 em) untuk kode 32..126, dari metrik AFM Helvetica.
+const digits = Array(10).fill(556);
+const WIDTHS = {
+  regular: [278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, ...digits,
+    278, 278, 584, 584, 584, 556, 1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778,
+    667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556, 333, 556, 556, 500, 556, 556,
+    278, 556, 556, 222, 222, 500, 222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334,
+    260, 334, 584],
+  bold: [278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 333, 278, 278, ...digits,
+    333, 333, 584, 584, 584, 611, 975, 722, 722, 722, 722, 667, 611, 778, 722, 278, 556, 722, 611, 833, 722, 778,
+    667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 333, 278, 333, 584, 556, 333, 556, 611, 556, 611, 556,
+    333, 611, 611, 278, 278, 556, 278, 889, 611, 611, 611, 611, 389, 556, 333, 611, 556, 778, 556, 556, 500, 389,
+    280, 389, 584],
+};
+
+// Helvetica (WinAnsi) — buang karakter di luar ASCII cetak (kecuali titik tengah).
+const clean = (s) => String(s ?? '').replace(/[^\x20-\x7e\xb7]/g, '');
+const pdfText = (s) => clean(s).replace(/[\\()]/g, (c) => `\\${c}`);
+
+const textWidth = (s, size, bold) =>
+  [...clean(s)].reduce((sum, c) => sum + (WIDTHS[bold ? 'bold' : 'regular'][c.charCodeAt(0) - 32] ?? 278), 0) * size / 1000;
+
+const rgb = (hex) => [1, 3, 5].map((i) => +(parseInt(hex.slice(i, i + 2), 16) / 255).toFixed(3)).join(' ');
+
+/** `x` adalah titik tengah, tepi kiri, atau tepi kanan sesuai `align`; `y` adalah baseline. */
+const text = (value, x, y, { size, bold = false, color = COLOR.ink, align = 'center' }) => {
+  const width = textWidth(value, size, bold);
+  const left = x - (align === 'center' ? width / 2 : align === 'right' ? width : 0);
+  // Matriks teks dibalik lagi supaya huruf tegak di sistem koordinat y-ke-bawah.
+  return `BT ${rgb(color)} rg /${bold ? 'F2' : 'F1'} ${size} Tf 1 0 0 -1 ${left.toFixed(1)} ${y} Tm (${pdfText(value)}) Tj ET`;
+};
+
+const rect = (x, y, w, h, color) => `${rgb(color)} rg ${x} ${y} ${w} ${h} re f`;
+
+const roundedPath = (x, y, w, h, r) => {
+  const k = r * 0.4477; // jarak titik kontrol dari sudut
+  return [
+    `${x + r} ${y} m ${x + w - r} ${y} l`,
+    `${x + w - k} ${y} ${x + w} ${y + k} ${x + w} ${y + r} c`,
+    `${x + w} ${y + h - r} l`,
+    `${x + w} ${y + h - k} ${x + w - k} ${y + h} ${x + w - r} ${y + h} c`,
+    `${x + r} ${y + h} l`,
+    `${x + k} ${y + h} ${x} ${y + h - k} ${x} ${y + h - r} c`,
+    `${x} ${y + r} l`,
+    `${x} ${y + k} ${x + k} ${y} ${x + r} ${y} c h`,
+  ].join(' ');
+};
+
+const circlePath = (cx, cy, r) => roundedPath(cx - r, cy - r, r * 2, r * 2, r);
+
+const line = (x1, y1, x2, y2, color, width, dash = '') =>
+  `q ${rgb(color)} RG ${width} w [${dash}] 0 d ${x1} ${y1} m ${x2} ${y2} l S Q`;
+
+const logo = (x, y, width) => {
+  const scale = (width / LOGO_VIEWBOX_WIDTH).toFixed(5);
+  return [
+    `q ${scale} 0 0 ${scale} ${x} ${y} cm`,
+    WORDMARK,
+    `${rgb(COLOR.lime)} rg ${roundedPath(...PILL, 22)} f`,
+    MERCHANT_TEXT,
+    'Q',
+  ].join('\n');
+};
 
 const qrPath = (qrString, x0, y0, size) => {
   const { modules } = QRCode.create(qrString, { errorCorrectionLevel: 'M' });
   const n = modules.size;
-  const quiet = 2;
-  const cell = size / (n + quiet * 2);
+  const cell = size / n; // zona hening berasal dari bantalan putih kartu
   const rects = [];
   for (let r = 0; r < n; r += 1) {
     for (let c = 0; c < n; c += 1) {
       if (!modules.get(r, c)) continue;
-      const x = x0 + (c + quiet) * cell;
-      const y = y0 + size - (r + quiet + 1) * cell;
-      rects.push(`${x.toFixed(2)} ${y.toFixed(2)} ${cell.toFixed(2)} ${cell.toFixed(2)} re`);
+      rects.push(`${(x0 + c * cell).toFixed(2)} ${(y0 + r * cell).toFixed(2)} ${cell.toFixed(2)} ${cell.toFixed(2)} re`);
     }
   }
   return `0 0 0 rg\n${rects.join('\n')}\nf`;
 };
 
+const header = ({ merchantName, nmid, city }) => {
+  // Nama panjang dikecilkan supaya tetap satu baris di dalam margin.
+  const nameSize = Math.min(64, Math.floor(64 * (W - MARGIN * 2) / textWidth(merchantName, 64, true)));
+  return [
+    rect(0, 0, W, 368, COLOR.tealDeep),
+    `q 0 0 ${W} 368 re W n`, // dekorasi tidak boleh keluar dari header
+    `${rgb(COLOR.tealShade)} rg ${circlePath(0, 300, 130)} f`,
+    `${rgb(COLOR.tealShade)} RG 36 w ${circlePath(798, 256, 118)} S`,
+    'Q',
+    text('QRIS', MARGIN, 94, { size: 52, bold: true, color: COLOR.white, align: 'left' }),
+    text('QR Code Standar Pembayaran Nasional', MARGIN, 122, { size: 16, color: COLOR.white, align: 'left' }),
+    logo(W - MARGIN - 200, 55, 200),
+    text(merchantName, W / 2, 206, { size: nameSize, bold: true, color: COLOR.white }),
+    text(`${city ? `${city}  \xb7  ` : ''}NMID: ${nmid}`, W / 2, 245, { size: 16, color: COLOR.tealSoft }),
+  ];
+};
+
+const qrCard = (qrString) => [
+  `${rgb(COLOR.white)} rg ${rgb(COLOR.border)} RG 1 w ${roundedPath(144, 296, 506, 506, 40)} B`,
+  qrPath(qrString, 177, 329, 440),
+];
+
+const howToPay = () => {
+  const column = (W - MARGIN * 2 - 48) / 3;
+  const centers = STEPS.map((_, i) => MARGIN + column / 2 + i * (column + 24));
+  return [
+    line(MARGIN, 834, W - MARGIN, 834, COLOR.divider, 1),
+    text('Cara bayar', W / 2, 890, { size: 22, bold: true }),
+    line(centers[0], 942, centers[2], 942, COLOR.dash, 2, '6 5'),
+    ...STEPS.flatMap(([first, second], i) => [
+      `${rgb(COLOR.white)} rg ${circlePath(centers[i], 942, 28)} f`,
+      `${rgb(COLOR.tealDeep)} rg ${circlePath(centers[i], 942, 20)} f`,
+      text(String(i + 1), centers[i], 948.5, { size: 18, bold: true, color: COLOR.white }),
+      text(first, centers[i], 991, { size: 16, bold: true }),
+      text(second, centers[i], 1015, { size: 16, bold: true }),
+    ]),
+  ];
+};
+
+const footer = () => [
+  rect(0, 1057, W, H - 1057, COLOR.ink),
+  text('SATU QRIS UNTUK SEMUA', MARGIN, 1096, { size: 16, bold: true, color: COLOR.teal, align: 'left' }),
+  text('Cek penyelenggara: www.aspi-qris.id', W - MARGIN, 1096, { size: 16, color: COLOR.white, align: 'right' }),
+];
+
 /** @returns {Buffer} isi berkas PDF */
 export const buildStaticQrisPdf = ({ qrString, merchantName, nmid, city }) => {
-  const qrSize = 270;
-  const qrX = (W - qrSize) / 2;
-  const qrY = 175;
-
+  const scale = (PAGE_W / W).toFixed(5);
   const content = [
-    // Latar & bingkai
-    '1 1 1 rg 0 0 420 595 re f',
-    '0.07 0.19 0.18 rg 0 520 420 75 re f',
-    // Penanda QRIS
-    '1 1 1 rg 172 540 76 34 re f',
-    textOp('QRIS', 20, 550, { bold: true, color: '0.89 0.38 0.06' }),
-    textOp('QR Code Standar Pembayaran Nasional', 9, 526, { color: '1 1 1' }),
-    // Nama merchant
-    textOp(merchantName, 20, 480, { bold: true }),
-    textOp(`NMID: ${nmid}`, 11, 460),
-    // Bingkai QR
-    `0.86 0.9 0.89 RG 1.5 w ${qrX - 8} ${qrY - 8} ${qrSize + 16} ${qrSize + 16} re S`,
-    qrPath(qrString, qrX, qrY, qrSize),
-    textOp(city ? `${city}` : '', 11, 150),
-    textOp('Scan untuk membayar dengan aplikasi pembayaran apa pun', 9, 120, { color: '0.31 0.38 0.37' }),
-    textOp('Dicetak dari wondr Merchant', 8, 40, { color: '0.31 0.38 0.37' }),
+    `${scale} 0 0 -${scale} 0 ${PAGE_H} cm`,
+    ...header({ merchantName, nmid, city }),
+    ...qrCard(qrString),
+    ...howToPay(),
+    ...footer(),
   ].join('\n');
 
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>`,
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE_W} ${PAGE_H}] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>`,
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>',
     `<< /Length ${Buffer.byteLength(content, 'latin1')} >>\nstream\n${content}\nendstream`,

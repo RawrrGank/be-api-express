@@ -454,6 +454,18 @@ describe('M3 Pembayaran & QRIS (integrasi)', { skip: !infraReady && 'Oracle/Redi
       return login.body.data.tokens.accessToken;
     };
 
+    it('catatan item ikut tersimpan pada order CPM, termasuk replay requestId', async () => {
+      const owner = await posOwner();
+      provider.mode = 'paid';
+      const body = { items: [{ productId: owner.productId, quantity: 1, note: 'less sugar' }], requestId: randomUUID() };
+      const first = await checkout(owner, body);
+      assert.equal(first.status, 201, JSON.stringify(first.body));
+      const replay = await checkout(owner, body);
+      for (const order of [first.body.data, replay.body.data, await getOrder(owner, first.body.data.id)]) {
+        assert.equal(order.items[0].note, 'less sugar');
+      }
+    });
+
     it('penyedia 00 → order PAID, stok turun, masuk laporan POS & sumber POS (bukan QRIS luar kasir)', async () => {
       const owner = await posOwner();
       provider.mode = 'paid';

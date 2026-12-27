@@ -883,9 +883,9 @@ export const insertOrderItems = async (orderId, items, conn) => {
     await exec(
       conn,
       `INSERT INTO order_items
-         (id, order_id, product_id, name, sell_price, cost_price, quantity, unit, line_total, item_type, parent_item_id)
+         (id, order_id, product_id, name, sell_price, cost_price, quantity, unit, line_total, item_type, parent_item_id, note)
        VALUES
-         (:id, :orderId, :productId, :name, :sellPrice, :costPrice, :quantity, :unit, :lineTotal, :itemType, :parentItemId)`,
+         (:id, :orderId, :productId, :name, :sellPrice, :costPrice, :quantity, :unit, :lineTotal, :itemType, :parentItemId, :note)`,
       {
         id: item.id,
         orderId,
@@ -898,6 +898,7 @@ export const insertOrderItems = async (orderId, items, conn) => {
         lineTotal: item.lineTotal,
         itemType: item.itemType ?? 'SINGLE',
         parentItemId: item.parentItemId ?? null,
+        note: item.note ?? null,
       },
     );
   }
@@ -959,6 +960,7 @@ const toOrderItemRow = (r) => ({
   lineTotal: r.LINE_TOTAL,
   itemType: r.ITEM_TYPE ?? 'SINGLE',
   parentItemId: r.PARENT_ITEM_ID ?? null,
+  note: r.NOTE ?? null,
 });
 
 export const findOrderById = async (orderId, merchantId, conn = null) => {
@@ -976,7 +978,7 @@ export const findOrderById = async (orderId, merchantId, conn = null) => {
   if (!order) return null;
   const itemsResult = await exec(
     conn,
-    `SELECT id, product_id, name, sell_price, cost_price, quantity, unit, line_total, item_type, parent_item_id
+    `SELECT id, product_id, name, sell_price, cost_price, quantity, unit, line_total, item_type, parent_item_id, note
      FROM order_items WHERE order_id = :orderId ORDER BY id`,
     { orderId },
   );

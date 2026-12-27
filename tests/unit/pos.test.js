@@ -175,6 +175,18 @@ describe('M5 checkout schema', () => {
     assert.equal(checkoutQrisBody.safeParse({ items: [{ productId: '00000000-0000-4000-8000-000000000001', quantity: 0 }] }).success, false, 'quantity 0 ditolak');
   });
 
+  it('catatan per item: opsional, di-trim, maksimal 40 karakter', () => {
+    const parse = (extra) => checkoutCashBody.safeParse({
+      items: [{ productId: '00000000-0000-4000-8000-000000000001', quantity: 1, ...extra }],
+      cashReceived: 10_000,
+    });
+    assert.equal(parse({}).success, true);
+    assert.equal(parse({ note: '  less sugar  ' }).data.items[0].note, 'less sugar');
+    assert.equal(parse({ note: 'a'.repeat(40) }).success, true);
+    assert.equal(parse({ note: 'a'.repeat(41) }).success, false);
+    assert.equal(parse({ note: null }).success, false);
+  });
+
   it('validasi refundBody: reason wajib min 1 char', () => {
     assert.equal(refundBody.safeParse({ reason: 'Barang rusak' }).success, true);
     assert.equal(refundBody.safeParse({ reason: '' }).success, false, 'alasan kosong ditolak');

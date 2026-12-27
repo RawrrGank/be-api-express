@@ -8749,6 +8749,8 @@ components:
           minimum: 1
         note:
           type: string
+          maxLength: 40
+          description: Catatan per item, mis. "less sugar". Di-trim; kosong = tanpa catatan.
     CheckoutOutletId:
       type: string
       format: uuid
@@ -8912,6 +8914,10 @@ components:
           type: string
         total:
           type: integer
+        note:
+          type: string
+          maxLength: 40
+          description: Catatan per item; hanya ada bila diisi. Untuk BUNDLE melekat di baris paket.
         components:
           type:
             - array

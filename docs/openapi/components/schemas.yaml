@@ -1297,7 +1297,7 @@ CartItemInput:
   properties:
     productId: { type: string, format: uuid }
     quantity: { type: integer, minimum: 1 }
-    note: { type: string }
+    note: { type: string, maxLength: 40, description: 'Catatan per item, mis. "less sugar". Di-trim; kosong = tanpa catatan.' }
 
 DiscountInput:
   type: object
@@ -1391,6 +1391,7 @@ OrderItem:
     quantity: { type: integer }
     unit: { type: string }
     total: { type: integer }
+    note: { type: string, maxLength: 40, description: 'Catatan per item; hanya ada bila diisi. Untuk BUNDLE melekat di baris paket.' }
     components:
       type: [array, 'null']
       description: >-

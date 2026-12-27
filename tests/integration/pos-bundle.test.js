@@ -211,6 +211,20 @@ describe('Paket produk / bundle (integrasi)', { skip: !infraReady && 'Oracle/Red
     assert.equal((await api(token).delete(`/pos/products/${bundle.id}`)).status, 409);
   });
 
+  it('catatan pada paket hanya melekat di baris paket, bukan komponennya', async () => {
+    const { token, bundle } = await withBundle();
+    const res = await api(token).post('/pos/orders/checkout/cash').send({
+      items: [{ productId: bundle.id, quantity: 1, note: 'Pisahkan roti' }], cashReceived: 30_000,
+    });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    const [line] = res.body.data.items;
+    assert.equal(line.note, 'Pisahkan roti');
+    assert.equal(line.components.some((c) => 'note' in c), false);
+
+    const rows = await query('SELECT item_type, note FROM order_items WHERE order_id = :id', { id: res.body.data.id });
+    assert.deepEqual(rows.rows.filter((r) => r.NOTE).map((r) => r.ITEM_TYPE), ['BUNDLE']);
+  });
+
   it('QRIS cancel & refund mengembalikan stok komponen tanpa baris stok paket', async () => {
     const { token, kopi, roti, bundle } = await withBundle();
     const qris = await api(token).post('/pos/orders/checkout/qris').send({ items: [{ productId: bundle.id, quantity: 3 }] });

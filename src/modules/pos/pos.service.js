@@ -8,12 +8,20 @@ import { resolveOutletId } from '../../middlewares/auth.js';
 import { deleteFile, putFile, signedFileUrl } from '../../lib/storage.js';
 import * as authService from '../auth/auth.service.js';
 import * as merchantRepo from '../merchant/merchant.repository.js';
-import { createCashForOrder, createForOrder, cancelForOrder } from '../payments/payments.service.js';
+import {
+  assertCpmAvailable,
+  cancelForOrder,
+  chargeCpm,
+  createCashForOrder,
+  createCpmForOrder,
+  createForOrder,
+  findCpmByRequestId,
+} from '../payments/payments.service.js';
 import { AppError } from '../../utils/app-error.js';
 import { earliestFilterDate, toJakartaIso, withinDaysWib } from '../../utils/datetime.js';
 import { toOffset } from '../../utils/pagination.js';
 import { hashPassword } from '../../utils/password.js';
-import { isUniqueViolation } from '../../utils/sql.js';
+import { isUniqueViolation, isValueTooLong } from '../../utils/sql.js';
 import {
   toCashier,
   toCashierLoginHistoryItem,
@@ -260,53 +268,70 @@ const ensureCategory = async (merchantId, categoryId, conn, outletId) => {
   if (!category || category.outletId !== outletId) throw categoryNotFound();
 };
 
-/** Buat produk di `outletId`; stok awal (bila ada) masuk ke outlet itu. */
-const insertProduct = async (merchantId, { components, ...values }, actorId, outletId) => {
+/**
+ * Insert satu baris produk + stok awal (bila ada) di `outletId`, dalam transaksi luar `conn`. Dipakai tambah produk
+ * (satu/beberapa outlet) dan impor CSV (selalu SINGLE). Paket (PRD-12): komponen dikunci & divalidasi milik outlet yang
+ * sama, isi paket disimpan; paket tidak punya stok, batas minimum, maupun harga modal sendiri (BC-54).
+ */
+const insertProductRow = async (conn, { merchantId, outletId, actorId, components, ...values }) => {
   const id = randomUUID();
   const bundle = values.productType === ProductType.BUNDLE;
-  // Paket tidak punya stok, batas minimum, maupun harga modal sendiri (BC-54).
   const unlimitedStock = bundle ? false : (values.unlimitedStock ?? false);
   const initialStock = unlimitedStock || bundle ? 0 : (values.initialStock ?? 0);
-  await withTransaction(async (conn) => {
-    await ensureCategory(merchantId, values.categoryId, conn, outletId);
-    if (bundle) {
-      // Kunci komponen (urut id) agar tidak dinonaktifkan/dihapus bersamaan dengan pembuatan paket.
-      const locked = await repo.lockProducts(merchantId, components.map((c) => c.productId), conn);
-      assertBundleComponents(components, locked, outletId);
-    }
-    await repo.insertProduct({
-      id,
-      merchantId,
-      outletId,
-      ...values,
-      productType: bundle ? ProductType.BUNDLE : ProductType.SINGLE,
-      unlimitedStock,
-      costPrice: bundle ? null : values.costPrice,
-      minStockThreshold: unlimitedStock || bundle ? null : values.minStockThreshold,
-    }, conn);
-    if (bundle) await repo.replaceBundleComponents(id, components, conn);
-    if (initialStock > 0) {
-      await repo.lockOutletStocks(merchantId, outletId, [id], conn);
-      await repo.setOutletStock(outletId, id, initialStock, conn);
-      await repo.insertStockHistory(
-        {
-          id: randomUUID(),
-          productId: id,
-          merchantId,
-          type: 'IN',
-          quantity: initialStock,
-          stockBefore: 0,
-          stockAfter: initialStock,
-          actor: actorId,
-          note: 'Stok awal',
-          outletId,
-        },
-        conn,
-      );
-    }
-  });
+  if (bundle) {
+    // Kunci komponen (urut id) agar tidak dinonaktifkan/dihapus bersamaan dengan pembuatan paket.
+    const locked = await repo.lockProducts(merchantId, components.map((c) => c.productId), conn);
+    assertBundleComponents(components, locked, outletId);
+  }
+  await repo.insertProduct({
+    id,
+    merchantId,
+    outletId,
+    ...values,
+    productType: bundle ? ProductType.BUNDLE : ProductType.SINGLE,
+    unlimitedStock,
+    costPrice: bundle ? null : values.costPrice,
+    minStockThreshold: unlimitedStock || bundle ? null : values.minStockThreshold,
+  }, conn);
+  if (bundle) await repo.replaceBundleComponents(id, components, conn);
+  if (initialStock > 0) {
+    await repo.lockOutletStocks(merchantId, outletId, [id], conn);
+    await repo.setOutletStock(outletId, id, initialStock, conn);
+    await repo.insertStockHistory(
+      { id: randomUUID(), productId: id, merchantId, type: 'IN', quantity: initialStock, stockBefore: 0, stockAfter: initialStock, actor: actorId, note: 'Stok awal', outletId },
+      conn,
+    );
+  }
   return id;
 };
+
+/** Kategori outlet berdasarkan nama; buat bila belum ada (tambah produk ke beberapa outlet PRD-11, impor CSV PRD-09). */
+const findOrCreateCategory = async (merchantId, outletId, name, conn, opts) => {
+  const existing = await repo.findCategoryByName(outletId, name, conn, opts);
+  if (existing) return existing.id;
+  const id = randomUUID();
+  try {
+    await repo.insertCategory({ id, merchantId, outletId, name }, conn);
+    return id;
+  } catch (err) {
+    if (isUniqueViolation(err, 'UX_CATEGORIES_OUTLET_NAME')) {
+      const again = await repo.findCategoryByName(outletId, name, conn);
+      if (again) return again.id;
+    }
+    throw err;
+  }
+};
+
+/**
+ * Satu baris impor CSV: produk di `outletId`, stok awal masuk ke outlet itu. Kategori lewat id atau nama; kategori baru dibuat
+ * dalam transaksi yang sama, jadi baris yang gagal tidak meninggalkan kategori kosong.
+ */
+const insertImportedProduct = async (merchantId, { category, ...values }, actorId, outletId) =>
+  withTransaction(async (conn) => {
+    const categoryId = values.categoryId ?? (await findOrCreateCategory(merchantId, outletId, category, conn, { ignoreCase: true }));
+    await ensureCategory(merchantId, categoryId, conn, outletId);
+    return insertProductRow(conn, { merchantId, outletId, actorId, ...values, categoryId });
+  });
 
 const productUniqueError = (err) => {
   if (isUniqueViolation(err, 'UX_PRODUCTS_OUTLET_SKU')) return skuConflict();
@@ -316,12 +341,36 @@ const productUniqueError = (err) => {
   return null;
 };
 
-export const createProduct = async (user, { outletId: requestedOutletId, ...body }) => {
+/**
+ * Tambah produk. `outletIds` (opsional) menempatkan produk ke beberapa outlet sekaligus (PRD-11): satu baris per
+ * outlet, stok awal SAMA ke semua, kategori dicari/dibuat per outlet berdasarkan nama. Tanpa `outletIds` = satu
+ * outlet (`outletId`/outlet utama). Semua dalam satu transaksi; mengembalikan produk pertama yang dibuat.
+ */
+export const createProduct = async (user, { outletId: requestedOutletId, outletIds, categoryId, ...body }) => {
   const merchantId = merchantIdFrom(user);
-  const outletId = await stockOutletId(user, requestedOutletId);
+  const targets = outletIds?.length
+    ? await Promise.all([...new Set(outletIds)].map((o) => resolveOutletId(user, o, null, { requireActive: false })))
+    : [await stockOutletId(user, requestedOutletId)];
+  // Isi paket merujuk produk satu outlet, jadi paket tidak bisa disebar ke beberapa outlet sekaligus.
+  if (body.productType === ProductType.BUNDLE && targets.length > 1) {
+    throw AppError.validation([
+      { field: 'outletIds', code: FieldErrorCode.NOT_ALLOWED, message: 'Paket hanya bisa dibuat di satu outlet; isi paket mengikuti produk outlet itu' },
+    ]);
+  }
   try {
-    const id = await insertProduct(merchantId, body, user.userId, outletId);
-    return getProductView(user, id);
+    const firstId = await withTransaction(async (conn) => {
+      // categoryId dibuat FE di salah satu outlet terpilih; sebarkan ke outlet lain berdasarkan namanya.
+      const srcCat = await repo.findCategory(merchantId, categoryId, conn);
+      if (!srcCat) throw categoryNotFound();
+      let first;
+      for (const outletId of targets) {
+        const outletCategoryId = await findOrCreateCategory(merchantId, outletId, srcCat.name, conn);
+        const id = await insertProductRow(conn, { merchantId, outletId, actorId: user.userId, ...body, categoryId: outletCategoryId });
+        first ??= id;
+      }
+      return first;
+    });
+    return getProductView(user, firstId);
   } catch (err) {
     const mapped = productUniqueError(err);
     if (mapped) throw mapped;
@@ -412,7 +461,8 @@ export const deleteProduct = async (user, productId) => {
     // Dicek lebih dulu: komponen paket mana pun (aktif/nonaktif) tak bisa dihapus (BC-55, FK bundle_components).
     const bundles = await repo.findBundlesUsingComponent(productId, conn);
     if (bundles.length) throw usedInBundleConflict(bundles, 'ubah isi paket atau hapus paketnya dulu');
-    if (product.everSold) {
+    // Pernah terjual (BC-25): paket & komponennya sama-sama tercatat di order_items (item BUNDLE/COMPONENT).
+    if (await repo.hasOrderItems(productId, conn)) {
       throw productConflict('Produk yang pernah terjual tidak dapat dihapus; nonaktifkan produk');
     }
 
@@ -460,8 +510,8 @@ export const setProductStatus = async (user, productId, { active }) => {
 
 /**
  * Salin katalog (kategori + produk aktif) dari satu outlet ke outlet lain milik merchant yang sama,
- * mode ganti-total/reset (PRD-11). OWNER only. Reset menjaga integritas: produk tujuan yang punya riwayat
- * stok dinonaktifkan (bukan dihapus) agar stok, riwayat, dan referensi order tetap utuh; produk tanpa
+ * mode ganti-total/reset (PRD-11). OWNER only. Reset menjaga integritas: produk tujuan yang pernah terjual atau punya
+ * riwayat stok dinonaktifkan (bukan dihapus) agar stok, riwayat, dan referensi order tetap utuh; produk tanpa
  * riwayat dihapus; lalu salinan baru dimasukkan sebagai produk aktif. shortcut: foto produk tidak ikut
  * disalin (hindari duplikasi objek R2); OWNER bisa unggah ulang. Upgrade bila klien butuh foto ikut tersalin.
  */
@@ -475,11 +525,11 @@ export const copyCatalog = async (user, { sourceOutletId: requestedSource, targe
 
   let filesToDelete = [];
   const result = await withTransaction(async (conn) => {
-    // 1) Reset katalog outlet tujuan: nonaktifkan produk ber-riwayat, hapus produk tanpa riwayat.
-    // "Pernah terjual" = ever_sold atau punya riwayat stok: paket tidak pernah punya riwayat stok (PRD-12).
+    // 1) Reset katalog outlet tujuan: nonaktifkan produk terjual/ber-riwayat, hapus sisanya.
+    // Paket tidak pernah punya riwayat stok (PRD-12), jadi untuk paket acuannya hanya order_items.
     const targetProducts = await repo.listProductsForOutlet(targetOutletId, conn);
-    for (const { id, everSold } of targetProducts) {
-      if (everSold || (await repo.countStockHistory(id, conn)) > 0) {
+    for (const { id } of targetProducts) {
+      if ((await repo.hasOrderItems(id, conn)) || (await repo.countStockHistory(id, conn)) > 0) {
         await repo.setProductStatus(merchantId, id, false, conn);
       } else {
         const images = await repo.listProductImages(id, conn);
@@ -663,10 +713,10 @@ export const importProductsCsv = async (user, file) => {
     }
     try {
       const product = parseProductCsvRow(values);
-      await insertProduct(merchantId, product, user.userId, outletId);
+      await insertImportedProduct(merchantId, product, user.userId, outletId);
       imported += 1;
     } catch (err) {
-      const mapped = productUniqueError(err) ?? err;
+      const mapped = isValueTooLong(err) ? new CsvRowError('Ada isian yang terlalu panjang') : (productUniqueError(err) ?? err);
       if (mapped instanceof CsvRowError) {
         errors.push({ row, message: mapped.message });
         continue;
@@ -1075,22 +1125,53 @@ export const checkoutCash = async (user, { items, cashReceived, discount, orderN
   return order;
 };
 
-/** POST /pos/orders/checkout/qris (POS-04). */
-export const checkoutQris = async (user, { items, discount, orderNote, outletId: requestedOutletId }) => {
-  const merchantId = merchantIdFrom(user);
-  const lowStockItems = [];
-  const order = await withTransaction(async (conn) => {
-    const outletId = await resolveOutletId(user, requestedOutletId, conn);
-    const { orderId, netTotal, locked } = await buildOrder(conn, {
-      merchantId, outletId, userId: user.userId, items, discount, orderNote, status: 'PENDING', method: 'QRIS',
-    });
-    const payment = await createForOrder(conn, { merchantId, outletId, orderId, amount: netTotal, createdBy: user.userId });
-    await repo.setOrderPaymentId(orderId, payment.paymentId, conn);
-    const low = await deductStock(items, locked, merchantId, user.userId, orderId, outletId, conn);
-    low.forEach((p) => lowStockItems.push(p));
-    return toOrder(await repo.findOrderById(orderId, merchantId, conn));
+/** Order QRIS PENDING + pembayaran + reservasi stok dalam transaksi `conn`; dipakai MPM & CPM (beda di createPayment). */
+const createPendingQrisOrder = async (conn, user, outletId, { items, discount, orderNote }, createPayment) => {
+  const { merchantId, userId } = user;
+  const { orderId, netTotal, locked } = await buildOrder(conn, {
+    merchantId, outletId, userId, items, discount, orderNote, status: 'PENDING', method: 'QRIS',
   });
-  notifyLowStockIfNeeded(lowStockItems, merchantId);
+  const payment = await createPayment(conn, { merchantId, outletId, orderId, amount: netTotal, createdBy: userId });
+  await repo.setOrderPaymentId(orderId, payment.paymentId, conn);
+  const lowStock = await deductStock(items, locked, merchantId, userId, orderId, outletId, conn);
+  return { orderId, payment, lowStock };
+};
+
+/** POST /pos/orders/checkout/qris (POS-04). */
+export const checkoutQris = async (user, { outletId: requestedOutletId, ...cart }) => {
+  const merchantId = merchantIdFrom(user);
+  const { order, lowStock } = await withTransaction(async (conn) => {
+    const outletId = await resolveOutletId(user, requestedOutletId, conn);
+    const { orderId, lowStock } = await createPendingQrisOrder(conn, user, outletId, cart, createForOrder);
+    return { order: toOrder(await repo.findOrderById(orderId, merchantId, conn)), lowStock };
+  });
+  notifyLowStockIfNeeded(lowStock, merchantId);
+  return order;
+};
+
+/**
+ * POST /pos/orders/checkout/cpm (POS-19): bayar keranjang dengan memindai QR pelanggan. Order & stok di-commit dulu,
+ * baru penyedia dipanggil: 00 → PAID; 06 → CANCELLED + stok kembali; 03/timeout → PENDING (job menuntaskan).
+ */
+export const checkoutCpm = async (user, { outletId: requestedOutletId, qrContent, requestId, ...cart }) => {
+  assertCpmAvailable();
+  const merchantId = merchantIdFrom(user);
+  const { replay, orderId, payment, lowStock } = await withTransaction(async (conn) => {
+    // Kunci outlet menyerialkan request ganda, jadi cek requestId di bawah aman dari balapan.
+    const outletId = await resolveOutletId(user, requestedOutletId, conn);
+    const existing = await findCpmByRequestId(merchantId, requestId, conn);
+    if (existing) return { replay: existing };
+    return createPendingQrisOrder(conn, user, outletId, cart, (c, p) => createCpmForOrder(c, { ...p, requestId }));
+  });
+  if (replay) {
+    if (!replay.orderId) throw productConflict('requestId sudah dipakai transaksi lain');
+    return getOrder(user, replay.orderId);
+  }
+
+  await chargeCpm(payment, qrContent);
+  const order = toOrder(await repo.findOrderById(orderId, merchantId));
+  // Pembayaran ditolak → stok sudah kembali, jangan kirim peringatan palsu.
+  if (order.status !== 'CANCELLED') notifyLowStockIfNeeded(lowStock, merchantId);
   return order;
 };
 

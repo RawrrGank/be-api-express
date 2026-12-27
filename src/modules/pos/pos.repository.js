@@ -5,7 +5,7 @@ import { exec, isoUtc, isUniqueViolation, NOW_UTC, toUtcParam, utcParam } from '
 const CATEGORY_COLUMNS = `c.id, c.merchant_id, c.outlet_id, c.name, ${isoUtc('c.created_at')} AS created_at`;
 const PRODUCT_COLUMNS = `
   p.id, p.merchant_id, p.outlet_id, p.category_id, p.name, p.sku, p.sell_price, p.cost_price, p.unit, p.description,
-  p.active, p.unlimited_stock, p.min_stock_threshold, p.ever_sold, p.product_type,
+  p.active, p.unlimited_stock, p.min_stock_threshold, p.product_type,
   ${isoUtc('p.created_at')} AS created_at, ${isoUtc('p.updated_at')} AS updated_at`;
 
 // Stok per outlet: stok outlet terpilih (baris belum ada = 0) + total seluruh outlet merchant.
@@ -54,7 +54,6 @@ const toProductRow = (r) =>
     stockTotal: r.STOCK_TOTAL ?? null,
     unlimitedStock: r.UNLIMITED_STOCK === 1,
     minStockThreshold: r.MIN_STOCK_THRESHOLD,
-    everSold: r.EVER_SOLD === 1,
     productType: r.PRODUCT_TYPE ?? 'SINGLE',
     createdAt: r.CREATED_AT,
     updatedAt: r.UPDATED_AT,
@@ -114,6 +113,21 @@ export const insertCategory = async ({ id, merchantId, outletId, name }, conn) =
     `INSERT INTO categories (id, merchant_id, outlet_id, name) VALUES (:id, :merchantId, :outletId, :name)`,
     { id, merchantId, outletId, name },
   );
+};
+
+/**
+ * Kategori satu outlet berdasarkan nama (untuk sebar produk ke beberapa outlet / salin katalog, PRD-11).
+ * `ignoreCase` (impor CSV): tanpa beda huruf besar/kecil; ejaan yang persis sama didahulukan.
+ */
+export const findCategoryByName = async (outletId, name, conn, { ignoreCase = false } = {}) => {
+  const { rows } = await exec(
+    conn,
+    `SELECT ${CATEGORY_COLUMNS} FROM categories c WHERE c.outlet_id = :outletId AND ${
+      ignoreCase ? 'LOWER(c.name) = LOWER(:name) ORDER BY DECODE(c.name, :name, 0, 1), c.id' : 'c.name = :name'
+    }`,
+    { outletId, name },
+  );
+  return toCategoryRow(rows[0]) ?? null;
 };
 
 export const updateCategory = async ({ merchantId, categoryId, name }, conn) => {
@@ -463,6 +477,14 @@ export const deleteProduct = async (merchantId, productId, conn) => {
     { merchantId, productId },
   );
   return rowsAffected === 1;
+};
+
+/** Produk pernah masuk order (BC-25). Produk tanpa batas stok tidak punya riwayat stok, jadi order_items acuannya. */
+export const hasOrderItems = async (productId, conn) => {
+  const { rows } = await exec(conn, 'SELECT 1 FROM order_items WHERE product_id = :productId FETCH FIRST 1 ROWS ONLY', {
+    productId,
+  });
+  return rows.length > 0;
 };
 
 export const countStockHistory = async (productId, conn) => {
@@ -817,10 +839,10 @@ export const listActiveProductsForOutlet = async (outletId, conn) => {
 export const listProductsForOutlet = async (outletId, conn) => {
   const { rows } = await exec(
     conn,
-    `SELECT id, ever_sold FROM products WHERE outlet_id = :outletId ORDER BY id FOR UPDATE`,
+    `SELECT id FROM products WHERE outlet_id = :outletId ORDER BY id FOR UPDATE`,
     { outletId },
   );
-  return rows.map((r) => ({ id: r.ID, everSold: r.EVER_SOLD === 1 }));
+  return rows.map((r) => ({ id: r.ID }));
 };
 
 /** Nomor urut harian berikutnya untuk order_number TRX-YYYYMMDD-NNNN. */
@@ -895,7 +917,7 @@ const ORDER_COLS = `
   u.name AS cashier_name,
   ot.code AS outlet_code, ot.name AS outlet_name,
   p.status AS payment_status,
-  p.qr_string AS payment_qr_string,
+  p.qr_mode AS payment_qr_mode, p.qr_string AS payment_qr_string,
   ${isoUtc('p.validity_period')} AS payment_validity`;
 
 const toOrderRow = (r) =>
@@ -921,6 +943,7 @@ const toOrderRow = (r) =>
     refundedAt: r.REFUNDED_AT,
     cashierName: r.CASHIER_NAME,
     paymentStatus: r.PAYMENT_STATUS,
+    paymentQrMode: r.PAYMENT_QR_MODE,
     paymentQrString: r.PAYMENT_QR_STRING,
     paymentValidityPeriod: r.PAYMENT_VALIDITY,
   };

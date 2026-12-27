@@ -1,3 +1,4 @@
+import { env } from '../../config/env.js';
 import { ErrorCode } from '../../constants/error-codes.js';
 import { AppError } from '../../utils/app-error.js';
 import { isUniqueViolation } from '../../utils/sql.js';
@@ -41,5 +42,5 @@ export const createMdrTariff = async (body) => {
 export const getNominalLimits = async () => {
   const limits = await repo.getNominalLimits();
   if (!limits) throw AppError.notFound('Data batas nominal belum dikonfigurasi');
-  return limits;
+  return { ...limits, cpmMax: Math.min(limits.max, env.qris.cpmMaxAmount) }; // batas QRIS CPM (QR-16)
 };

@@ -588,6 +588,56 @@ paths:
           $ref: '#/components/responses/ValidationError'
         '500':
           $ref: '#/components/responses/InternalError'
+  /auth/firebase-token:
+    post:
+      operationId: createFirebaseToken
+      summary: Token Firebase untuk template catatan kasir
+      description: 'Terbitkan Firebase custom token yang memberi akses ke template catatan **satu outlet** di Cloud Firestore selama 5 menit (POS-20). Backend tidak membaca atau menulis Firestore. Token membawa claim `noteOutletId` dan `noteAccessUntil` (= `expiresAt`) yang diperiksa Firestore Security Rules. OWNER: outlet aktif miliknya. CASHIER: hanya outlet penempatannya. Butuh merchant ACTIVE dan modul POS aktif.'
+      tags:
+        - Auth
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FirebaseTokenRequest'
+      responses:
+        '200':
+          description: Token diterbitkan.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/FirebaseToken'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 403 — FORBIDDEN (peran lain, CASHIER meminta outlet lain, atau modul POS tidak aktif), OUTLET_INACTIVE (outlet penempatan CASHIER nonaktif), atau MERCHANT_SUSPENDED (merchant tidak aktif).
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: 404 — OUTLET_NOT_FOUND (outlet tidak ada atau milik merchant lain).
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: 409 — OUTLET_INACTIVE (outlet milik OWNER nonaktif).
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          description: 503 — SERVICE_UNAVAILABLE (kredensial Firebase belum dipasang di server).
+          $ref: '#/components/responses/ServiceUnavailable'
   /onboarding/application:
     get:
       operationId: getMyApplication
@@ -2696,6 +2746,54 @@ paths:
           $ref: '#/components/responses/ValidationError'
         '500':
           $ref: '#/components/responses/InternalError'
+  /qris/cpm:
+    post:
+      operationId: createCpmPayment
+      summary: QRIS CPM (merchant memindai QR pelanggan)
+      description: 'OWNER/CASHIER memindai QR pelanggan (CPM, QR-16) → backend mengirim `qrContent` ke penyedia (SNAP qr-cpm-payment, Service Code 60) dan mengembalikan hasil sinkron. Membuat `Payment` (source=TERIMA_PEMBAYARAN, qrMode=CPM, tanpa order & tanpa qrString): penyedia balas `00` → SUCCESS; `06` → FAILED; `03` → PENDING (dituntaskan job qr-cpm-query). Penyedia timeout/tak dapat dihubungi → tetap PENDING (hindari dobel debit). Nominal melebihi batas CPM → 422. CASHIER dikunci ke outlet penempatannya (klaim JWT menang atas `outletId`). Tidak ada webhook callback untuk CPM. `requestId` yang sama → pembayaran pertama dikembalikan tanpa menagih lagi. Untuk membayar keranjang POS pakai `/pos/orders/checkout/cpm`.'
+      tags:
+        - QRIS
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CpmPaymentRequest'
+      responses:
+        '201':
+          description: Transaksi CPM dibuat (status final SUCCESS/PENDING/FAILED pada data).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Location:
+              $ref: '#/components/headers/Location'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Payment'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /payments:
     get:
       operationId: listPayments
@@ -2826,15 +2924,13 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalError'
-        '502':
-          $ref: '#/components/responses/UpstreamError'
-        '504':
-          $ref: '#/components/responses/UpstreamTimeout'
+        '503':
+          $ref: '#/components/responses/UpstreamUnavailable'
   /payments/{paymentId}/cancel:
     post:
       operationId: cancelPayment
       summary: Batalkan pembayaran PENDING
-      description: Batalkan QRIS dinamis Terima Pembayaran yang masih PENDING (QR-09). Tak berlaku untuk order POS (pakai pembatalan order).
+      description: Batalkan QRIS dinamis Terima Pembayaran yang masih PENDING (QR-09). Tak berlaku untuk order POS (pakai pembatalan order). QRIS CPM PENDING tidak bisa dibatalkan → 409 INVALID_STATUS_TRANSITION (QR-16).
       tags:
         - Payments
       security:
@@ -3384,7 +3480,7 @@ paths:
     post:
       operationId: importProductsCsv
       summary: Impor produk via CSV (web)
-      description: 'Kolom wajib CSV: categoryId, name, sellPrice, unit. Kolom opsional: sku, costPrice, description, unlimitedStock, initialStock, minStockThreshold. `initialStock` masuk ke outlet utama. Baris gagal dilaporkan tanpa membatalkan baris valid (PRD-09). Semua baris dibuat sebagai produk SINGLE; paket hanya lewat `POST /pos/products` (PRD-12).'
+      description: 'Kolom wajib CSV: `nama`, `kategori`, `harga_jual`, `satuan`. Kolom opsional: `harga_modal`, `sku`, `stok_awal`, `stok_minimum`, `description`, `unlimitedStock`. Nama field API juga diterima sebagai header (`name`, `category`, `sellPrice`, `unit`, `costPrice`, `initialStock`, `minStockThreshold`), dan `kategori` boleh diganti `categoryId`. Kategori dicocokkan berdasarkan nama tanpa beda huruf besar/kecil, dan dibuat bila belum ada. Stok awal masuk ke outlet utama. Baris gagal dilaporkan tanpa membatalkan baris valid (PRD-09). Semua baris dibuat sebagai produk SINGLE; paket hanya lewat `POST /pos/products` (PRD-12).'
       tags:
         - POS - Catalog
       security:
@@ -4274,6 +4370,54 @@ paths:
           $ref: '#/components/responses/ValidationError'
         '500':
           $ref: '#/components/responses/InternalError'
+  /pos/orders/checkout/cpm:
+    post:
+      operationId: checkoutCpm
+      summary: Checkout QRIS CPM (pindai QR pelanggan)
+      description: 'Bayar keranjang dengan memindai QR pelanggan (POS-19). Order PENDING + reservasi stok dibuat dulu, lalu penyedia ditagih (QR-16) dan hasilnya dikembalikan sinkron: `00` → order PAID; `06` → order CANCELLED, `payment.status=FAILED`, stok kembali; `03`/timeout → order PENDING (dituntaskan job; pantau lewat GET /pos/orders/{orderId}). Penolakan pembayaran tetap 201, periksa `status`. Stok kurang, nominal di luar batas → 422 sebelum pelanggan ditagih. `requestId` yang sama → order pertama dikembalikan tanpa menagih lagi. Outlet seperti checkout QRIS. Respons bisa memakan waktu sampai batas waktu penyedia.'
+      tags:
+        - POS - Orders
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CheckoutCpmRequest'
+      responses:
+        '201':
+          description: Order dibuat (status PAID/PENDING/CANCELLED pada data).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Location:
+              $ref: '#/components/headers/Location'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Order'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /pos/orders:
     get:
       operationId: listOrders
@@ -4375,7 +4519,7 @@ paths:
     post:
       operationId: cancelOrder
       summary: Batalkan order QRIS PENDING
-      description: PENDING → CANCELLED; stok reservasi dilepas (POS-05), untuk paket ke stok komponennya (PRD-12). Kasir hanya order sendiri; OWNER semua.
+      description: PENDING → CANCELLED; stok reservasi dilepas (POS-05), untuk paket ke stok komponennya (PRD-12). Kasir hanya order sendiri; OWNER semua. Order QRIS CPM PENDING tidak bisa dibatalkan → 409 INVALID_STATUS_TRANSITION (POS-05).
       tags:
         - POS - Orders
       security:
@@ -4415,7 +4559,7 @@ paths:
     post:
       operationId: reopenOrder
       summary: Buka kembali order QRIS PENDING
-      description: Tampilkan QR + sisa validitas; sesi berakhir tak otomatis membatalkan (POS-17).
+      description: Tampilkan QR + sisa validitas; sesi berakhir tak otomatis membatalkan (POS-17). Order CPM (`payment.qrMode=CPM`) hanya status, `qrString` null.
       tags:
         - POS - Orders
       security:
@@ -5161,7 +5305,7 @@ paths:
     get:
       operationId: getNominalLimits
       summary: Batas nominal transaksi QRIS
-      description: Min/maks nominal (BC-37).
+      description: Min/maks nominal (BC-37) dan maks per transaksi QRIS CPM (QR-16).
       tags:
         - Reference
       security:
@@ -5592,9 +5736,8 @@ components:
                BANK_ACCOUNT_NOT_OWNED (rekening outlet bukan milik nasabah ber-NIK sama dengan OWNER, OUT-05)
         - 429: RATE_LIMITED, OTP_RESEND_LIMIT, ACCOUNT_LOCKED (selalu dengan header Retry-After)
         - 500: INTERNAL_ERROR (pesan generik; detail hanya di log bersama requestId)
-        - 502: UPSTREAM_ERROR (penyedia QRIS/SNAP membalas galat)
-        - 503: SERVICE_UNAVAILABLE (maintenance/dependensi tidak sehat; header Retry-After)
-        - 504: UPSTREAM_TIMEOUT (penyedia QRIS/SNAP timeout)
+        - 503: SERVICE_UNAVAILABLE (maintenance/dependensi tidak sehat; header Retry-After),
+               UPSTREAM_ERROR (penyedia QRIS/SNAP membalas galat), UPSTREAM_TIMEOUT (penyedia QRIS/SNAP timeout)
       enum:
         - MALFORMED_REQUEST
         - UNAUTHENTICATED
@@ -6020,6 +6163,31 @@ components:
         newPassword:
           type: string
           minLength: 8
+    FirebaseTokenRequest:
+      type: object
+      required:
+        - outletId
+      additionalProperties: false
+      properties:
+        outletId:
+          type: string
+          format: uuid
+          description: Outlet yang templatenya akan dibuka.
+    FirebaseToken:
+      type: object
+      required:
+        - token
+        - expiresAt
+      properties:
+        token:
+          type: string
+          description: Firebase custom token untuk `signInWithCustomToken`.
+        expiresAt:
+          type: integer
+          format: int64
+          description: Batas akses ke template, epoch dalam MILIDETIK (waktu terbit + 5 menit). Sama dengan claim `noteAccessUntil`.
+          examples:
+            - 1798020000000
     ApplicationStatus:
       type: string
       description: Status pengajuan onboarding (BC-06). Transisi DRAFT→SUBMITTED→IN_REVIEW→{APPROVED,NEED_REVISION,REJECTED}; NEED_REVISION→SUBMITTED.
@@ -7628,13 +7796,14 @@ components:
           description: Outlet penerima (BC-48). Kosong = outlet utama. Outlet INACTIVE → 409 OUTLET_INACTIVE.
     PaymentStatus:
       type: string
-      description: 'REKONSILIASI: boilerplate `{PENDING,SUCCESS,FAILED,EXPIRED}` → PRD (BC-40). `FAILED` dibuang (callback gagal QR-15 = log-only, bukan status). Hanya SUCCESS dihitung di dashboard/analitik/mutasi default.'
+      description: Status pembayaran internal (BC-40). `FAILED` khusus QRIS CPM yang ditolak penyedia / kedaluwarsa (QR-16) — pada MPM, callback gagal (QR-15) tetap log-only, bukan status. Hanya SUCCESS dihitung di dashboard/analitik/mutasi default.
       enum:
         - PENDING
         - SUCCESS
         - EXPIRED
         - CANCELLED
         - NEEDS_REVIEW
+        - FAILED
     DynamicQris:
       type: object
       required:
@@ -7662,6 +7831,34 @@ components:
           type: string
         outlet:
           $ref: '#/components/schemas/OutletRef'
+    CpmRequestId:
+      type: string
+      format: uuid
+      description: 'Kunci idempotensi buatan klien (QR-16), menjadi `id` pembayaran. Kirim ulang nilai yang sama bila respons hilang: transaksi pertama dikembalikan tanpa menagih lagi. Percobaan baru (mis. setelah FAILED) wajib memakai nilai baru. Sudah dipakai transaksi lain → 409 CONFLICT.'
+    CpmPaymentRequest:
+      type: object
+      required:
+        - amount
+        - qrContent
+      additionalProperties: false
+      properties:
+        amount:
+          type: integer
+          minimum: 1
+          maximum: 10000000
+          description: Nominal rupiah bulat (BC-15/37). Batas CPM per transaksi diterapkan server (QR-16).
+        qrContent:
+          type: string
+          maxLength: 512
+          description: String QR pelanggan hasil scan (CPM, kredensial sekali pakai). Tidak pernah dipersist.
+        requestId:
+          $ref: '#/components/schemas/CpmRequestId'
+        note:
+          type: string
+        outletId:
+          type: string
+          format: uuid
+          description: Outlet penerima (BC-48). Kosong = outlet utama. CASHIER dikunci ke outlet penempatannya (klaim JWT menang).
     PaymentSource:
       type: string
       description: 'REKONSILIASI (baru): sumber pembayaran (BC-12/13). STATIC_QRIS & TERIMA_PEMBAYARAN tidak pernah jadi order; POS menautkan pembayaran ke order.'
@@ -7675,31 +7872,12 @@ components:
       enum:
         - CASH
         - QRIS
-    PaymentListItem:
-      type: object
-      required:
-        - id
-        - source
-        - amount
-        - status
-        - createdAt
-      properties:
-        id:
-          type: string
-          format: uuid
-        source:
-          $ref: '#/components/schemas/PaymentSource'
-        method:
-          $ref: '#/components/schemas/PaymentMethod'
-        amount:
-          type: integer
-        status:
-          $ref: '#/components/schemas/PaymentStatus'
-        createdAt:
-          type: string
-          format: date-time
-        outlet:
-          $ref: '#/components/schemas/OutletRef'
+    QrMode:
+      type: string
+      description: 'Mode QRIS: MPM (merchant menampilkan QR) atau CPM (merchant memindai QR pelanggan, QR-16).'
+      enum:
+        - MPM
+        - CPM
     MdrEstimate:
       type: object
       properties:
@@ -7733,6 +7911,8 @@ components:
           description: Rupiah bulat (BC-15).
         status:
           $ref: '#/components/schemas/PaymentStatus'
+        qrMode:
+          $ref: '#/components/schemas/QrMode'
         orderId:
           type:
             - string
@@ -7775,6 +7955,31 @@ components:
             - 'null'
           format: uuid
           description: Settlement yang mencakup pembayaran ini; null = belum dicairkan (STL-02).
+        outlet:
+          $ref: '#/components/schemas/OutletRef'
+    PaymentListItem:
+      type: object
+      required:
+        - id
+        - source
+        - amount
+        - status
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        source:
+          $ref: '#/components/schemas/PaymentSource'
+        method:
+          $ref: '#/components/schemas/PaymentMethod'
+        amount:
+          type: integer
+        status:
+          $ref: '#/components/schemas/PaymentStatus'
+        createdAt:
+          type: string
+          format: date-time
         outlet:
           $ref: '#/components/schemas/OutletRef'
     InquiryResult:
@@ -8182,6 +8387,14 @@ components:
           type: string
           format: uuid
           description: Outlet pemilik produk & tujuan `initialStock` (OWNER); kosong = outlet utama. Katalog per outlet (PRD-11). Outlet milik merchant lain → 404.
+        outletIds:
+          type: array
+          minItems: 1
+          maxItems: 10
+          items:
+            type: string
+            format: uuid
+          description: 'Tempatkan produk ke beberapa outlet sekaligus (PRD-11): satu baris per outlet, `initialStock` sama ke semua, kategori dibuat per outlet berdasarkan nama. Mengalahkan `outletId`. Respons = produk pertama yang dibuat. BUNDLE hanya boleh satu outlet; lebih dari satu → 422 VALIDATION_ERROR `field` = `outletIds` (PRD-12).'
         productType:
           allOf:
             - $ref: '#/components/schemas/ProductType'
@@ -8716,11 +8929,20 @@ components:
           format: uuid
         status:
           $ref: '#/components/schemas/PaymentStatus'
+        qrMode:
+          type:
+            - string
+            - 'null'
+          enum:
+            - MPM
+            - CPM
+            - null
+          description: 'Lihat QrMode; null untuk CASH. CPM: tidak ada QR untuk ditampilkan dan tidak bisa dibatalkan selama PENDING (POS-19).'
         qrString:
           type:
             - string
             - 'null'
-          description: QRIS dinamis bila metode QRIS.
+          description: QRIS dinamis bila metode QRIS (null untuk CPM).
         validityPeriod:
           type:
             - string
@@ -8817,6 +9039,31 @@ components:
           type: string
         outletId:
           $ref: '#/components/schemas/CheckoutOutletId'
+    CheckoutCpmRequest:
+      type: object
+      required:
+        - items
+        - qrContent
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/CartItemInput'
+        discount:
+          $ref: '#/components/schemas/DiscountInput'
+        orderNote:
+          type: string
+        outletId:
+          $ref: '#/components/schemas/CheckoutOutletId'
+        qrContent:
+          type: string
+          minLength: 1
+          maxLength: 512
+          description: String QR pelanggan hasil scan (CPM, kredensial sekali pakai). Tidak pernah dipersist.
+        requestId:
+          $ref: '#/components/schemas/CpmRequestId'
     OrderListItem:
       type: object
       required:
@@ -9285,6 +9532,10 @@ components:
         max:
           type: integer
           example: 10000000
+        cpmMax:
+          type: integer
+          example: 5000000
+          description: Maksimal per transaksi QRIS CPM (QR-16, POS-19).
     SettlementAccountRef:
       type: object
       required:
@@ -9611,8 +9862,8 @@ components:
               code: UNSUPPORTED_FILE_TYPE
               message: Hanya berkas JPG, PNG, atau PDF.
               requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
-    UpstreamError:
-      description: 502 — Layanan pihak ketiga (penyedia QRIS/SNAP) membalas galat.
+    UpstreamUnavailable:
+      description: 503 — Layanan pihak ketiga (penyedia QRIS/SNAP) membalas galat (UPSTREAM_ERROR) atau timeout (UPSTREAM_TIMEOUT). Bukan 502/504, karena proxy di depan API mengganti isi respons kedua status itu.
       headers:
         X-Request-Id:
           $ref: '#/components/headers/XRequestId'
@@ -9620,25 +9871,19 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorEnvelope'
-          example:
-            error:
-              code: UPSTREAM_ERROR
-              message: Layanan mitra sedang bermasalah. Silakan coba lagi.
-              requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
-    UpstreamTimeout:
-      description: 504 — Layanan pihak ketiga (penyedia QRIS/SNAP) timeout.
-      headers:
-        X-Request-Id:
-          $ref: '#/components/headers/XRequestId'
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/ErrorEnvelope'
-          example:
-            error:
-              code: UPSTREAM_TIMEOUT
-              message: Layanan mitra tidak merespons. Silakan coba lagi.
-              requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
+          examples:
+            galat:
+              value:
+                error:
+                  code: UPSTREAM_ERROR
+                  message: Penyedia QRIS sedang bermasalah. Silakan coba lagi.
+                  requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
+            timeout:
+              value:
+                error:
+                  code: UPSTREAM_TIMEOUT
+                  message: Penyedia QRIS tidak merespons. Silakan coba lagi.
+                  requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
   parameters:
     PageParam:
       name: page

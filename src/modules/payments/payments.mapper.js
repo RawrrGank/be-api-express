@@ -16,6 +16,7 @@ export const toPayment = (p, mdr = null) => ({
   method: p.method,
   amount: p.amount,
   status: p.status,
+  qrMode: p.qrMode ?? 'MPM',
   orderId: p.orderId ?? null,
   referenceNo: p.referenceNo ?? null,
   partnerReferenceNo: p.partnerReferenceNo ?? null,

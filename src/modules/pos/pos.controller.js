@@ -89,6 +89,11 @@ export const checkoutQris = async (req, res) => {
   return created(res, order, `${req.baseUrl}/orders/${order.id}`);
 };
 
+export const checkoutCpm = async (req, res) => {
+  const order = await posService.checkoutCpm(req.user, req.validated.body);
+  return created(res, order, `${req.baseUrl}/orders/${order.id}`);
+};
+
 export const listOrders = async (req, res) => {
   const { items, pageInfo } = await posService.listOrders(req.user, req.validated.query);
   return paged(res, items, pageInfo);

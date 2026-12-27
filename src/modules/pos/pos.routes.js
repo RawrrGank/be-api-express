@@ -14,6 +14,7 @@ import {
   categoryUpdateBody,
   copyCatalogBody,
   checkoutCashBody,
+  checkoutCpmBody,
   checkoutQrisBody,
   historyQuery,
   listOrdersQuery,
@@ -47,6 +48,7 @@ router.post('/cart/validate', requireRole(Role.OWNER, Role.CASHIER), requirePosA
 router.get('/orders', requireRole(Role.OWNER, Role.CASHIER), requirePosActive, validate({ query: listOrdersQuery }), controller.listOrders);
 router.post('/orders/checkout/cash', requireRole(Role.OWNER, Role.CASHIER), requirePosActive, validate({ body: checkoutCashBody }), controller.checkoutCash);
 router.post('/orders/checkout/qris', requireRole(Role.OWNER, Role.CASHIER), requirePosActive, validate({ body: checkoutQrisBody }), controller.checkoutQris);
+router.post('/orders/checkout/cpm', requireRole(Role.OWNER, Role.CASHIER), requirePosActive, validate({ body: checkoutCpmBody }), controller.checkoutCpm);
 router.get('/orders/:orderId', requireRole(Role.OWNER, Role.CASHIER), requirePosActive, validate({ params: orderIdParams }), controller.getOrder);
 router.get('/orders/:orderId/receipt', requireRole(Role.OWNER, Role.CASHIER), requirePosActive, validate({ params: orderIdParams }), controller.getReceipt);
 router.post('/orders/:orderId/cancel', requireRole(Role.OWNER, Role.CASHIER), requirePosActive, validate({ params: orderIdParams }), controller.cancelOrder);

@@ -259,6 +259,48 @@ describe('Paket produk / bundle (integrasi)', { skip: !infraReady && 'Oracle/Red
     assert.equal(afterBundleGone.body.error.code, 'CONFLICT');
   });
 
+  it('paket hanya satu outlet: outletIds lebih dari satu outlet ditolak 422; satu outlet tetap bisa', async () => {
+    const { token, categoryA, outletA, outletB, kopi, roti } = await withBundle();
+    const send = (outletIds) =>
+      api(token).post('/pos/products').send({
+        categoryId: categoryA, name: `Paket ${uniq()}`, sellPrice: 25_000, unit: 'pkt', productType: 'BUNDLE',
+        components: [{ productId: kopi.id, quantity: 1 }, { productId: roti.id, quantity: 1 }], outletIds,
+      });
+    const multi = await send([outletA, outletB]);
+    assert.equal(multi.status, 422, JSON.stringify(multi.body));
+    assert.deepEqual(multi.body.error.details.map((d) => d.field), ['outletIds']);
+    const count = await query('SELECT COUNT(*) AS n FROM products WHERE outlet_id = :o AND product_type = :t', { o: outletB, t: 'BUNDLE' });
+    assert.equal(Number(count.rows[0].N), 0, 'tidak ada paket setengah jadi di outlet lain');
+
+    const single = await send([outletA]);
+    assert.equal(single.status, 201, JSON.stringify(single.body));
+    assert.equal(single.body.data.productType, 'BUNDLE');
+    assert.equal(single.body.data.components.length, 2);
+  });
+
+  it('komponen yang terjual lewat paket tidak bisa dihapus walau sudah dikeluarkan dari paket (BC-25)', async () => {
+    const { token, categoryA } = await setup();
+    // Tanpa batas stok = tanpa riwayat stok, jadi satu-satunya jejak penjualan adalah baris COMPONENT di order_items.
+    const [a, b, c] = await Promise.all([1, 2, 3].map(() => createProduct(token, categoryA, { unlimitedStock: true })));
+    const bundle = await createProduct(token, categoryA, {
+      name: `Paket ${uniq()}`, sellPrice: 15_000, unit: 'pkt', productType: 'BUNDLE',
+      components: [{ productId: a.id, quantity: 1 }, { productId: b.id, quantity: 1 }],
+    });
+    const sale = await api(token).post('/pos/orders/checkout/cash').send({ items: [{ productId: bundle.id, quantity: 1 }], cashReceived: 15_000 });
+    assert.equal(sale.status, 201, JSON.stringify(sale.body));
+
+    const edit = await api(token).patch(`/pos/products/${bundle.id}`).send({
+      components: [{ productId: b.id, quantity: 1 }, { productId: c.id, quantity: 1 }],
+    });
+    assert.equal(edit.status, 200, JSON.stringify(edit.body));
+    const remove = await api(token).delete(`/pos/products/${a.id}`);
+    assert.equal(remove.status, 409, JSON.stringify(remove.body));
+    assert.match(remove.body.error.message, /pernah terjual/);
+    // Produk yang belum pernah terjual & sudah lepas dari paket tetap bisa dihapus.
+    const free = await createProduct(token, categoryA, { unlimitedStock: true });
+    assert.equal((await api(token).delete(`/pos/products/${free.id}`)).status, 204);
+  });
+
   it('ubah isi paket tidak mengubah order lama (BC-24)', async () => {
     const { token, categoryA, kopi, bundle } = await withBundle();
     const cash = await api(token).post('/pos/orders/checkout/cash').send({ items: [{ productId: bundle.id, quantity: 1 }], cashReceived: 30_000 });

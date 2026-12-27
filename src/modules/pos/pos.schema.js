@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { OrderStatus, PaymentMethod, ProductType } from '../../constants/enums.js';
 import { paginationQuery } from '../../utils/pagination.js';
+import { cpmFields } from '../payments/payments.schema.js';
 
 const name = z.string().trim().min(1).max(50);
 const uuid = z.string().uuid();
@@ -24,8 +25,11 @@ const productFields = {
   description: z.string().trim().max(1000).optional(),
   initialStock: z.number().int().min(0).max(9_999_999_999).optional(),
   minStockThreshold: z.number().int().min(0).max(9_999_999_999).optional(),
-  // Outlet tujuan stok awal (OWNER); kosong = outlet utama.
+  // Outlet pemilik produk (OWNER); kosong = outlet utama. Katalog per outlet (PRD-11).
   outletId: uuid.optional(),
+  // Tempatkan produk ke beberapa outlet sekaligus (satu baris per outlet, stok awal sama). Mengalahkan outletId.
+  // Paket hanya boleh satu outlet (isi paket merujuk produk outlet itu); dicek di service.
+  outletIds: z.array(uuid).min(1).max(10).optional(),
 };
 
 // Produk satuan (dipakai juga oleh impor CSV: CSV selalu SINGLE, PRD-09).
@@ -168,6 +172,8 @@ export const checkoutQrisBody = z.strictObject({
   orderNote: z.string().trim().max(500).optional(),
   outletId: uuid.optional(),
 });
+
+export const checkoutCpmBody = checkoutQrisBody.extend(cpmFields);
 
 export const orderIdParams = z.strictObject({ orderId: uuid });
 

@@ -173,9 +173,15 @@ PaymentMethod:
 PaymentStatus:
   type: string
   description: >-
-    REKONSILIASI: boilerplate `{PENDING,SUCCESS,FAILED,EXPIRED}` → PRD (BC-40). `FAILED` dibuang
-    (callback gagal QR-15 = log-only, bukan status). Hanya SUCCESS dihitung di dashboard/analitik/mutasi default.
-  enum: [PENDING, SUCCESS, EXPIRED, CANCELLED, NEEDS_REVIEW]
+    Status pembayaran internal (BC-40). `FAILED` khusus QRIS CPM yang ditolak penyedia / kedaluwarsa (QR-16) —
+    pada MPM, callback gagal (QR-15) tetap log-only, bukan status. Hanya SUCCESS dihitung di
+    dashboard/analitik/mutasi default.
+  enum: [PENDING, SUCCESS, EXPIRED, CANCELLED, NEEDS_REVIEW, FAILED]
+
+QrMode:
+  type: string
+  description: 'Mode QRIS: MPM (merchant menampilkan QR) atau CPM (merchant memindai QR pelanggan, QR-16).'
+  enum: [MPM, CPM]
 
 StockMovementType:
   type: string
@@ -283,9 +289,8 @@ ErrorCode:
            BANK_ACCOUNT_NOT_OWNED (rekening outlet bukan milik nasabah ber-NIK sama dengan OWNER, OUT-05)
     - 429: RATE_LIMITED, OTP_RESEND_LIMIT, ACCOUNT_LOCKED (selalu dengan header Retry-After)
     - 500: INTERNAL_ERROR (pesan generik; detail hanya di log bersama requestId)
-    - 502: UPSTREAM_ERROR (penyedia QRIS/SNAP membalas galat)
-    - 503: SERVICE_UNAVAILABLE (maintenance/dependensi tidak sehat; header Retry-After)
-    - 504: UPSTREAM_TIMEOUT (penyedia QRIS/SNAP timeout)
+    - 503: SERVICE_UNAVAILABLE (maintenance/dependensi tidak sehat; header Retry-After),
+           UPSTREAM_ERROR (penyedia QRIS/SNAP membalas galat), UPSTREAM_TIMEOUT (penyedia QRIS/SNAP timeout)
   enum:
     - MALFORMED_REQUEST
     - UNAUTHENTICATED
@@ -459,7 +464,25 @@ ChangePasswordRequest:
     oldPassword: { type: string }
     newPassword: { type: string, minLength: 8 }
 
+FirebaseTokenRequest:
+  type: object
+  required: [outletId]
+  additionalProperties: false
+  properties:
+    outletId: { type: string, format: uuid, description: 'Outlet yang templatenya akan dibuka.' }
+
 # ---------- Auth: response ----------
+FirebaseToken:
+  type: object
+  required: [token, expiresAt]
+  properties:
+    token: { type: string, description: 'Firebase custom token untuk `signInWithCustomToken`.' }
+    expiresAt:
+      type: integer
+      format: int64
+      description: Batas akses ke template, epoch dalam MILIDETIK (waktu terbit + 5 menit). Sama dengan claim `noteAccessUntil`.
+      examples: [1798020000000]
+
 TokenPair:
   type: object
   required: [accessToken, refreshToken, tokenType, expiresIn]
@@ -791,6 +814,28 @@ CreateDynamicQrisRequest:
       format: uuid
       description: 'Outlet penerima (BC-48). Kosong = outlet utama. Outlet INACTIVE → 409 OUTLET_INACTIVE.'
 
+CpmRequestId:
+  type: string
+  format: uuid
+  description: >-
+    Kunci idempotensi buatan klien (QR-16), menjadi `id` pembayaran. Kirim ulang nilai yang sama bila respons hilang:
+    transaksi pertama dikembalikan tanpa menagih lagi. Percobaan baru (mis. setelah FAILED) wajib memakai nilai baru.
+    Sudah dipakai transaksi lain → 409 CONFLICT.
+
+CpmPaymentRequest:
+  type: object
+  required: [amount, qrContent]
+  additionalProperties: false
+  properties:
+    amount: { type: integer, minimum: 1, maximum: 10000000, description: 'Nominal rupiah bulat (BC-15/37). Batas CPM per transaksi diterapkan server (QR-16).' }
+    qrContent: { type: string, maxLength: 512, description: 'String QR pelanggan hasil scan (CPM, kredensial sekali pakai). Tidak pernah dipersist.' }
+    requestId: { $ref: '#/CpmRequestId' }
+    note: { type: string }
+    outletId:
+      type: string
+      format: uuid
+      description: 'Outlet penerima (BC-48). Kosong = outlet utama. CASHIER dikunci ke outlet penempatannya (klaim JWT menang).'
+
 DynamicQris:
   type: object
   required: [paymentId, qrString, amount, validityPeriod, status]
@@ -819,6 +864,7 @@ Payment:
     method: { $ref: '#/PaymentMethod' }
     amount: { type: integer, description: 'Rupiah bulat (BC-15).' }
     status: { $ref: '#/PaymentStatus' }
+    qrMode: { $ref: '#/QrMode' }
     orderId: { type: [string, 'null'], format: uuid, description: 'Terisi bila source=POS.' }
     referenceNo: { type: [string, 'null'], description: 'Dari penyedia (BC-36).' }
     partnerReferenceNo: { type: [string, 'null'], description: 'QRIS dinamis, tag 62 (BC-36).' }
@@ -1019,6 +1065,12 @@ ProductRequest:
     initialStock: { type: integer, minimum: 0, maximum: 9999999999, description: 'Stok awal saat create (PRD-04).' }
     minStockThreshold: { type: integer, minimum: 0, maximum: 9999999999 }
     outletId: { type: string, format: uuid, description: 'Outlet pemilik produk & tujuan `initialStock` (OWNER); kosong = outlet utama. Katalog per outlet (PRD-11). Outlet milik merchant lain → 404.' }
+    outletIds:
+      type: array
+      minItems: 1
+      maxItems: 10
+      items: { type: string, format: uuid }
+      description: 'Tempatkan produk ke beberapa outlet sekaligus (PRD-11): satu baris per outlet, `initialStock` sama ke semua, kategori dibuat per outlet berdasarkan nama. Mengalahkan `outletId`. Respons = produk pertama yang dibuat. BUNDLE hanya boleh satu outlet; lebih dari satu → 422 VALIDATION_ERROR `field` = `outletIds` (PRD-12).'
     productType:
       allOf:
         - $ref: '#/ProductType'
@@ -1315,6 +1367,18 @@ CheckoutQrisRequest:
     orderNote: { type: string }
     outletId: { $ref: '#/CheckoutOutletId' }
 
+CheckoutCpmRequest:
+  type: object
+  required: [items, qrContent]
+  additionalProperties: false
+  properties:
+    items: { type: array, minItems: 1, items: { $ref: '#/CartItemInput' } }
+    discount: { $ref: '#/DiscountInput' }
+    orderNote: { type: string }
+    outletId: { $ref: '#/CheckoutOutletId' }
+    qrContent: { type: string, minLength: 1, maxLength: 512, description: 'String QR pelanggan hasil scan (CPM, kredensial sekali pakai). Tidak pernah dipersist.' }
+    requestId: { $ref: '#/CpmRequestId' }
+
 OrderItem:
   type: object
   required: [productId, name, sellPrice, quantity, total, productType]
@@ -1351,7 +1415,8 @@ OrderPayment:
   properties:
     paymentId: { type: [string, 'null'], format: uuid }
     status: { $ref: '#/PaymentStatus' }
-    qrString: { type: [string, 'null'], description: 'QRIS dinamis bila metode QRIS.' }
+    qrMode: { type: [string, 'null'], enum: [MPM, CPM, null], description: 'Lihat QrMode; null untuk CASH. CPM: tidak ada QR untuk ditampilkan dan tidak bisa dibatalkan selama PENDING (POS-19).' }
+    qrString: { type: [string, 'null'], description: 'QRIS dinamis bila metode QRIS (null untuk CPM).' }
     validityPeriod: { type: [string, 'null'], format: date-time }
 
 Order:
@@ -1604,6 +1669,7 @@ NominalLimit:
   properties:
     min: { type: integer, example: 1 }
     max: { type: integer, example: 10000000 }
+    cpmMax: { type: integer, example: 5000000, description: 'Maksimal per transaksi QRIS CPM (QR-16, POS-19).' }
 
 BusinessTypeRequest:
   type: object

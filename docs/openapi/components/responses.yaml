@@ -179,8 +179,10 @@ InternalError:
           message: Terjadi kesalahan pada server. Silakan coba lagi.
           requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
 
-UpstreamError:
-  description: 502 — Layanan pihak ketiga (penyedia QRIS/SNAP) membalas galat.
+UpstreamUnavailable:
+  description: >-
+    503 — Layanan pihak ketiga (penyedia QRIS/SNAP) membalas galat (UPSTREAM_ERROR) atau timeout (UPSTREAM_TIMEOUT).
+    Bukan 502/504, karena proxy di depan API mengganti isi respons kedua status itu.
   headers:
     X-Request-Id:
       $ref: './headers.yaml#/XRequestId'
@@ -188,11 +190,19 @@ UpstreamError:
     application/json:
       schema:
         $ref: './schemas.yaml#/ErrorEnvelope'
-      example:
-        error:
-          code: UPSTREAM_ERROR
-          message: Layanan mitra sedang bermasalah. Silakan coba lagi.
-          requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
+      examples:
+        galat:
+          value:
+            error:
+              code: UPSTREAM_ERROR
+              message: Penyedia QRIS sedang bermasalah. Silakan coba lagi.
+              requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
+        timeout:
+          value:
+            error:
+              code: UPSTREAM_TIMEOUT
+              message: Penyedia QRIS tidak merespons. Silakan coba lagi.
+              requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
 
 ServiceUnavailable:
   description: 503 — Maintenance atau dependensi (DB/Redis) tidak sehat; dipakai oleh `/health`.
@@ -209,19 +219,4 @@ ServiceUnavailable:
         error:
           code: SERVICE_UNAVAILABLE
           message: Layanan sedang tidak tersedia.
-          requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73
-
-UpstreamTimeout:
-  description: 504 — Layanan pihak ketiga (penyedia QRIS/SNAP) timeout.
-  headers:
-    X-Request-Id:
-      $ref: './headers.yaml#/XRequestId'
-  content:
-    application/json:
-      schema:
-        $ref: './schemas.yaml#/ErrorEnvelope'
-      example:
-        error:
-          code: UPSTREAM_TIMEOUT
-          message: Layanan mitra tidak merespons. Silakan coba lagi.
           requestId: 9b2f4c1e-7a3d-4e8b-b6c2-1d5e0f9a8c73

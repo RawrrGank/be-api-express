@@ -66,6 +66,23 @@ describe('M4 CSV import parser', () => {
     );
   });
 
+  it('menerima header template dashboard dan nama kategori (PRD-09)', () => {
+    const template =
+      'nama,kategori,harga_jual,harga_modal,satuan,sku,stok_awal,stok_minimum\nKopi Susu Gula Aren,Kopi,22000,9000,gelas,KSGA-01,40,5\n';
+    const [row] = parseProductCsv(template);
+    assert.deepEqual(parseProductCsvRow(row.values), {
+      category: 'Kopi', name: 'Kopi Susu Gula Aren', sellPrice: 22000, costPrice: 9000, unit: 'gelas', sku: 'KSGA-01',
+      unlimitedStock: false, initialStock: 40, minStockThreshold: 5,
+    });
+  });
+
+  it('kategori wajib diisi lewat nama atau categoryId; kolom kembar ditolak', () => {
+    assert.throws(() => parseProductCsv('nama,harga_jual,satuan\nKopi,1000,pcs'), /Kolom wajib CSV/);
+    assert.throws(() => parseProductCsv('nama,name,kategori,harga_jual,satuan\nKopi,Kopi,Minuman,1000,pcs'), /lebih dari sekali/);
+    const [row] = parseProductCsv('nama,kategori,harga_jual,satuan\nKopi, ,1000,pcs');
+    assert.throws(() => parseProductCsvRow(row.values), /[Kk]ategori wajib/);
+  });
+
   it('menghasilkan nomor baris data CSV untuk laporan baris gagal', () => {
     assert.deepEqual(parseProductCsv('categoryId,name,sellPrice,unit\ncat-1,Kopi,1000,pcs'), [
       {

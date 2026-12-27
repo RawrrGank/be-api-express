@@ -62,3 +62,6 @@ export const changePassword = async (req, res) => {
   await authService.changePassword(req.user, req.validated.body);
   return noContent(res);
 };
+
+export const issueFirebaseToken = async (req, res) =>
+  ok(res, await authService.issueFirebaseToken(req.user, req.validated.body));

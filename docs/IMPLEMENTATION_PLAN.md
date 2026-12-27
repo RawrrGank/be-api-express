@@ -21,6 +21,7 @@
 | M11 — Katalog per outlet | ✅ Backend & FE selesai & merged (PR #26 / fe-web #5); multi-outlet add menyusul | PRD v2.4: **katalog, harga, & kategori kini per outlet** (BC-51 direvisi lagi, PRD-11). Produk/kategori milik satu outlet; outlet baru mulai kosong, diisi lewat **salin-ganti-total** (`POST /pos/catalog/copy`, OWNER only) dari outlet lain merchant yang sama. Reset menonaktifkan produk ber-riwayat (bukan hapus) → stok/histori/order utuh. Migrasi `products`/`categories` + `outlet_id` (nullable, pola M9; unik per-outlet active-scoped), backfill ke outlet utama (migrasi + `scripts/backfill-outlets.js`). **Tambah produk ke beberapa outlet sekaligus** lewat `ProductRequest.outletIds[]` (satu baris per outlet, stok awal sama, kategori per outlet by-name). Tanpa sinkronisasi, tanpa mode merge. Test hijau lokal (373/373). |
 | M12 — Paket produk (bundle) | ✅ Backend selesai di branch `feat/bundle-produk`, sudah disinkronkan dengan `main` (M11 multi-outlet, M13 CPM, BC-25); klien pending | PRD v2.5: produk `BUNDLE` milik satu outlet berisi ≥ 2 produk SINGLE outlet yang sama (PRD-12, BC-54–56). Stok paket **turunan** dari `outlet_product_stock` komponen, checkout memecah paket ke komponen, snapshot induk + komponen di `order_items` dengan alokasi pendapatan, laporan per paket + rincian per produk. `ever_sold` kini diisi saat checkout (temuan audit #15 tertutup); aturan hapus/reset memakai `order_items` (BC-25 dari `main`). Migrasi `20261222100001__bundle_products.sql`. Test hijau lokal (395/396; satu-satunya gagal = uji OTP paralel di `auth.test.js` yang juga flaky di `main`). Lihat bagian M12 di §5 dan `docs/research/bundle-produk.md` |
 | M13 — Checkout POS dengan QRIS CPM | ✅ Backend selesai di branch `feat/pos-checkout-cpm` (belum dirilis); klien pending | PRD v2.6 (POS-19, revisi QR-16/POS-05/BC-34). M12 dipakai paket produk. Lihat §5 |
+| M14 — Catatan per item di checkout | ✅ Backend selesai di branch `feat/catatan-item-pos` (belum dirilis) | PRD v2.8 (revisi POS-02/06/07): `items[].note` opsional di checkout tunai, QRIS, dan CPM, tampil di detail order & struk. Lihat §5 |
 
 ### M5 — Detail endpoint
 
@@ -100,6 +101,7 @@ Catatan teknis M5:
 | POS | `CATEGORIES`, `PRODUCTS`, `PRODUCT_IMAGES`, `STOCK_HISTORY`, `CASHIERS`, `ORDERS`, `ORDER_ITEMS` |
 | Paket produk (M12, rencana) | `PRODUCTS.product_type` (`SINGLE`/`BUNDLE`, default `SINGLE`); `BUNDLE_COMPONENTS` (`bundle_id → PRODUCTS`, `component_id → PRODUCTS`, `quantity > 0`; PK `(bundle_id, component_id)`, indeks `component_id`); `ORDER_ITEMS.item_type` (`SINGLE`/`BUNDLE`/`COMPONENT`) + `parent_item_id`. Paket tidak pernah punya baris `OUTLET_PRODUCT_STOCK` |
 | Stok per outlet (M10) | `OUTLET_PRODUCT_STOCK` (`merchant_id`, `outlet_id → OUTLETS`, `product_id → PRODUCTS`, `stock_current ≥ 0`; unik `(outlet_id, product_id)`). Baris belum ada = stok 0, dibuat saat pertama ditulis. `PRODUCTS.stock_current` deprecated (di-drop di migrasi lanjutan) |
+| Catatan per item (M14) | `ORDER_ITEMS.note` (`VARCHAR2(40 CHAR)`, nullable). Terisi hanya di baris `SINGLE`/`BUNDLE`, tidak di `COMPONENT` |
 | Pendukung | `NOTIFICATIONS`, `REF_BUSINESS_TYPES`, `REF_CITIES`, `REF_MDR_TARIFFS`, `REF_NOMINAL_LIMITS` |
 | Simulasi rekening & settlement (M8) | `SIM_ACCOUNTS` (FK `USERS` NASABAH), `SIM_ACCOUNT_MUTATIONS` (append-only), `SETTLEMENTS`; `MERCHANTS.settlement_account_id → SIM_ACCOUNTS` (unik), `MERCHANTS.settlement_last_run_at`, `PAYMENTS.settlement_id → SETTLEMENTS` |
 | Outlet & multi-rekening (M9, rencana) | `OUTLETS` (FK `MERCHANTS`; `code` unik, `nmid` unik, `settlement_account_id → SIM_ACCOUNTS`, `status`, `is_primary`, `settlement_last_run_at`, `version`), `OUTLET_CHANGE_HISTORY` (append-only); `NASABAH_PROFILES` (FK `USERS` NASABAH: `nik_enc/nik_hash` unik, `address`, `phone`) — data diri pindah dari `SIM_ACCOUNTS`; kolom `outlet_id` di `QRIS_STATIC` (unik), `PAYMENTS`, `ORDERS`, `SETTLEMENTS`, `STOCK_HISTORY`, `USERS` (CASHIER). Unik `SIM_ACCOUNTS.user_id`, `SIM_ACCOUNTS.nik_hash`, dan `MERCHANTS.settlement_account_id` dilepas |
@@ -460,6 +462,17 @@ Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (D
   - `03` yang melewati TTL menjadi FAILED (QR-16). Bila penyedia melunasinya setelah itu, uangnya tidak tercatat; penyedia sungguhan butuh reversal.
   - Merge dengan paket produk (M12): ✅ `createPendingQrisOrder` memakai `locked`; uji CPM dengan paket di `payments.test.js` (00 memotong stok komponen, 06 mengembalikannya).
 - **Klien (pending)**: tombol "Pindai QR pelanggan" di keranjang (fe-web, fe-mobile), kirim `requestId`, sembunyikan QR & "Batalkan" bila `payment.qrMode=CPM` dan PENDING.
+
+### M14 — Catatan per item di checkout `[C]` ✅ Backend selesai (branch `feat/catatan-item-pos`, belum dirilis)
+
+- **Tujuan**: PRD v2.8 — catatan untuk satu produk di keranjang (mis. “less sugar”), terpisah dari `orderNote`.
+- **Perubahan kontrak (aditif)**: `CartItemInput.note` dibatasi `maxLength: 40`; `OrderItem.note` hanya ada bila terisi. Klien lama tanpa catatan tidak terdampak.
+- **Migrasi aditif** `20261223120001__order_item_notes.sql`: `order_items.note`.
+- **Catatan teknis / risiko**:
+  - Catatan di-trim; string kosong disimpan `NULL`. `POST /pos/cart/validate` ikut menerima `note` (skema item sama) dan mengabaikannya.
+  - Deploy backend **sebelum** mengaktifkan `EXPO_PUBLIC_POS_ITEM_NOTES_ENABLED` di mobile: backend lama menolak `items[].note` (422).
+  - Nama migrasi lebih lama daripada `20261224100001`, sehingga `npm run migrate:down` tidak membatalkannya lebih dulu (rollback mengambil nama terbesar). Rollback manual: drop kolom `order_items.note` dan hapus barisnya di `schema_migrations`.
+- **Klien**: mobile sudah siap di balik flag di atas. Uji dari APK staging setelah deploy.
 
 ---
 

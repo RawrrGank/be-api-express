@@ -745,6 +745,48 @@ describe('M4 POS (integrasi)', { skip: !infraReady && 'Oracle/Redis tidak tersed
     assert.equal(otherReceipt.status, 404, 'kasir lain tidak boleh lihat struk bukan miliknya');
   });
 
+  it('catatan per item: tersimpan di checkout tunai, QRIS, detail, dan struk; >40 karakter 422', async () => {
+    const { owner, category } = await ownerWithPos();
+    const kopi = await addProductWithStock(owner, category.id, 10, { sellPrice: 10_000 });
+    const roti = await addProductWithStock(owner, category.id, 10, { sellPrice: 10_000 });
+    const byProduct = (order, id) => order.items.find((i) => i.productId === id);
+
+    const cash = await api(owner.token).post('/pos/orders/checkout/cash').send({
+      items: [{ productId: kopi.id, quantity: 1, note: '  less sugar  ' }, { productId: roti.id, quantity: 1 }],
+      cashReceived: 50_000,
+    });
+    assert.equal(cash.status, 201, JSON.stringify(cash.body));
+    const detail = await api(owner.token).get(`/pos/orders/${cash.body.data.id}`);
+    const receipt = await api(owner.token).get(`/pos/orders/${cash.body.data.id}/receipt`);
+    for (const res of [cash, detail, receipt]) {
+      assert.equal(byProduct(res.body.data, kopi.id).note, 'less sugar');
+      assert.equal('note' in byProduct(res.body.data, roti.id), false, 'item tanpa catatan tidak punya field note');
+    }
+
+    const qris = await api(owner.token).post('/pos/orders/checkout/qris').send({ items: [{ productId: kopi.id, quantity: 1, note: 'catatan qris' }] });
+    assert.equal(qris.status, 201, JSON.stringify(qris.body));
+    assert.equal(byProduct(qris.body.data, kopi.id).note, 'catatan qris');
+
+    const blank = await api(owner.token).post('/pos/orders/checkout/cash').send({
+      items: [{ productId: kopi.id, quantity: 1, note: '   ' }], cashReceived: 10_000,
+    });
+    assert.equal(blank.status, 201, JSON.stringify(blank.body));
+    assert.equal('note' in blank.body.data.items[0], false);
+
+    // Batas kolom dihitung per karakter (CHAR), jadi 40 karakter multibyte tetap muat.
+    const wide = 'é'.repeat(40);
+    const max = await api(owner.token).post('/pos/orders/checkout/cash').send({
+      items: [{ productId: kopi.id, quantity: 1, note: wide }], cashReceived: 10_000,
+    });
+    assert.equal(max.status, 201, JSON.stringify(max.body));
+    assert.equal(max.body.data.items[0].note, wide);
+
+    const tooLong = await api(owner.token).post('/pos/orders/checkout/cash').send({
+      items: [{ productId: kopi.id, quantity: 1, note: 'a'.repeat(41) }], cashReceived: 10_000,
+    });
+    assert.equal(tooLong.status, 422, JSON.stringify(tooLong.body));
+  });
+
   it('laporan penjualan dan per kasir: nilai terhitung benar, default hari ini, kasir tidak ditemukan → array kosong', async () => {
     const { owner, category } = await ownerWithPos();
     const cashier = await createCashier(owner);

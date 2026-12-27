@@ -66,6 +66,8 @@ Linter Apidog (Spectral `spectral:oas`) juga mewajibkan: `description` di setiap
       `productBreakdown[]` di `SalesReport`, `bundlesCopied`/`bundlesSkipped` di `CopyCatalogResult`, kode galat
       `PRODUCT_USED_IN_BUNDLE`. Semua aditif; kode backend menyusul.
 
+- [x] B8 — Catatan per item (M14, PRD v2.8): `CartItemInput.note` (`maxLength: 40`) dan `OrderItem.note`. Aditif.
+
 > `.redocly.lint-ignore.yaml` meng-grandfather 2 peringatan: `operation-4xx-response` pada `/health`
 > (health check memang tak punya respons 4xx) dan `no-ambiguous-paths` pada `/outlets/changes/{changeId}`
 > (segmen literal berbeda dengan `/outlets/{outletId}/history`, jadi routing tetap tak ambigu).

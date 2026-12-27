@@ -977,7 +977,7 @@ const buildOrderItems = (items, productMap, componentsByBundle) =>
     const id = randomUUID();
     if (!isBundle(p)) {
       return [{ id, productId: item.productId, name: p.name, sellPrice: p.sellPrice, costPrice: p.costPrice ?? null,
-        quantity: item.quantity, unit: p.unit, lineTotal, itemType: 'SINGLE' }];
+        quantity: item.quantity, unit: p.unit, lineTotal, itemType: 'SINGLE', note: item.note || null }];
     }
     const components = componentsByBundle.get(item.productId).map((c) => {
       const component = productMap.get(c.componentId);
@@ -989,7 +989,7 @@ const buildOrderItems = (items, productMap, componentsByBundle) =>
     );
     return [
       { id, productId: item.productId, name: p.name, sellPrice: p.sellPrice, costPrice: null,
-        quantity: item.quantity, unit: p.unit, lineTotal, itemType: 'BUNDLE' },
+        quantity: item.quantity, unit: p.unit, lineTotal, itemType: 'BUNDLE', note: item.note || null },
       ...components.map(({ component, quantity }, i) => ({
         id: randomUUID(), productId: component.id, name: component.name, sellPrice: component.sellPrice,
         costPrice: component.costPrice ?? null, quantity, unit: component.unit, lineTotal: allocation[i],

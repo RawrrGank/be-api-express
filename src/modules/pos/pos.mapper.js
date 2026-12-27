@@ -157,6 +157,7 @@ const toOrderItems = (items) => {
       return {
         ...toOrderLine(item),
         productType: bundle ? 'BUNDLE' : 'SINGLE',
+        ...(item.note ? { note: item.note } : {}),
         components: bundle
           ? (byParent.get(item.id) ?? [])
             .sort((a, b) => a.name.localeCompare(b.name, 'id'))

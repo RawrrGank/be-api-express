@@ -146,6 +146,8 @@ export const MAX_CSV_BYTES = 5 * 1024 * 1024;
 const cartItemInput = z.strictObject({
   productId: uuid,
   quantity: z.number().int().min(1),
+  // Catatan per item (mis. "less sugar"); berbeda dari orderNote yang untuk seluruh pesanan.
+  note: z.string().trim().max(40).optional(),
 });
 
 const discountInput = z.strictObject({

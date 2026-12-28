@@ -11,6 +11,8 @@ export const OrderSource = values('POS');
 export const PaymentSource = values('STATIC_QRIS', 'TERIMA_PEMBAYARAN', 'POS');
 export const PaymentMethod = values('CASH', 'QRIS');
 export const PaymentStatus = values('PENDING', 'SUCCESS', 'EXPIRED', 'CANCELLED', 'NEEDS_REVIEW', 'FAILED');
+// Sebab pembayaran NEEDS_REVIEW (QR-03/13/14, BC-16).
+export const PaymentReviewReason = values('LATE', 'AMOUNT_MISMATCH', 'DOUBLE_PAYMENT');
 // Mode QRIS: MPM (merchant menampilkan QR) atau CPM (merchant memindai QR pelanggan, QR-16).
 export const QrMode = values('MPM', 'CPM');
 export const StockMovementType = values('IN', 'SALE', 'ADJUSTMENT', 'RELEASE', 'REFUND');
@@ -28,6 +30,7 @@ export const NotificationType = values(
   'APPLICATION_APPROVED',
   'APPLICATION_REJECTED',
   'PAYMENT_RECEIVED',
+  'PAYMENT_NEEDS_REVIEW',
   'LOW_STOCK',
   'SETTLEMENT_SUCCESS',
   'OUTLET_CHANGED',

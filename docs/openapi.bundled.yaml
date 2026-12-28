@@ -7889,6 +7889,13 @@ components:
         netAmount:
           type: integer
           description: Nominal dikurangi MDR.
+    PaymentReviewReason:
+      type: string
+      description: Sebab pembayaran NEEDS_REVIEW. LATE = dibayar setelah QR kedaluwarsa atau dibatalkan (QR-03/14); AMOUNT_MISMATCH = nominal berbeda dengan tagihan (QR-13); DOUBLE_PAYMENT = pembayaran kedua untuk QR sekali pakai (BC-16).
+      enum:
+        - LATE
+        - AMOUNT_MISMATCH
+        - DOUBLE_PAYMENT
     Payment:
       type: object
       required:
@@ -7957,6 +7964,17 @@ components:
           description: Settlement yang mencakup pembayaran ini; null = belum dicairkan (STL-02).
         outlet:
           $ref: '#/components/schemas/OutletRef'
+        relatedPaymentId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+          description: Pembayaran asal; hanya terisi bila status=NEEDS_REVIEW (QR-13/14).
+        reviewReason:
+          description: Hanya terisi bila status=NEEDS_REVIEW.
+          oneOf:
+            - $ref: '#/components/schemas/PaymentReviewReason'
+            - type: 'null'
     PaymentListItem:
       type: object
       required:
@@ -7982,6 +8000,17 @@ components:
           format: date-time
         outlet:
           $ref: '#/components/schemas/OutletRef'
+        relatedPaymentId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+          description: Pembayaran asal; hanya terisi bila status=NEEDS_REVIEW (QR-13/14).
+        reviewReason:
+          description: Hanya terisi bila status=NEEDS_REVIEW.
+          oneOf:
+            - $ref: '#/components/schemas/PaymentReviewReason'
+            - type: 'null'
     InquiryResult:
       type: object
       required:
@@ -9381,7 +9410,7 @@ components:
           type: integer
     NotificationType:
       type: string
-      description: Jenis notifikasi (NOTIF-01/03, PRD-06).
+      description: Jenis notifikasi (NOTIF-01/03/08, PRD-06).
       enum:
         - APPLICATION_SUBMITTED
         - APPLICATION_IN_REVIEW
@@ -9389,6 +9418,7 @@ components:
         - APPLICATION_APPROVED
         - APPLICATION_REJECTED
         - PAYMENT_RECEIVED
+        - PAYMENT_NEEDS_REVIEW
         - LOW_STOCK
         - SETTLEMENT_SUCCESS
         - OUTLET_CHANGED

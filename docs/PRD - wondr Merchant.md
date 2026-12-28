@@ -20,6 +20,8 @@ PRD v2 hanya memuat kebutuhan fungsional (FR) dan business constraint untuk apli
 
 **Pembaruan 27 Des 2026 (v2.8):** kasir bisa menulis **catatan per item** di keranjang (mis. “less sugar” pada satu produk), terpisah dari catatan per pesanan. Catatan tersimpan di order dan tampil di detail order serta struk. Lihat revisi pada POS-02, POS-06, dan POS-07. Requirement yang direvisi ditandai *(v2.8)*.
 
+**Pembaruan 28 Des 2026 (v2.9):** perbaikan dari temuan QA mobile. Pembayaran yang perlu ditinjau kini mencatat outlet, sebab, dan pembayaran asalnya, dan memicu notifikasi ke OWNER. Lihat NOTIF-08 dan revisi pada QR-10, QR-11, QR-13, dan QR-14. Requirement yang direvisi ditandai *(v2.9)*.
+
 Prioritas memakai MoSCoW: **M** = inti, produk tidak berfungsi tanpanya; **S** = penting, tetapi produk tetap berfungsi tanpanya; **C** = nilai tambah.
 
 ## 1. Ruang lingkup
@@ -152,8 +154,8 @@ KYC memeriksa identitas pemilik, sedangkan KYB memeriksa usahanya. Keduanya diis
 
 | ID | Kebutuhan | Prioritas | Kriteria penerimaan |
 | --- | --- | --- | --- |
-| QR-10 | Daftar mutasi pembayaran *(v2.2)* | M | Daftar pembayaran QRIS masuk milik merchant dengan filter outlet (OUT-09), tanggal, sumber (QRIS statis, Terima Pembayaran, POS), dan status; setiap baris menampilkan nama outlet; paginasi 20 item; hanya OWNER; secara default hanya menampilkan pembayaran SUCCESS, sedangkan status PENDING, EXPIRED, CANCELLED, dan NEEDS\_REVIEW tersedia lewat filter |
-| QR-11 | Detail pembayaran *(v2.2)* | M | Menampilkan outlet dan NMID-nya, nominal, waktu, nomor referensi penyedia (referenceNo), nomor referensi tagihan (partnerReferenceNo) untuk QRIS dinamis, sumber, status, dan nomor order jika sumbernya POS |
+| QR-10 | Daftar mutasi pembayaran *(v2.2)* | M | Daftar pembayaran QRIS masuk milik merchant dengan filter outlet (OUT-09), tanggal, sumber (QRIS statis, Terima Pembayaran, POS), dan status; setiap baris menampilkan nama outlet; paginasi 20 item; hanya OWNER; secara default hanya menampilkan pembayaran SUCCESS, sedangkan status PENDING, EXPIRED, CANCELLED, dan NEEDS\_REVIEW tersedia lewat filter; baris NEEDS\_REVIEW menyebut sebab dan pembayaran asalnya *(v2.9)* |
+| QR-11 | Detail pembayaran *(v2.2)* | M | Menampilkan outlet dan NMID-nya, nominal, waktu, nomor referensi penyedia (referenceNo), nomor referensi tagihan (partnerReferenceNo) untuk QRIS dinamis, sumber, status, dan nomor order jika sumbernya POS; untuk NEEDS\_REVIEW juga sebab dan pembayaran asalnya *(v2.9)* |
 
 ### 3.5 Notifikasi
 
@@ -165,6 +167,7 @@ KYC memeriksa identitas pemilik, sedangkan KYB memeriksa usahanya. Keduanya diis
 | NOTIF-04 | Pusat notifikasi | S | Daftar notifikasi di mobile dan web dengan tanda sudah/belum dibaca dan aksi tandai semua dibaca |
 | NOTIF-06 | Laporan settlement berhasil *(v2.2)* | M | Setiap jadwal settlement (STL-01) yang menghasilkan minimal satu settlement berhasil (STL-02) mengirim **satu** email laporan ke email OWNER dan **satu** notifikasi in-app SETTLEMENT\_SUCCESS per merchant, berisi rincian per outlet: nama outlet, periode, jumlah transaksi, total bruto, total MDR, dana bersih, rekening tujuan termasking, dan waktu pencairan, ditambah total semua outlet; pengiriman email lewat penyedia email transaksional (Brevo) dan kegagalannya tidak membatalkan settlement |
 | NOTIF-07 | Email OTP dan pemberitahuan perubahan outlet | M | OTP perubahan outlet (OUT-07) dikirim ke email OWNER dengan ringkasan perubahan yang diminta (mis. “Ganti rekening outlet Kopi Senja Tebet ke ••8812”). Setelah perubahan diterapkan, OWNER menerima email pemberitahuan dan notifikasi in-app OUTLET\_CHANGED berisi jenis perubahan, outlet, dan waktu; rekening hanya ditampilkan termasking (BC-32) |
+| NOTIF-08 | Notifikasi pembayaran perlu ditinjau *(v2.9)* | M | Setiap pembayaran yang dicatat NEEDS\_REVIEW (dibayar setelah QR berakhir, nominal berbeda, atau pembayaran kedua untuk QR yang sama) mengirim notifikasi in-app PAYMENT\_NEEDS\_REVIEW ke OWNER berisi nominal, nama outlet, dan sebabnya; ketuk notifikasi membuka detail pembayaran |
 | NOTIF-05 | Pengiriman asinkron dengan retry | M | Dikirim lewat queue; yang gagal dicoba ulang maksimal 3 kali tanpa memperlambat respons API |
 
 Daftar kejadian yang memicu notifikasi:
@@ -174,6 +177,7 @@ Daftar kejadian yang memicu notifikasi:
 | Status pengajuan berubah (NOTIF-01) | OWNER | In-app, email, push | Setiap perubahan status |
 | Pembayaran QRIS berhasil dari QRIS statis, Terima Pembayaran, atau checkout POS (NOTIF-03) | OWNER | Push, in-app | Setiap pembayaran |
 | Pembayaran checkout QRIS berhasil (NOTIF-03) | Pengguna yang membuka layar checkout | Layar mode Kasir | Setiap order QRIS |
+| Pembayaran perlu ditinjau (NOTIF-08) *(v2.9)* | OWNER | In-app, menyebut nama outlet | Setiap pembayaran berstatus NEEDS\_REVIEW |
 | Stok menipis (PRD-06) *(v2.3)* | OWNER | In-app, menyebut nama outlet | Sekali setiap kali stok suatu outlet turun melewati batas |
 | Settlement berhasil (NOTIF-06) | OWNER | In-app, email | Satu ringkasan per jadwal settlement untuk semua outlet (maks. 5 kali sehari) |
 | OTP perubahan outlet (OUT-07, NOTIF-07) | OWNER | Email | Setiap permintaan tambah, ubah, ganti rekening, nonaktifkan, atau aktifkan outlet |
@@ -278,10 +282,10 @@ Callback pembayaran datang dari penyedia pembayaran QRIS. Pada final project, pe
 | ID | Kebutuhan | Prioritas | Kriteria penerimaan |
 | --- | --- | --- | --- |
 | QR-05 | Webhook callback pembayaran | M | Callback mengikuti SNAP Bank Indonesia dalam dua langkah: (1) penyedia meminta access token B2B ke endpoint /access-token/b2b dengan tanda tangan SHA256withRSA atas clientId\|X-TIMESTAMP, dan token berlaku 15 menit; (2) penyedia mengirim notifikasi dengan header Authorization (Bearer token), X-TIMESTAMP, X-SIGNATURE, dan X-EXTERNAL-ID. X-SIGNATURE adalah HMAC-SHA512 dengan clientSecret atas HTTPMethod:path:accessToken:hex(SHA-256(body yang di-minify)):X-TIMESTAMP. Callback dengan token atau tanda tangan tidak valid ditolak. Idempotensi memakai X-EXTERNAL-ID, sehingga callback ganda tidak diproses ulang dan mendapat respons yang sama dengan yang pertama. Body memuat originalReferenceNo (referenceNo penyedia), originalPartnerReferenceNo (partnerReferenceNo, kosong untuk QRIS statis), latestTransactionStatus, transactionStatusDesc, amount (value dengan dua desimal dan currency IDR), serta additionalInfo berisi issuerName, issuerRrn, dan nmid (wajib untuk QRIS statis); nominal disimpan sebagai rupiah bilangan bulat (BC-15). Respons memakai responseCode SNAP: callback terlambat (QR-14), beda nominal (QR-13), gagal (QR-15), dan duplikat dijawab 2005200 setelah dicatat; 4005201 atau 4005202 hanya untuk format atau field wajib yang salah; 401 untuk token atau tanda tangan tidak valid; 5005200 atau 5005201 hanya untuk kegagalan internal agar penyedia mengirim ulang |
-| QR-13 | Pencocokan callback QRIS dinamis | M | Nominal di callback harus sama dengan nominal transaksi; callback dengan referensi tidak dikenal atau nominal berbeda tidak mengubah transaksi dan dicatat di log; callback dengan nominal berbeda untuk referensi yang dikenal juga tampil di mutasi OWNER dengan status NEEDS\_REVIEW |
+| QR-13 | Pencocokan callback QRIS dinamis | M | Nominal di callback harus sama dengan nominal transaksi; callback dengan referensi tidak dikenal atau nominal berbeda tidak mengubah transaksi dan dicatat di log; callback dengan nominal berbeda untuk referensi yang dikenal juga tampil di mutasi OWNER dengan status NEEDS\_REVIEW, tercatat di outlet transaksi asal, dan memicu notifikasi ke OWNER (NOTIF-08) *(v2.9)* |
 | QR-07 | Pembayaran ke QRIS statis *(v2.2)* | M | Callback valid dengan nominal bebas langsung tercatat SUCCESS di mutasi sebagai pembayaran tanpa order (sumber QRIS statis) pada **outlet** pemilik NMID di `additionalInfo.nmid`, dan memicu notifikasi ke OWNER. Pembayaran ke QRIS statis outlet nonaktif tetap dicatat SUCCESS dan ikut settlement (BC-50) |
 | QR-06 | Kedaluwarsa transaksi | M | Job terjadwal setiap menit memproses QRIS dinamis berstatus PENDING yang sudah melewati validityPeriod: sistem melakukan satu kali inquiry ke penyedia, lalu mengubahnya ke SUCCESS jika hasilnya 00 dengan paidTime tidak melewati validityPeriod, atau ke EXPIRED jika tidak; untuk order POS yang EXPIRED, stok yang direservasi dilepas |
-| QR-14 | Callback untuk transaksi yang sudah berakhir | S | Callback untuk transaksi EXPIRED atau CANCELLED tidak mengubah status maupun stok, dan dicatat sebagai pembayaran terlambat dan tampil di mutasi OWNER dengan status NEEDS\_REVIEW |
+| QR-14 | Callback untuk transaksi yang sudah berakhir | S | Callback untuk transaksi EXPIRED atau CANCELLED tidak mengubah status maupun stok, dan dicatat sebagai pembayaran terlambat dan tampil di mutasi OWNER dengan status NEEDS\_REVIEW, tercatat di outlet transaksi asal, dan memicu notifikasi ke OWNER (NOTIF-08) *(v2.9)* |
 | QR-15 | Callback pembayaran gagal | M | Callback berstatus gagal tidak mengubah status transaksi maupun stok; transaksi tetap PENDING sampai ada callback sukses atau kedaluwarsa (QR-06). Callback gagal dicatat di log dan tidak dihitung sebagai callback ganda menurut QR-05, sehingga callback sukses berikutnya dengan referensi yang sama tetap diproses. Untuk QRIS statis, callback gagal hanya dicatat di log |
 
 ### 3.14 Simulasi rekening wondr dan settlement

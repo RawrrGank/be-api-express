@@ -178,6 +178,13 @@ PaymentStatus:
     dashboard/analitik/mutasi default.
   enum: [PENDING, SUCCESS, EXPIRED, CANCELLED, NEEDS_REVIEW, FAILED]
 
+PaymentReviewReason:
+  type: string
+  description: >-
+    Sebab pembayaran NEEDS_REVIEW. LATE = dibayar setelah QR kedaluwarsa atau dibatalkan (QR-03/14); AMOUNT_MISMATCH =
+    nominal berbeda dengan tagihan (QR-13); DOUBLE_PAYMENT = pembayaran kedua untuk QR sekali pakai (BC-16).
+  enum: [LATE, AMOUNT_MISMATCH, DOUBLE_PAYMENT]
+
 QrMode:
   type: string
   description: 'Mode QRIS: MPM (merchant menampilkan QR) atau CPM (merchant memindai QR pelanggan, QR-16).'
@@ -207,7 +214,7 @@ OtpPurpose:
 
 NotificationType:
   type: string
-  description: Jenis notifikasi (NOTIF-01/03, PRD-06).
+  description: Jenis notifikasi (NOTIF-01/03/08, PRD-06).
   enum:
     - APPLICATION_SUBMITTED
     - APPLICATION_IN_REVIEW
@@ -215,6 +222,7 @@ NotificationType:
     - APPLICATION_APPROVED
     - APPLICATION_REJECTED
     - PAYMENT_RECEIVED
+    - PAYMENT_NEEDS_REVIEW
     - LOW_STOCK
     - SETTLEMENT_SUCCESS
     - OUTLET_CHANGED
@@ -875,6 +883,12 @@ Payment:
     completedAt: { type: [string, 'null'], format: date-time }
     settlementId: { type: [string, 'null'], format: uuid, description: 'Settlement yang mencakup pembayaran ini; null = belum dicairkan (STL-02).' }
     outlet: { $ref: '#/OutletRef' }
+    relatedPaymentId: { type: [string, 'null'], format: uuid, description: 'Pembayaran asal; hanya terisi bila status=NEEDS_REVIEW (QR-13/14).' }
+    reviewReason:
+      description: Hanya terisi bila status=NEEDS_REVIEW.
+      oneOf:
+        - $ref: '#/PaymentReviewReason'
+        - type: 'null'
 
 PaymentListItem:
   type: object
@@ -887,6 +901,12 @@ PaymentListItem:
     status: { $ref: '#/PaymentStatus' }
     createdAt: { type: string, format: date-time }
     outlet: { $ref: '#/OutletRef' }
+    relatedPaymentId: { type: [string, 'null'], format: uuid, description: 'Pembayaran asal; hanya terisi bila status=NEEDS_REVIEW (QR-13/14).' }
+    reviewReason:
+      description: Hanya terisi bila status=NEEDS_REVIEW.
+      oneOf:
+        - $ref: '#/PaymentReviewReason'
+        - type: 'null'
 
 InquiryResult:
   type: object

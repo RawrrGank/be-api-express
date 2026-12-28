@@ -1,4 +1,6 @@
+import { PaymentStatus } from '../../constants/enums.js';
 import { toJakartaIso } from '../../utils/datetime.js';
+import { reviewReasonOf } from './payments.constants.js';
 
 const iso = (v) => (v ? toJakartaIso(v) : null);
 
@@ -8,6 +10,15 @@ const outletRef = (p) => (p.outletId ? { id: p.outletId, code: p.outletCode, nam
 /** components.schemas.MdrEstimate (hanya pembayaran QRIS). */
 const toMdr = (mdr) =>
   mdr ? { tariffPercent: Number(mdr.ratePercent), mdrAmount: mdr.mdrAmount, netAmount: mdr.netAmount } : undefined;
+
+/** Pembayaran asal & sebab, hanya untuk NEEDS_REVIEW (QR-13/14). */
+const reviewFields = (p) => {
+  const review = p.status === PaymentStatus.NEEDS_REVIEW;
+  return {
+    relatedPaymentId: review ? (p.relatedPaymentId ?? null) : null,
+    reviewReason: review ? reviewReasonOf(p.notes) : null,
+  };
+};
 
 /** components.schemas.Payment */
 export const toPayment = (p, mdr = null) => ({
@@ -28,6 +39,7 @@ export const toPayment = (p, mdr = null) => ({
   createdAt: iso(p.createdAt),
   completedAt: iso(p.completedAt),
   settlementId: p.settlementId ?? null,
+  ...reviewFields(p),
 });
 
 /** components.schemas.PaymentListItem */
@@ -39,6 +51,7 @@ export const toPaymentListItem = (p) => ({
   status: p.status,
   outlet: outletRef(p),
   createdAt: iso(p.createdAt),
+  ...reviewFields(p),
 });
 
 /** components.schemas.DynamicQris */

@@ -1,6 +1,7 @@
 // Uji integrasi M3 — QRIS, Payments, Webhook SNAP, job kedaluwarsa (Oracle + Redis nyata).
 // Penyedia QRIS (simulator) diperankan server HTTP lokal yang jawabannya bisa diatur per uji.
 import { generateKeyPairSync, randomInt, randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 
 const { publicKey, privateKey } = generateKeyPairSync('rsa', {
@@ -51,6 +52,8 @@ const { withTransaction } = await import('../../src/lib/oracle.js');
 const paymentsService = await import('../../src/modules/payments/payments.service.js');
 const { paymentEvents } = await import('../../src/lib/payment-events.js');
 
+const { parseMigration } = await import('../../scripts/migrate.js');
+
 const infraReady = await initInfra('payments.integration');
 if (!infraReady) providerServer.close();
 const createdUserIds = new Set();
@@ -96,6 +99,31 @@ const createDynamic = async (owner, amount = 10000) => {
 
 const paymentRow = async (id) =>
   (await query('SELECT status, amount, reference_no, mdr_amount, related_payment_id FROM payments WHERE id = :id', { id })).rows[0];
+
+/** Satu-satunya pembayaran NEEDS_REVIEW milik owner di outletnya: daftar (terfilter outlet), detail, dan notifikasi (K1). */
+const assertReview = async (owner, { relatedPaymentId, reviewReason, amount }) => {
+  const list = await api(owner.token).get(`/payments?status=NEEDS_REVIEW&outletId=${owner.outletId}`);
+  assert.equal(list.status, 200, JSON.stringify(list.body));
+  assert.equal(list.body.data.length, 1, 'tampil saat outletnya dipilih');
+  const [item] = list.body.data;
+  const detail = (await api(owner.token).get(`/payments/${item.id}`)).body.data;
+  for (const p of [item, detail]) {
+    assert.deepEqual([p.amount, p.outlet?.id, p.relatedPaymentId, p.reviewReason], [amount, owner.outletId, relatedPaymentId, reviewReason]);
+  }
+  assert.equal(detail.orderId, null);
+
+  // Penerima event berjalan setelah respons → polling singkat.
+  let notif;
+  for (let i = 0; i < 20 && !notif; i += 1) {
+    notif = (await api(owner.token).get('/notifications')).body.data.find((n) => n.type === 'PAYMENT_NEEDS_REVIEW');
+    if (!notif) await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.ok(notif, 'OWNER diberi tahu');
+  assert.equal(notif.link, `/payments/${item.id}`);
+  assert.match(notif.body, /di outlet Warung Budi/);
+  assert.ok(notif.body.includes(`Rp ${amount.toLocaleString('id-ID')}`), notif.body);
+  return item;
+};
 
 const expireNow = (id) =>
   query(`UPDATE payments SET validity_period = SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '1' SECOND WHERE id = :id`, { id });
@@ -718,10 +746,35 @@ describe('M3 Pembayaran & QRIS (integrasi)', { skip: !infraReady && 'Oracle/Redi
       assert.equal(res.body.responseCode, '2005200');
       assert.equal((await paymentRow(qr.paymentId)).STATUS, 'PENDING');
 
-      const review = await api(owner.token).get('/payments?status=NEEDS_REVIEW');
-      const item = review.body.data.find((p) => p.amount === 9000);
-      assert.ok(item, 'NEEDS_REVIEW tampil');
-      assert.equal((await paymentRow(item.id)).RELATED_PAYMENT_ID, qr.paymentId);
+      await assertReview(owner, { relatedPaymentId: qr.paymentId, reviewReason: 'AMOUNT_MISMATCH', amount: 9000 });
+      const original = (await api(owner.token).get(`/payments/${qr.paymentId}`)).body.data;
+      assert.deepEqual([original.relatedPaymentId, original.reviewReason], [null, null]);
+    });
+
+    it('pembayaran kedua untuk QR yang sudah lunas (BC-16) → tetap SUCCESS + NEEDS_REVIEW', async () => {
+      const owner = await merchantOwner();
+      const qr = await createDynamic(owner, 12000);
+      await notify(dynamicCallback(qr));
+      await notify(dynamicCallback(qr));
+      assert.equal((await paymentRow(qr.paymentId)).STATUS, 'SUCCESS');
+      await assertReview(owner, { relatedPaymentId: qr.paymentId, reviewReason: 'DOUBLE_PAYMENT', amount: 12000 });
+    });
+
+    it('migrasi outlet NEEDS_REVIEW: down mengosongkan, up mengisi lagi dari pembayaran asal', async () => {
+      const owner = await merchantOwner();
+      const qr = await createDynamic(owner, 10000);
+      await notify(dynamicCallback(qr, { amount: 9000 }));
+      const [item] = (await api(owner.token).get('/payments?status=NEEDS_REVIEW')).body.data;
+      const sql = parseMigration(await readFile('migrations/20261228100001__review_payment_outlet.sql', 'utf8'));
+      const rollback = new Error('rollback');
+      await assert.rejects(withTransaction(async (conn) => {
+        const outletOf = async (id) => (await conn.execute('SELECT outlet_id FROM payments WHERE id = :id', { id })).rows[0].OUTLET_ID;
+        for (const stmt of sql.down) await conn.execute(stmt);
+        assert.deepEqual([await outletOf(item.id), await outletOf(qr.paymentId)], [null, owner.outletId]);
+        for (const stmt of sql.up) await conn.execute(stmt);
+        assert.equal(await outletOf(item.id), owner.outletId);
+        throw rollback; // jangan ubah data lain di DB dev bersama
+      }), rollback);
     });
 
     it('status gagal (QR-15) tidak mengubah apa pun dan tidak dihitung duplikat', async () => {
@@ -741,8 +794,7 @@ describe('M3 Pembayaran & QRIS (integrasi)', { skip: !infraReady && 'Oracle/Redi
       await api(owner.token).post(`/payments/${qr.paymentId}/cancel`);
       assert.equal((await notify(dynamicCallback(qr))).body.responseCode, '2005200');
       assert.equal((await paymentRow(qr.paymentId)).STATUS, 'CANCELLED');
-      const review = await api(owner.token).get('/payments?status=NEEDS_REVIEW');
-      assert.ok(review.body.data.some((p) => p.amount === 15000));
+      await assertReview(owner, { relatedPaymentId: qr.paymentId, reviewReason: 'LATE', amount: 15000 });
     });
 
     it('callback setelah validityPeriod (QR-03): inquiry lunas tepat waktu → SUCCESS; terlambat → NEEDS_REVIEW', async () => {
@@ -900,8 +952,7 @@ describe('M3 Pembayaran & QRIS (integrasi)', { skip: !infraReady && 'Oracle/Redi
       provider.referenceNo = providerRef();
       assert.equal(await paymentsService.expireOne(qr.paymentId), 'EXPIRED');
       assert.equal((await paymentRow(qr.paymentId)).STATUS, 'EXPIRED');
-      const review = await api(owner.token).get('/payments?status=NEEDS_REVIEW');
-      assert.deepEqual(review.body.data.map((p) => p.amount), [1000]);
+      await assertReview(owner, { relatedPaymentId: qr.paymentId, reviewReason: 'AMOUNT_MISMATCH', amount: 1000 });
     });
 
     it('penyedia tidak terjangkau → tetap EXPIRED (callback berikutnya jadi NEEDS_REVIEW)', async () => {

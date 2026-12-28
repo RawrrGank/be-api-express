@@ -139,6 +139,7 @@ const processDynamic = async (conn, n, lateInquiry) => {
   const review = (reason) =>
     payments.recordNeedsReview(conn, {
       merchantId: payment.merchantId,
+      outletId: payment.outletId,
       source: payment.source,
       relatedPaymentId: payment.id,
       amount: n.amount,

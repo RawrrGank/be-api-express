@@ -2,6 +2,7 @@
 //
 // Membuat (dalam satu transaksi, semua ID berawalan 5eedda7a- agar bisa dihapus lagi):
 //   - opsional outlet tambahan (--outlets N): kode <merchant>-NN, NMID, QRIS statis, riwayat CREATE, rekening pencairan
+//   - mode POS: kasir per outlet sampai --cashiers (default 2), shift pagi/siang; owner sesekali ikut melayani
 //   - per outlet: kategori & ±35 produk warung kopi/makan + foto produk (diunggah ke storage produk), harga jual + HPP,
 //     sebagian stok terbatas, beberapa stok menipis; outlet tambahan punya variasi menu, harga & keramaian
 //   - riwayat order POS harian (CASH & QRIS; PAID / EXPIRED / CANCELLED / REFUNDED, diskon, kembalian)
@@ -20,6 +21,8 @@
 //   npm run seed:pos                                          # merchant default, 1 Okt 2026 s.d. sekarang
 //   npm run seed:pos -- --months 3 --outlets 2                # 3 bulan ke belakang, outlet utama + 2 outlet baru
 //   npm run seed:pos -- --months 3 --no-images                # tanpa unggah foto produk
+//   npm run seed:pos -- --months 3 --cashiers 3               # min. 3 kasir per outlet (default 2; 0 = pakai yang ada)
+//   npm run seed:pos -- --months 3 --cashier-password Rahasia123   # password login kasir baru (default kasir12345)
 //   npm run seed:qris -- --months 3                           # QRIS statis saja (= --only static-qris)
 //   npm run seed:qris -- --months 3 --static-per-day 20-50 --outlets 1
 //   npm run seed:pos -- --dry-run                             # hitung & tampilkan ringkasan tanpa menulis DB/storage
@@ -34,6 +37,7 @@ import { env } from '../src/config/env.js';
 import { closeOraclePool, initOraclePool, query, withTransaction } from '../src/lib/oracle.js';
 import { deleteFile, putFile } from '../src/lib/storage.js';
 import { computeMdr } from '../src/modules/payments/payments.constants.js';
+import { hashPassword } from '../src/utils/password.js';
 import { buildStaticEmv } from '../src/utils/qris.js';
 import { maskEncrypted } from '../src/utils/sensitive.js';
 
@@ -49,6 +53,8 @@ const { values: args } = parseArgs({
     outlets: { type: 'string', default: '0' }, // jumlah outlet tambahan yang dibuat
     'static-per-day': { type: 'string' }, // "N" atau "MIN-MAX" transaksi QRIS statis per outlet per hari
     images: { type: 'boolean', default: true },
+    cashiers: { type: 'string', default: '2' }, // minimal kasir aktif per outlet (mode POS); kekurangan dibuat seeder
+    'cashier-password': { type: 'string', default: 'kasir12345' },
     reset: { type: 'boolean', default: false },
     'reset-only': { type: 'boolean', default: false },
     'dry-run': { type: 'boolean', default: false },
@@ -76,6 +82,12 @@ const POS = MODE === 'pos';
 const extraOutlets = Number(args.outlets);
 if (!Number.isInteger(extraOutlets) || extraOutlets < 0 || extraOutlets > MAX_OUTLETS - 1) {
   fail(`--outlets harus bilangan 0–${MAX_OUTLETS - 1}`);
+}
+
+const minCashiers = Number(args.cashiers);
+if (!Number.isInteger(minCashiers) || minCashiers < 0 || minCashiers > 6) fail('--cashiers harus bilangan 0–6');
+if (!/^(?=.*[A-Za-z])(?=.*[0-9]).{8,128}$/.test(args['cashier-password'])) {
+  fail('--cashier-password minimal 8 karakter, berisi huruf dan angka');
 }
 
 const endAt = args.to ? new Date(args.to) : new Date(Date.now() - 5 * MIN_MS);
@@ -209,6 +221,21 @@ const REFUND_REASONS = ['Pesanan salah input', 'Pelanggan batal, produk belum di
 const ORDER_NOTES = ['Meja 2', 'Meja 5', 'Take away', 'Less sugar', 'Tidak pedas', 'Pedas level 3', 'Bungkus terpisah', 'Es dikit'];
 const STATIC_NOTES = [null, null, null, 'Bayar utang kemarin', 'Titip bayar', 'Pesanan katering'];
 
+// Nama kasir seed (dipakai berurutan lintas outlet agar tiap kasir unik).
+const CASHIER_NAMES = ['Rina Marlina', 'Dimas Saputra', 'Sari Wulandari', 'Bayu Pratama', 'Putri Ayu', 'Agus Setiawan',
+  'Wulan Sari', 'Fajar Nugroho', 'Nita Anggraini', 'Yoga Permana', 'Dewi Lestari', 'Rizky Ramadhan', 'Intan Permata',
+  'Hendra Wijaya', 'Mega Puspita', 'Andi Kurniawan', 'Lia Amelia', 'Taufik Hidayat', 'Siti Nurhaliza', 'Galih Prakoso'];
+
+// Sama dengan cashierUsername di pos.service.js (AUTH-05): <kodemerchant>.<slug nama>[.<n>], maks 50 karakter.
+const slug = (value) =>
+  value.normalize('NFKD').replace(/\p{Diacritic}/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, '.').replace(/^\.+|\.+$/g, '') || 'kasir';
+const cashierUsername = (merchantCode, name, suffix = 1) => {
+  const tail = suffix === 1 ? '' : `.${suffix}`;
+  const prefix = `${merchantCode.toLowerCase()}.`;
+  const available = Math.max(1, 50 - prefix.length - tail.length);
+  return `${prefix}${slug(name).slice(0, available).replace(/\.+$/g, '') || 'kasir'}${tail}`;
+};
+
 const sanitizeDisplay = (s) => (s ?? '').replace(/[^A-Za-z0-9 .,-]/g, '').replace(/\s+/g, ' ').trim() || 'Outlet';
 const safeMask = (enc) => {
   try {
@@ -309,6 +336,18 @@ const resetSeed = async (conn, merchant) => {
     ['users (kasir dipindah ke outlet utama)', `UPDATE users SET outlet_id =
                     (SELECT id FROM outlets WHERE merchant_id = :merchantId AND is_primary = 1)
                     WHERE merchant_id = :merchantId AND outlet_id LIKE :seedLike`],
+    // Kasir seed: riwayat login/sesi/notifikasi dihapus dulu (FK). Kasir seed yang sempat dipakai untuk order
+    // asli tidak bisa dihapus (FK orders) → dinonaktifkan saja.
+    ['sessions (kasir seed)', `DELETE FROM sessions WHERE user_id IN
+                    (SELECT id FROM users WHERE merchant_id = :merchantId AND id LIKE :seedLike)`],
+    ['login_history (kasir seed)', `DELETE FROM login_history WHERE user_id IN
+                    (SELECT id FROM users WHERE merchant_id = :merchantId AND id LIKE :seedLike)`],
+    ['notifications (kasir seed)', `DELETE FROM notifications WHERE user_id IN
+                    (SELECT id FROM users WHERE merchant_id = :merchantId AND id LIKE :seedLike)`],
+    ['users (kasir seed)', `DELETE FROM users u WHERE u.merchant_id = :merchantId AND u.id LIKE :seedLike
+                    AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.cashier_user_id = u.id)`],
+    ['users (kasir seed dinonaktifkan)', `UPDATE users SET is_active = 0
+                    WHERE merchant_id = :merchantId AND id LIKE :seedLike`],
     ['qris_static', `DELETE FROM qris_static WHERE merchant_id = :merchantId AND outlet_id LIKE :seedLike`],
     ['outlet_change_history', `DELETE FROM outlet_change_history WHERE outlet_id IN
                     (SELECT id FROM outlets WHERE merchant_id = :merchantId AND id LIKE :seedLike)`],
@@ -463,6 +502,43 @@ try {
     );
   }
 
+  // Kasir per outlet (mode POS): lengkapi sampai --cashiers kasir aktif; kekurangannya dibuat sebagai akun seed
+  // (bisa login dengan --cashier-password, tanpa wajib ganti password) agar order tidak semuanya atas nama owner.
+  const newCashiers = [];
+  if (POS && minCashiers > 0) {
+    if (!merchant.MERCHANT_CODE) {
+      console.warn('Peringatan: merchant belum punya kode merchant → kasir tidak dibuat; order memakai kasir yang ada/owner.');
+    } else {
+      const cashierHash = await hashPassword(args['cashier-password']);
+      const usedNames = new Set(staffRows.map((u) => u.NAME.toLowerCase()));
+      const namePool = CASHIER_NAMES.filter((n) => !usedNames.has(n.toLowerCase()));
+      const usedUsernames = new Set();
+      const usernameTaken = async (username) => {
+        if (usedUsernames.has(username)) return true;
+        const { rows } = await query('SELECT COUNT(*) AS n FROM users WHERE username = :username', { username });
+        return Number(rows[0].N) > 0;
+      };
+      for (const ctx of ctxs) {
+        while (ctx.cashiers.length < minCashiers) {
+          const name = namePool.shift() ?? `Kasir ${ctx.outlet.CODE} ${ctx.cashiers.length + 1}`;
+          let suffix = 1;
+          let username;
+          do username = cashierUsername(merchant.MERCHANT_CODE, name, suffix++);
+          while (await usernameTaken(username));
+          usedUsernames.add(username);
+          const createdAt = iso(outletCreatedMs + 3600 * 1000);
+          const cashier = {
+            ID: sid(), MERCHANT_ID: merchantId, OUTLET_ID: ctx.outlet.ID, ROLE: 'CASHIER', NAME: name, USERNAME: username,
+            PASSWORD_HASH: cashierHash, IS_VERIFIED: 1, IS_ACTIVE: 1, MUST_CHANGE_PASSWORD: 0,
+            CREATED_AT: createdAt, UPDATED_AT: createdAt, seeded: true,
+          };
+          newCashiers.push(cashier);
+          ctx.cashiers.push(cashier);
+        }
+      }
+    }
+  }
+
   const { rows: tariffRows } = await query(
     `SELECT TO_CHAR(effective_from, 'YYYY-MM-DD') AS eff, threshold_amount, below_rate, above_rate
      FROM ref_mdr_tariffs WHERE scale = :scale ORDER BY effective_from DESC`,
@@ -584,7 +660,13 @@ try {
 
   for (const ctx of ctxs) {
     const outletId = ctx.outlet.ID;
-    const staffPick = () => (ctx.cashiers.length && !chance(0.15) ? pick(ctx.cashiers).ID : owner.ID);
+    // Shift: kasir urutan ke-1,3,.. jaga pagi (sebelum 14:00 WIB), ke-2,4,.. siang–malam; owner sesekali ikut melayani.
+    const staffPick = (atMs) => {
+      if (!ctx.cashiers.length || chance(0.1)) return owner.ID;
+      const shift = ctx.cashiers.length > 1 && new Date(atMs + WIB_MS).getUTCHours() >= 14 ? 1 : 0;
+      const onDuty = ctx.cashiers.filter((_, i) => i % 2 === shift);
+      return pick(onDuty.length ? onDuty : ctx.cashiers).ID;
+    };
 
     if (POS) {
       for (const p of ctx.products) {
@@ -662,7 +744,7 @@ try {
 
           const orderId = sid();
           const paymentId = sid();
-          const cashier = staffPick();
+          const cashier = staffPick(createdMs);
           const paidMs = method === 'QRIS' ? createdMs + randInt(8, 75) * 1000 : createdMs + randInt(0, 2) * 1000;
           const isPaid = status === 'PAID' || status === 'REFUNDED';
 
@@ -874,6 +956,7 @@ try {
   console.log(`Mode          : ${POS ? 'POS lengkap (produk + order + QRIS statis + Terima Pembayaran)' : 'QRIS statis saja'}`);
   console.log(`Periode       : ${fromYmd} s.d. ${wibYmd(endMs)} WIB (${totalDays} hari)`);
   if (POS) console.log(`Foto produk   : ${args.images ? `${productImages.length} berkas akan diunggah ke bucket produk` : 'dilewati (--no-images)'}`);
+  if (newCashiers.length) console.log(`Kasir baru    : ${newCashiers.length} akun, password login: ${args['cashier-password']}`);
   for (const ctx of ctxs) {
     const o = ctx.outlet;
     const oPays = payments.filter((p) => p.OUTLET_ID === o.ID && p.STATUS === 'SUCCESS');
@@ -881,7 +964,15 @@ try {
     const oStl = settlements.filter((s) => s.OUTLET_ID === o.ID);
     console.log('');
     console.log(`Outlet ${o.CODE} – ${o.NAME}${ctx.isNew ? ` [BARU, NMID ${o.NMID}, QRIS "${o.DISPLAY_NAME_QRIS}"]` : ''}`);
-    console.log(`  Keramaian   : ${Math.round(ctx.volume * 100)}%  · Kasir: ${ctx.cashiers.map((c) => c.NAME).join(', ') || '-'} + owner`);
+    console.log(`  Keramaian   : ${Math.round(ctx.volume * 100)}%`);
+    if (POS) {
+      const oOrders = orders.filter((x) => x.OUTLET_ID === o.ID);
+      const byStaff = Object.groupBy(oOrders, (x) => x.CASHIER_USER_ID);
+      for (const c of ctx.cashiers) {
+        console.log(`  Kasir       : ${c.NAME}${c.USERNAME ? ` (${c.USERNAME})` : ''}${c.seeded ? ' [BARU]' : ''} – ${byStaff[c.ID]?.length ?? 0} order`);
+      }
+      console.log(`  Owner       : ${byStaff[owner.ID]?.length ?? 0} order`);
+    }
     if (POS) {
       const oOrders = orders.filter((x) => x.OUTLET_ID === o.ID);
       const paid = oOrders.filter((x) => x.STATUS === 'PAID');
@@ -935,6 +1026,15 @@ try {
     await insertMany(conn, 'outlet_change_history', {
       ID: 'str', OUTLET_ID: 'str', CHANGE_TYPE: 'str', AFTER_JSON: 'str', ACTOR: 'str', OTP_VERIFIED_AT: 'ts', CREATED_AT: 'ts',
     }, newOutletHistory);
+
+    // Kasir seed (sesudah outlet karena FK users.outlet_id). Modul POS diaktifkan agar kasir bisa login.
+    await insertMany(conn, 'users', {
+      ID: 'str', MERCHANT_ID: 'str', OUTLET_ID: 'str', ROLE: 'str', NAME: 'str', USERNAME: 'str', PASSWORD_HASH: 'str',
+      IS_VERIFIED: 'num', IS_ACTIVE: 'num', MUST_CHANGE_PASSWORD: 'num', CREATED_AT: 'ts', UPDATED_AT: 'ts',
+    }, newCashiers);
+    if (newCashiers.length) {
+      await conn.execute('UPDATE merchants SET pos_active = 1 WHERE id = :id', { id: merchantId });
+    }
 
     await insertMany(conn, 'categories', { ID: 'str', MERCHANT_ID: 'str', OUTLET_ID: 'str', NAME: 'str', CREATED_AT: 'ts' },
       newCategories.map((c) => ({ ID: c.id, MERCHANT_ID: merchantId, OUTLET_ID: c.outletId, NAME: c.name, CREATED_AT: iso(catalogCreatedMs) })));

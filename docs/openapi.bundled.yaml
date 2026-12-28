@@ -3332,7 +3332,7 @@ paths:
     post:
       operationId: copyCatalog
       summary: Salin katalog antar-outlet
-      description: 'Salin seluruh kategori & produk aktif dari outlet lain milik merchant yang sama ke outlet tujuan, mode ganti-total/reset (PRD-11). OWNER only. Reset menjaga integritas: produk tujuan yang pernah terjual dinonaktifkan (bukan dihapus) sehingga stok, riwayat transaksi, dan referensi order tetap utuh; produk tanpa riwayat dihapus; lalu salinan baru dimasukkan sebagai produk aktif. Salinan berdiri sendiri (tanpa sinkronisasi ke sumber). Foto produk tidak ikut disalin. Sejak M12 (PRD-12): kriteria "pernah terjual" = `ever_sold` atau punya riwayat stok, sehingga paket yang pernah laku ikut dinonaktifkan, bukan dihapus. Paket aktif sumber ikut disalin dengan komponen yang menunjuk salinan produk di outlet tujuan; paket yang komponennya tidak ikut tersalin dilewati dan dihitung di `bundlesSkipped`.'
+      description: 'Salin seluruh kategori & produk aktif dari outlet lain milik merchant yang sama ke outlet tujuan, mode ganti-total/reset (PRD-11). OWNER only. Reset menjaga integritas: produk tujuan yang pernah terjual dinonaktifkan (bukan dihapus) sehingga stok, riwayat transaksi, dan referensi order tetap utuh; produk tanpa riwayat dihapus; lalu salinan baru dimasukkan sebagai produk aktif. Salinan berdiri sendiri (tanpa sinkronisasi ke sumber). Foto produk tidak ikut disalin. Sejak M12 (PRD-12): kriteria "pernah terjual" = `ever_sold` atau punya riwayat stok, sehingga paket yang pernah laku ikut dinonaktifkan, bukan dihapus. Paket aktif sumber ikut disalin dengan komponen yang menunjuk salinan produk di outlet tujuan; paket yang komponennya tidak ikut tersalin dilewati dan dihitung di `bundlesSkipped`. Outlet sumber tanpa produk satuan aktif ditolak 422 (`sourceOutletId`) sebelum katalog tujuan diubah.'
       tags:
         - POS - Catalog
       security:
@@ -8114,7 +8114,7 @@ components:
         sourceOutletId:
           type: string
           format: uuid
-          description: Outlet sumber katalog (milik merchant yang sama). Milik merchant lain → 404.
+          description: Outlet sumber katalog (milik merchant yang sama). Milik merchant lain → 404. Tanpa produk satuan aktif → 422, katalog tujuan tidak berubah.
         targetOutletId:
           type: string
           format: uuid

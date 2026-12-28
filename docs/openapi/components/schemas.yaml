@@ -1139,7 +1139,7 @@ CopyCatalogRequest:
   required: [sourceOutletId]
   additionalProperties: false
   properties:
-    sourceOutletId: { type: string, format: uuid, description: 'Outlet sumber katalog (milik merchant yang sama). Milik merchant lain → 404.' }
+    sourceOutletId: { type: string, format: uuid, description: 'Outlet sumber katalog (milik merchant yang sama). Milik merchant lain → 404. Tanpa produk satuan aktif → 422, katalog tujuan tidak berubah.' }
     targetOutletId: { type: string, format: uuid, description: 'Outlet tujuan (OWNER); kosong = outlet utama. Harus beda dari sumber (→ 422).' }
 
 CopyCatalogResult:

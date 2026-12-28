@@ -317,7 +317,8 @@ describe('Katalog & stok per outlet (integrasi)', { skip: !infraReady && 'Oracle
   });
 
   it('salin katalog: produk tanpa batas stok yang pernah terjual dinonaktifkan, yang belum terjual dihapus', async () => {
-    const { owner, outletA, outletB } = await merchantWithTwoOutlets();
+    const { owner, outletA, outletB, categoryA } = await merchantWithTwoOutlets();
+    await createProduct(owner.token, categoryA);
     const categoryB = await createCategory(owner.token, outletB);
     const sold = await createProduct(owner.token, categoryB, { outletId: outletB, unlimitedStock: true });
     const unsold = await createProduct(owner.token, categoryB, { outletId: outletB, unlimitedStock: true });
@@ -332,6 +333,26 @@ describe('Katalog & stok per outlet (integrasi)', { skip: !infraReady && 'Oracle
     assert.equal(kept.status, 200, 'produk terjual tidak dihapus');
     assert.equal(kept.body.data.active, false);
     assert.equal((await api(owner.token).get(`/pos/products/${unsold.id}`)).status, 404);
+  });
+
+  it('salin katalog: sumber tanpa produk aktif ditolak 422 dan katalog tujuan tidak berubah', async () => {
+    const { owner, outletA, outletB, categoryA } = await merchantWithTwoOutlets();
+    const categoryB = await createCategory(owner.token, outletB);
+    const kept = await createProduct(owner.token, categoryB, { outletId: outletB, initialStock: 4 });
+    const copy = () => api(owner.token).post('/pos/catalog/copy').send({ sourceOutletId: outletA, targetOutletId: outletB });
+    const assertRejected = async () => {
+      const res = await copy();
+      assert.equal(res.status, 422, JSON.stringify(res.body));
+      assert.equal(res.body.error.details[0].field, 'sourceOutletId');
+      const active = await listProducts(owner.token, outletB, { active: true });
+      assert.deepEqual(active.map((p) => p.id), [kept.id], 'produk tujuan tetap aktif');
+      assert.equal(await stockAt(owner.token, kept.id), 4);
+    };
+
+    await assertRejected(); // belum pernah ada produk
+    const inactive = await createProduct(owner.token, categoryA);
+    assert.equal((await api(owner.token).patch(`/pos/products/${inactive.id}/status`).send({ active: false })).status, 200);
+    await assertRejected(); // ada produk, tetapi semuanya nonaktif
   });
 
   it('salin katalog: tolak sumber = tujuan, outlet merchant lain, dan non-OWNER', async () => {

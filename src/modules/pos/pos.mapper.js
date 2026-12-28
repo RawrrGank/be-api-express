@@ -104,7 +104,7 @@ export const toLowStockItem = (item) => ({
   productId: item.productId,
   name: item.name,
   stockCurrent: Number(item.stockCurrent),
-  minStockThreshold: Number(item.minStockThreshold),
+  minStockThreshold: item.minStockThreshold == null ? null : Number(item.minStockThreshold),
   outlet: outletRef(item.outletId, item.outletCode, item.outletName),
 });
 

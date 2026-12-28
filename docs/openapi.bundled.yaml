@@ -3901,7 +3901,7 @@ paths:
     get:
       operationId: listLowStock
       summary: Produk stok menipis
-      description: Produk dengan stok outlet ≤ ambang minimum, satu baris per produk per outlet (PRD-06). OWNER tanpa `outletId` = semua outlet aktif; dengan `outletId` = outlet itu. CASHIER hanya outlet penempatannya. Paket tidak pernah muncul; yang dipantau komponennya (PRD-12).
+      description: Produk aktif yang stok outletnya habis (0, walau tanpa ambang minimum) atau ≤ ambang minimum, satu baris per produk per outlet (PRD-06). OWNER tanpa `outletId` = semua outlet aktif; dengan `outletId` = outlet itu. CASHIER hanya outlet penempatannya. Paket tidak pernah muncul; yang dipantau komponennya (PRD-12).
       tags:
         - POS - Stock
       security:
@@ -8652,7 +8652,7 @@ components:
           format: date-time
     LowStockItem:
       type: object
-      description: Satu baris per produk per outlet yang stoknya ≤ ambang minimum produk.
+      description: Satu baris per produk aktif per outlet yang stoknya habis atau ≤ ambang minimum produk.
       required:
         - productId
         - name
@@ -8668,7 +8668,10 @@ components:
           type: integer
           description: Stok di `outlet`.
         minStockThreshold:
-          type: integer
+          type:
+            - integer
+            - 'null'
+          description: null = produk habis yang tidak punya ambang minimum.
         outlet:
           $ref: '#/components/schemas/OutletRef'
     Cashier:

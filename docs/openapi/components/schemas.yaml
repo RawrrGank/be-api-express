@@ -1234,13 +1234,13 @@ StockHistoryItem:
 
 LowStockItem:
   type: object
-  description: Satu baris per produk per outlet yang stoknya ≤ ambang minimum produk.
+  description: Satu baris per produk aktif per outlet yang stoknya habis atau ≤ ambang minimum produk.
   required: [productId, name, stockCurrent, outlet]
   properties:
     productId: { type: string, format: uuid }
     name: { type: string }
     stockCurrent: { type: integer, description: 'Stok di `outlet`.' }
-    minStockThreshold: { type: integer }
+    minStockThreshold: { type: [integer, 'null'], description: 'null = produk habis yang tidak punya ambang minimum.' }
     outlet: { $ref: '#/OutletRef' }
 
 # ---------- Cashier ----------

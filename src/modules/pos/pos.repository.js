@@ -617,7 +617,7 @@ export const listLowStock = async (merchantId, outletId = null) => {
        JOIN outlets o ON o.id = p.outlet_id
        LEFT JOIN outlet_product_stock s ON s.product_id = p.id AND s.outlet_id = o.id
       WHERE p.merchant_id = :merchantId AND p.unlimited_stock = 0 AND p.product_type = 'SINGLE'
-        AND p.min_stock_threshold IS NOT NULL AND NVL(s.stock_current, 0) <= p.min_stock_threshold
+        AND p.active = 1 AND (NVL(s.stock_current, 0) = 0 OR NVL(s.stock_current, 0) <= p.min_stock_threshold)
         AND ${outletId ? 'o.id = :outletId' : "o.status = 'ACTIVE'"}
       ORDER BY NVL(s.stock_current, 0), LOWER(p.name), p.id, o.code`,
     { merchantId, ...(outletId ? { outletId } : {}) },

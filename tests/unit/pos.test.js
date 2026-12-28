@@ -6,6 +6,7 @@ import {
   parseProductCsv,
   parseProductCsvRow,
 } from '../../src/modules/pos/pos.csv.js';
+import { toLowStockItem } from '../../src/modules/pos/pos.mapper.js';
 import { cashierUsername } from '../../src/modules/pos/pos.service.js';
 import { cartValidateBody, checkoutCashBody, checkoutQrisBody, listOrdersQuery, productBody, productUpdateBody, refundBody, reportRangeQuery, stockAdjustBody } from '../../src/modules/pos/pos.schema.js';
 import { withinDaysWib } from '../../src/utils/datetime.js';
@@ -46,6 +47,14 @@ describe('M4 POS schema', () => {
     assert.equal(productUpdateBody.safeParse({ description: 'Kopi robusta' }).success, true);
     assert.equal(productUpdateBody.safeParse({}).success, false);
     assert.equal(productUpdateBody.safeParse({ initialStock: 5 }).success, false);
+  });
+});
+
+describe('stok menipis (S8)', () => {
+  it('batas minimum kosong dikirim null, bukan 0', () => {
+    const item = { productId: 'p1', name: 'Kopi', stockCurrent: 0 };
+    assert.equal(toLowStockItem({ ...item, minStockThreshold: null }).minStockThreshold, null);
+    assert.equal(toLowStockItem({ ...item, minStockThreshold: 3 }).minStockThreshold, 3);
   });
 });
 

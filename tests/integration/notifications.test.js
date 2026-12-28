@@ -152,5 +152,6 @@ describe('M6 Notifications (integrasi)', { skip: !infraReady && 'Oracle/Redis ti
     const notif = res.body.data.find((n) => n.type === 'PAYMENT_RECEIVED');
     assert.ok(notif, 'notifikasi PAYMENT_RECEIVED ada di GET /notifications');
     assert.equal(notif.link, `/payments/${paymentId}`);
+    assert.match(notif.body, /Rp 25\.000 telah diterima$/, 'outlet tidak diketahui → tetap terkirim tanpa nama outlet');
   });
 });

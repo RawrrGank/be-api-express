@@ -9,6 +9,7 @@ const sig = await import('../../src/utils/snap-signature.js');
 const { buildDynamicEmv, buildStaticEmv, crc16ccitt, parseTlv } = await import('../../src/utils/qris.js');
 const { buildStaticQrisPdf } = await import('../../src/utils/qris-pdf.js');
 const c = await import('../../src/modules/payments/payments.constants.js');
+const { toPayment, toPaymentListItem } = await import('../../src/modules/payments/payments.mapper.js');
 const { parseNotification } = await import('../../src/modules/webhook/webhook.service.js');
 
 const MERCHANT = { nmid: 'ID1012345678901', merchantName: 'WARUNG BUDI', city: 'JAKARTA', mcc: '5812' };
@@ -143,5 +144,33 @@ describe('PDF QRIS siap cetak (QR-12)', () => {
     assert.ok(text.includes(`NMID: ${MERCHANT.nmid}`));
     const startxref = Number(text.match(/startxref\n(\d+)/)[1]);
     assert.equal(text.slice(startxref, startxref + 4), 'xref', 'offset xref benar');
+  });
+});
+
+describe('pembayaran perlu ditinjau (K1)', () => {
+  it('sebab diturunkan dari kalimat yang tersimpan, termasuk data lama', () => {
+    for (const [notes, expected] of [
+      ['Nominal callback berbeda dengan tagihan (QR-13)', 'AMOUNT_MISMATCH'],
+      ['Nominal inquiry berbeda dengan tagihan (QR-13)', 'AMOUNT_MISMATCH'],
+      ['Pembayaran kedua untuk QR sekali pakai (BC-16)', 'DOUBLE_PAYMENT'],
+      ['Callback setelah masa berlaku QR (QR-03)', 'LATE'],
+      ['Dibayar setelah masa berlaku QR (QR-03)', 'LATE'],
+      ['Callback untuk transaksi CANCELLED (QR-14)', 'LATE'],
+      [null, null],
+    ]) assert.equal(c.reviewReasonOf(notes), expected, notes);
+  });
+  it('catatan dikirim di detail, kecuali NEEDS_REVIEW yang isinya sebab (S23)', () => {
+    assert.equal(toPayment({ status: 'SUCCESS', notes: 'Meja 3' }).note, 'Meja 3');
+    assert.equal(toPayment({ status: 'SUCCESS' }).note, null);
+    assert.equal(toPayment({ status: 'NEEDS_REVIEW', notes: 'Dibayar setelah masa berlaku QR (QR-03)' }).note, null);
+  });
+  it('sebab & pembayaran asal hanya dikirim untuk NEEDS_REVIEW', () => {
+    const row = { id: 'p1', amount: 9000, notes: 'Nominal callback berbeda dengan tagihan (QR-13)', relatedPaymentId: 'p0' };
+    for (const map of [toPayment, toPaymentListItem]) {
+      const review = map({ ...row, status: 'NEEDS_REVIEW' });
+      assert.deepEqual([review.relatedPaymentId, review.reviewReason], ['p0', 'AMOUNT_MISMATCH']);
+      const paid = map({ ...row, status: 'SUCCESS' });
+      assert.deepEqual([paid.relatedPaymentId, paid.reviewReason], [null, null]);
+    }
   });
 });

@@ -1,8 +1,10 @@
-import { NotificationType } from '../../constants/enums.js';
+import { NotificationType, PaymentReviewReason } from '../../constants/enums.js';
 import { paymentEvents } from '../../lib/payment-events.js';
 import { AppError } from '../../utils/app-error.js';
 import { toOffset } from '../../utils/pagination.js';
 import * as merchantRepo from '../merchant/merchant.repository.js';
+import { reviewReasonOf } from '../payments/payments.constants.js';
+import * as paymentsRepo from '../payments/payments.repository.js';
 import * as repo from './notifications.repository.js';
 
 /**
@@ -20,6 +22,12 @@ export const sendNotification = async (userId, type, title, body, link = null) =
   }
 };
 
+/** " di outlet X"; kosong bila outlet pembayaran tidak diketahui (data lama). */
+const atOutlet = async (paymentId) => {
+  const payment = paymentId ? await paymentsRepo.findPaymentById(paymentId) : null;
+  return payment?.outletName ? ` di outlet ${payment.outletName}` : '';
+};
+
 // PAYMENT_RECEIVED: listener dipasang saat modul diimpor (saat routes/index.js dijalankan).
 paymentEvents.on('payment.succeeded', async ({ paymentId, merchantId, amount }) => {
   try {
@@ -30,11 +38,34 @@ paymentEvents.on('payment.succeeded', async ({ paymentId, merchantId, amount }) 
       merchant.ownerUserId,
       NotificationType.PAYMENT_RECEIVED,
       'Pembayaran Diterima',
-      `Pembayaran sebesar Rp ${Number(amount).toLocaleString('id-ID')} telah diterima`,
+      `Pembayaran sebesar Rp ${Number(amount).toLocaleString('id-ID')}${await atOutlet(paymentId)} telah diterima`,
       paymentId ? `/payments/${paymentId}` : null,
     );
   } catch (err) {
     console.error('[notif] payment.succeeded handler:', err.message);
+  }
+});
+
+const REVIEW_REASON_TEXT = {
+  [PaymentReviewReason.LATE]: 'dibayar setelah QR berakhir',
+  [PaymentReviewReason.AMOUNT_MISMATCH]: 'nominalnya berbeda dengan tagihan',
+  [PaymentReviewReason.DOUBLE_PAYMENT]: 'QR ini sudah pernah dibayar',
+};
+
+// PAYMENT_NEEDS_REVIEW (NOTIF-08): uang masuk tetapi tidak bisa diterapkan ke tagihan asal.
+paymentEvents.on('payment.needsReview', async ({ paymentId, merchantId, amount, reason }) => {
+  try {
+    const merchant = await merchantRepo.findMerchantById(merchantId);
+    if (!merchant) return;
+    await sendNotification(
+      merchant.ownerUserId,
+      NotificationType.PAYMENT_NEEDS_REVIEW,
+      'Pembayaran Perlu Ditinjau',
+      `Pembayaran sebesar Rp ${Number(amount).toLocaleString('id-ID')}${await atOutlet(paymentId)} perlu ditinjau: ${REVIEW_REASON_TEXT[reviewReasonOf(reason)]}`,
+      `/payments/${paymentId}`,
+    );
+  } catch (err) {
+    console.error('[notif] payment.needsReview handler:', err.message);
   }
 });
 

@@ -1,4 +1,5 @@
 import { randomInt } from 'node:crypto';
+import { PaymentReviewReason } from '../../constants/enums.js';
 import { percentOfRupiah } from '../../utils/money.js';
 
 // Aturan domain pembayaran (QR-03/06/08, BC-15/16/37/40). Murni agar mudah diuji unit.
@@ -32,6 +33,17 @@ export const generatePartnerReferenceNo = (now = new Date()) => {
   const stamp = wib.slice(2, 19).replace(/[-T:]/g, '');
   const random = Array.from({ length: 8 }, () => randomInt(10)).join('');
   return `${stamp}${random}`;
+};
+
+/**
+ * Sebab NEEDS_REVIEW dari kalimat di payments.notes, sehingga data lama ikut terbaca. Kode aturan di dalam kurung
+ * adalah penandanya: jangan dihapus saat mengubah kalimat di pemanggil recordNeedsReview.
+ */
+export const reviewReasonOf = (notes) => {
+  if (!notes) return null;
+  if (notes.includes('(QR-13)')) return PaymentReviewReason.AMOUNT_MISMATCH;
+  if (notes.includes('(BC-16)')) return PaymentReviewReason.DOUBLE_PAYMENT;
+  return PaymentReviewReason.LATE;
 };
 
 /** Pembayaran dianggap tepat waktu bila paidTime tidak melewati validityPeriod (QR-03). */

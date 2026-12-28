@@ -2,13 +2,13 @@ import { EventEmitter } from 'node:events';
 
 /**
  * Event domain pembayaran (dipancarkan SETELAH commit). Titik sambung untuk modul lain tanpa ketergantungan langsung:
- * - M6 notifikasi (NOTIF-03: pembayaran diterima → OWNER)
+ * - M6 notifikasi (NOTIF-03: pembayaran diterima, NOTIF-08: perlu ditinjau → OWNER)
  *
  * 'payment.succeeded'  → { paymentId, merchantId, orderId, source, amount }
  * 'payment.expired'    → { paymentId, merchantId, orderId }
  * 'payment.cancelled'  → { paymentId, merchantId, orderId }
  * 'payment.failed'     → { paymentId, merchantId, orderId }  (CPM ditolak penyedia / TTL habis, QR-16)
- * 'payment.needsReview'→ { paymentId, merchantId, relatedPaymentId, reason }
+ * 'payment.needsReview'→ { paymentId, merchantId, relatedPaymentId, amount, reason }
  */
 export const paymentEvents = new EventEmitter();
 paymentEvents.setMaxListeners(50);

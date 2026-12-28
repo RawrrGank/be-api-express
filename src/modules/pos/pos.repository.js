@@ -576,10 +576,10 @@ export const listStockHistory = async ({ merchantId, productId, outletId, offset
   const binds = { merchantId, productId, ...(outletId ? { outletId } : {}) };
   const [{ rows }, count] = await Promise.all([
     query(
-      `SELECT h.id, h.movement_type, h.quantity, h.stock_before, h.stock_after, h.actor, h.note, h.order_id,
+      `SELECT h.id, h.movement_type, h.quantity, h.stock_before, h.stock_after, h.actor, u.name AS actor_name, h.note, h.order_id,
               h.outlet_id, o.code AS outlet_code, o.name AS outlet_name,
               ${isoUtc('h.created_at')} AS created_at
-       FROM stock_history h LEFT JOIN outlets o ON o.id = h.outlet_id
+       FROM stock_history h LEFT JOIN outlets o ON o.id = h.outlet_id LEFT JOIN users u ON u.id = h.actor
        WHERE ${where}
        ORDER BY h.created_at DESC, h.id DESC OFFSET :offset ROWS FETCH NEXT :limit ROWS ONLY`,
       { ...binds, offset, limit },
@@ -594,6 +594,7 @@ export const listStockHistory = async ({ merchantId, productId, outletId, offset
       stockBefore: r.STOCK_BEFORE,
       stockAfter: r.STOCK_AFTER,
       actor: r.ACTOR,
+      actorName: r.ACTOR_NAME ?? null,
       note: r.NOTE,
       orderId: r.ORDER_ID,
       outletId: r.OUTLET_ID ?? null,
@@ -617,7 +618,7 @@ export const listLowStock = async (merchantId, outletId = null) => {
        JOIN outlets o ON o.id = p.outlet_id
        LEFT JOIN outlet_product_stock s ON s.product_id = p.id AND s.outlet_id = o.id
       WHERE p.merchant_id = :merchantId AND p.unlimited_stock = 0 AND p.product_type = 'SINGLE'
-        AND p.min_stock_threshold IS NOT NULL AND NVL(s.stock_current, 0) <= p.min_stock_threshold
+        AND p.active = 1 AND (NVL(s.stock_current, 0) = 0 OR NVL(s.stock_current, 0) <= p.min_stock_threshold)
         AND ${outletId ? 'o.id = :outletId' : "o.status = 'ACTIVE'"}
       ORDER BY NVL(s.stock_current, 0), LOWER(p.name), p.id, o.code`,
     { merchantId, ...(outletId ? { outletId } : {}) },

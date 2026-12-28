@@ -162,6 +162,23 @@ describe('Katalog & stok per outlet (integrasi)', { skip: !infraReady && 'Oracle
     assert.equal(bLow.body.data.some((r) => r.productId === low.id || r.productId === healthy.id), false);
   });
 
+  it('stok menipis memuat semua produk aktif yang habis, tanpa produk nonaktif (S8)', async () => {
+    const { owner, categoryA } = await merchantWithTwoOutlets();
+    const emptyNoLimit = await createProduct(owner.token, categoryA);
+    const emptyWithLimit = await createProduct(owner.token, categoryA, { minStockThreshold: 3 });
+    await createProduct(owner.token, categoryA, { initialStock: 1 }); // ada stok, tanpa batas
+    await createProduct(owner.token, categoryA, { unlimitedStock: true });
+    const inactive = await createProduct(owner.token, categoryA, { minStockThreshold: 3 });
+    assert.equal((await api(owner.token).patch(`/pos/products/${inactive.id}/status`).send({ active: false })).status, 200);
+
+    const res = await api(owner.token).get('/pos/stock/low');
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.deepEqual(
+      new Map(res.body.data.map((r) => [r.productId, r.minStockThreshold])),
+      new Map([[emptyNoLimit.id, null], [emptyWithLimit.id, 3]]),
+    );
+  });
+
   it('CASHIER: hanya IN di outletnya; koreksi ditolak; produk outlet lain → 404', async () => {
     const { owner, outletB, categoryA } = await merchantWithTwoOutlets();
     const productA = await createProduct(owner.token, categoryA, { initialStock: 5 });

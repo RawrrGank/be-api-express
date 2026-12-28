@@ -3436,7 +3436,7 @@ paths:
     post:
       operationId: createProduct
       summary: Buat produk
-      description: 'Nama unik per outlet (di antara produk aktif); SKU unik bila diisi; harga jual ≥ Rp1 (PRD-02, PRD-11). Paket dibuat dengan `productType: BUNDLE` + `components` (PRD-12): minimal 2 produk SINGLE aktif dari outlet yang sama, tanpa paket bersarang; komponen yang tidak memenuhi → 422 VALIDATION_ERROR per field `components.<i>.productId`.'
+      description: 'Nama unik per outlet (di antara produk aktif); SKU unik per outlet, dibuat otomatis bila kosong; harga jual ≥ Rp1 (PRD-02, PRD-11). Paket dibuat dengan `productType: BUNDLE` + `components` (PRD-12): minimal 2 produk SINGLE aktif dari outlet yang sama, tanpa paket bersarang; komponen yang tidak memenuhi → 422 VALIDATION_ERROR per field `components.<i>.productId`.'
       tags:
         - POS - Catalog
       security:
@@ -3901,7 +3901,7 @@ paths:
     get:
       operationId: listLowStock
       summary: Produk stok menipis
-      description: Produk dengan stok outlet ≤ ambang minimum, satu baris per produk per outlet (PRD-06). OWNER tanpa `outletId` = semua outlet aktif; dengan `outletId` = outlet itu. CASHIER hanya outlet penempatannya. Paket tidak pernah muncul; yang dipantau komponennya (PRD-12).
+      description: Produk aktif yang stok outletnya habis (0, walau tanpa ambang minimum) atau ≤ ambang minimum, satu baris per produk per outlet (PRD-06). OWNER tanpa `outletId` = semua outlet aktif; dengan `outletId` = outlet itu. CASHIER hanya outlet penempatannya. Paket tidak pernah muncul; yang dipantau komponennya (PRD-12).
       tags:
         - POS - Stock
       security:
@@ -7889,6 +7889,13 @@ components:
         netAmount:
           type: integer
           description: Nominal dikurangi MDR.
+    PaymentReviewReason:
+      type: string
+      description: Sebab pembayaran NEEDS_REVIEW. LATE = dibayar setelah QR kedaluwarsa atau dibatalkan (QR-03/14); AMOUNT_MISMATCH = nominal berbeda dengan tagihan (QR-13); DOUBLE_PAYMENT = pembayaran kedua untuk QR sekali pakai (BC-16).
+      enum:
+        - LATE
+        - AMOUNT_MISMATCH
+        - DOUBLE_PAYMENT
     Payment:
       type: object
       required:
@@ -7957,6 +7964,22 @@ components:
           description: Settlement yang mencakup pembayaran ini; null = belum dicairkan (STL-02).
         outlet:
           $ref: '#/components/schemas/OutletRef'
+        note:
+          type:
+            - string
+            - 'null'
+          description: Catatan dari pembuat pembayaran (QR-09, QR-16); tetap ada setelah lunas.
+        relatedPaymentId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+          description: Pembayaran asal; hanya terisi bila status=NEEDS_REVIEW (QR-13/14).
+        reviewReason:
+          description: Hanya terisi bila status=NEEDS_REVIEW.
+          oneOf:
+            - $ref: '#/components/schemas/PaymentReviewReason'
+            - type: 'null'
     PaymentListItem:
       type: object
       required:
@@ -7982,6 +8005,17 @@ components:
           format: date-time
         outlet:
           $ref: '#/components/schemas/OutletRef'
+        relatedPaymentId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+          description: Pembayaran asal; hanya terisi bila status=NEEDS_REVIEW (QR-13/14).
+        reviewReason:
+          description: Hanya terisi bila status=NEEDS_REVIEW.
+          oneOf:
+            - $ref: '#/components/schemas/PaymentReviewReason'
+            - type: 'null'
     InquiryResult:
       type: object
       required:
@@ -8258,7 +8292,7 @@ components:
           type:
             - string
             - 'null'
-          description: Opsional, unik per outlet bila diisi (PRD-02, PRD-11).
+          description: Unik per outlet; dibuat otomatis bila kosong saat produk dibuat (PRD-02, PRD-11). null hanya untuk data lama atau SKU yang dihapus.
         sellPrice:
           type: integer
           minimum: 1
@@ -8355,6 +8389,7 @@ components:
         sku:
           type: string
           maxLength: 50
+          description: Kosong = dibuat otomatis, mis. `SKU-9F2C41AB` (PRD-02).
         sellPrice:
           type: integer
           minimum: 1
@@ -8603,7 +8638,12 @@ components:
           type: integer
         actor:
           type: string
-          description: user_id atau "sistem".
+          description: user_id atau "SYSTEM". Untuk ditampilkan, pakai `actorName`.
+        actorName:
+          type:
+            - string
+            - 'null'
+          description: Nama pengguna pelaku; null bila dilakukan sistem atau penggunanya tidak ditemukan.
         note:
           type:
             - string
@@ -8623,7 +8663,7 @@ components:
           format: date-time
     LowStockItem:
       type: object
-      description: Satu baris per produk per outlet yang stoknya ≤ ambang minimum produk.
+      description: Satu baris per produk aktif per outlet yang stoknya habis atau ≤ ambang minimum produk.
       required:
         - productId
         - name
@@ -8639,7 +8679,10 @@ components:
           type: integer
           description: Stok di `outlet`.
         minStockThreshold:
-          type: integer
+          type:
+            - integer
+            - 'null'
+          description: null = produk habis yang tidak punya ambang minimum.
         outlet:
           $ref: '#/components/schemas/OutletRef'
     Cashier:
@@ -9381,7 +9424,7 @@ components:
           type: integer
     NotificationType:
       type: string
-      description: Jenis notifikasi (NOTIF-01/03, PRD-06).
+      description: Jenis notifikasi (NOTIF-01/03/08, PRD-06).
       enum:
         - APPLICATION_SUBMITTED
         - APPLICATION_IN_REVIEW
@@ -9389,6 +9432,7 @@ components:
         - APPLICATION_APPROVED
         - APPLICATION_REJECTED
         - PAYMENT_RECEIVED
+        - PAYMENT_NEEDS_REVIEW
         - LOW_STOCK
         - SETTLEMENT_SUCCESS
         - OUTLET_CHANGED

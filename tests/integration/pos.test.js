@@ -192,6 +192,7 @@ describe('M4 POS (integrasi)', { skip: !infraReady && 'Oracle/Redis tidak tersed
     assert.equal(history.status, 200, JSON.stringify(history.body));
     assert.ok(history.body.data.some((item) => item.type === 'ADJUSTMENT' && item.quantity === -2));
     assert.ok(history.body.data.some((item) => item.type === 'IN' && item.quantity === 5));
+    assert.ok(history.body.data.every((item) => item.actor === owner.id && item.actorName === 'Budi Santoso'), 'nama pelaku (S24)');
     assert.deepEqual(history.body.meta, { page: 1, perPage: 20, total: 2, totalPages: 1 });
 
     const unlimited = await api(owner.token)
@@ -217,6 +218,18 @@ describe('M4 POS (integrasi)', { skip: !infraReady && 'Oracle/Redis tidak tersed
 
     assert.equal((await api(owner.token).delete(`/pos/categories/${category.id}`)).status, 409);
     assert.equal((await api(owner.token).delete(`/pos/products/${product.id}`)).status, 409);
+  });
+
+  it('SKU kosong dibuat otomatis dan berbeda tiap produk (PRD-02, S7)', async () => {
+    const owner = await ownerWithMerchant();
+    await activate(owner);
+    const category = await createCategory(owner);
+    const a = await createProduct(owner, category.id);
+    const b = await createProduct(owner, category.id, { sku: '' });
+    for (const p of [a, b]) assert.match(p.sku ?? '', /^SKU-[0-9A-F]{8}$/);
+    assert.notEqual(a.sku, b.sku);
+    const found = await api(owner.token).get(`/pos/products?search=${a.sku}`);
+    assert.deepEqual(found.body.data.map((p) => p.id), [a.id]);
   });
 
   it('produk tanpa batas stok yang pernah terjual tidak bisa dihapus (BC-25)', async () => {
@@ -266,6 +279,9 @@ describe('M4 POS (integrasi)', { skip: !infraReady && 'Oracle/Redis tidak tersed
     assert.deepEqual(categories.map((c) => c.name).sort(), ['Makanan', 'Minuman']);
     const products = (await api(owner.token).get(`/pos/products?categoryId=${minuman.id}`)).body.data;
     assert.deepEqual(products.map((p) => [p.name, p.stockCurrent]).sort(), [['Air Mineral', 8], ['Es Teh', 10]]);
+    const skuOf = Object.fromEntries(products.map((p) => [p.name, p.sku]));
+    assert.equal(skuOf['Es Teh'], 'TEH-1');
+    assert.match(skuOf['Air Mineral'] ?? '', /^SKU-[0-9A-F]{8}$/, 'SKU kosong di CSV dibuat otomatis (S7)');
   });
 
   it('mengimpor baris CSV valid tanpa membatalkan baris invalid dan mengunggah maksimal tiga foto', async () => {

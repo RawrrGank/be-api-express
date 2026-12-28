@@ -440,7 +440,7 @@ export const closePayment = async (conn, payment, status) => {
  * Catat pembayaran NEEDS_REVIEW (QR-13/14) untuk uang yang masuk tetapi tidak bisa diterapkan ke transaksi asal.
  * Idempoten per referenceNo penyedia. Mengembalikan event atau null bila sudah tercatat.
  */
-export const recordNeedsReview = async (conn, { merchantId, source, relatedPaymentId, amount, referenceNo, reason, issuerName, issuerRrn }) => {
+export const recordNeedsReview = async (conn, { merchantId, outletId, source, relatedPaymentId, amount, referenceNo, reason, issuerName, issuerRrn }) => {
   const existing = await repo.findPaymentsByReferenceNo(merchantId, referenceNo, conn);
   if (existing.some((p) => p.status === P.NEEDS_REVIEW)) return null;
   const id = randomUUID();
@@ -448,6 +448,7 @@ export const recordNeedsReview = async (conn, { merchantId, source, relatedPayme
     {
       id,
       merchantId,
+      outletId,
       source,
       method: PaymentMethod.QRIS,
       amount,
@@ -461,7 +462,7 @@ export const recordNeedsReview = async (conn, { merchantId, source, relatedPayme
     },
     conn,
   );
-  return ['payment.needsReview', { paymentId: id, merchantId, relatedPaymentId, reason }];
+  return ['payment.needsReview', { paymentId: id, merchantId, relatedPaymentId, amount, reason }];
 };
 
 export const emitAll = (events) => {
@@ -639,6 +640,7 @@ export const expireOne = async (paymentId) => {
       evs.push(
         await recordNeedsReview(conn, {
           merchantId: locked.merchantId,
+          outletId: locked.outletId,
           source: locked.source,
           relatedPaymentId: locked.id,
           amount: Number.isFinite(result.paidAmount) ? result.paidAmount : locked.amount,

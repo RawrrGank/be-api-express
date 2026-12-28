@@ -1223,7 +1223,8 @@ StockHistoryItem:
     quantity: { type: integer }
     stockBefore: { type: integer }
     stockAfter: { type: integer }
-    actor: { type: string, description: 'user_id atau "sistem".' }
+    actor: { type: string, description: 'user_id atau "SYSTEM". Untuk ditampilkan, pakai `actorName`.' }
+    actorName: { type: [string, 'null'], description: 'Nama pengguna pelaku; null bila dilakukan sistem atau penggunanya tidak ditemukan.' }
     note: { type: [string, 'null'] }
     orderId: { type: [string, 'null'], format: uuid }
     outlet:

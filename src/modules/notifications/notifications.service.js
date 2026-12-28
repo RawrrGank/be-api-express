@@ -22,6 +22,12 @@ export const sendNotification = async (userId, type, title, body, link = null) =
   }
 };
 
+/** " di outlet X"; kosong bila outlet pembayaran tidak diketahui (data lama). */
+const atOutlet = async (paymentId) => {
+  const payment = paymentId ? await paymentsRepo.findPaymentById(paymentId) : null;
+  return payment?.outletName ? ` di outlet ${payment.outletName}` : '';
+};
+
 // PAYMENT_RECEIVED: listener dipasang saat modul diimpor (saat routes/index.js dijalankan).
 paymentEvents.on('payment.succeeded', async ({ paymentId, merchantId, amount }) => {
   try {
@@ -32,19 +38,13 @@ paymentEvents.on('payment.succeeded', async ({ paymentId, merchantId, amount }) 
       merchant.ownerUserId,
       NotificationType.PAYMENT_RECEIVED,
       'Pembayaran Diterima',
-      `Pembayaran sebesar Rp ${Number(amount).toLocaleString('id-ID')} telah diterima`,
+      `Pembayaran sebesar Rp ${Number(amount).toLocaleString('id-ID')}${await atOutlet(paymentId)} telah diterima`,
       paymentId ? `/payments/${paymentId}` : null,
     );
   } catch (err) {
     console.error('[notif] payment.succeeded handler:', err.message);
   }
 });
-
-/** " di outlet X"; kosong bila outlet pembayaran tidak diketahui (data lama). */
-const atOutlet = async (paymentId) => {
-  const payment = paymentId ? await paymentsRepo.findPaymentById(paymentId) : null;
-  return payment?.outletName ? ` di outlet ${payment.outletName}` : '';
-};
 
 const REVIEW_REASON_TEXT = {
   [PaymentReviewReason.LATE]: 'dibayar setelah QR berakhir',

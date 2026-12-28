@@ -20,7 +20,7 @@ PRD v2 hanya memuat kebutuhan fungsional (FR) dan business constraint untuk apli
 
 **Pembaruan 27 Des 2026 (v2.8):** kasir bisa menulis **catatan per item** di keranjang (mis. “less sugar” pada satu produk), terpisah dari catatan per pesanan. Catatan tersimpan di order dan tampil di detail order serta struk. Lihat revisi pada POS-02, POS-06, dan POS-07. Requirement yang direvisi ditandai *(v2.8)*.
 
-**Pembaruan 28 Des 2026 (v2.9):** perbaikan dari temuan QA mobile. Pembayaran yang perlu ditinjau kini mencatat outlet, sebab, dan pembayaran asalnya, dan memicu notifikasi ke OWNER. Catatan pembayaran tetap tampil di detail setelah lunas. Daftar stok menipis kini memuat semua produk aktif yang habis. Lihat NOTIF-08 dan revisi pada QR-10, QR-11, QR-13, QR-14, dan PRD-06. Requirement yang direvisi ditandai *(v2.9)*.
+**Pembaruan 28 Des 2026 (v2.9):** perbaikan dari temuan QA mobile. Pembayaran yang perlu ditinjau kini mencatat outlet, sebab, dan pembayaran asalnya, dan memicu notifikasi ke OWNER. Catatan pembayaran tetap tampil di detail setelah lunas. Riwayat stok menyebut nama pelakunya, dan notifikasi pembayaran diterima menyebut nama outlet sesuai NOTIF-03. Daftar stok menipis kini memuat semua produk aktif yang habis. Lihat NOTIF-08 dan revisi pada QR-10, QR-11, QR-13, QR-14, dan PRD-06. Requirement yang direvisi ditandai *(v2.9)*.
 
 Prioritas memakai MoSCoW: **M** = inti, produk tidak berfungsi tanpanya; **S** = penting, tetapi produk tetap berfungsi tanpanya; **C** = nilai tambah.
 

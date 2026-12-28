@@ -94,6 +94,7 @@ export const toStockHistoryItem = (item) => ({
   stockBefore: Number(item.stockBefore),
   stockAfter: Number(item.stockAfter),
   actor: item.actor ?? 'SYSTEM',
+  actorName: item.actorName ?? null,
   note: item.note ?? null,
   orderId: item.orderId ?? null,
   outlet: outletRef(item.outletId, item.outletCode, item.outletName),

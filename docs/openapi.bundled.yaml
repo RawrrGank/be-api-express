@@ -8637,7 +8637,12 @@ components:
           type: integer
         actor:
           type: string
-          description: user_id atau "sistem".
+          description: user_id atau "SYSTEM". Untuk ditampilkan, pakai `actorName`.
+        actorName:
+          type:
+            - string
+            - 'null'
+          description: Nama pengguna pelaku; null bila dilakukan sistem atau penggunanya tidak ditemukan.
         note:
           type:
             - string

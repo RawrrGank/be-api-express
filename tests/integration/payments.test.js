@@ -777,6 +777,17 @@ describe('M3 Pembayaran & QRIS (integrasi)', { skip: !infraReady && 'Oracle/Redi
       }), rollback);
     });
 
+    it('notifikasi pembayaran diterima menyebut nama outlet (NOTIF-03, S24)', async () => {
+      const owner = await merchantOwner();
+      await notify(dynamicCallback(await createDynamic(owner, 10000)));
+      let notif;
+      for (let i = 0; i < 20 && !notif; i += 1) {
+        notif = (await api(owner.token).get('/notifications')).body.data.find((n) => n.type === 'PAYMENT_RECEIVED');
+        if (!notif) await new Promise((r) => setTimeout(r, 100));
+      }
+      assert.match(notif?.body ?? '', /di outlet Warung Budi telah diterima$/);
+    });
+
     it('catatan QR dinamis tetap ada di detail setelah lunas (S23)', async () => {
       const owner = await merchantOwner();
       const qr = (await api(owner.token).post('/qris/dynamic').send({ amount: 10000, note: 'Meja 3' })).body.data;

@@ -192,6 +192,7 @@ describe('M4 POS (integrasi)', { skip: !infraReady && 'Oracle/Redis tidak tersed
     assert.equal(history.status, 200, JSON.stringify(history.body));
     assert.ok(history.body.data.some((item) => item.type === 'ADJUSTMENT' && item.quantity === -2));
     assert.ok(history.body.data.some((item) => item.type === 'IN' && item.quantity === 5));
+    assert.ok(history.body.data.every((item) => item.actor === owner.id && item.actorName === 'Budi Santoso'), 'nama pelaku (S24)');
     assert.deepEqual(history.body.meta, { page: 1, perPage: 20, total: 2, totalPages: 1 });
 
     const unlimited = await api(owner.token)

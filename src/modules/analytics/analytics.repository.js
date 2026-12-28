@@ -93,64 +93,73 @@ export const getSourceBreakdown = async (merchantId, fromIso, toIso, outletId = 
   };
 };
 
-/** Rekap bulanan: uang masuk QRIS harian + rincian per sumber + ringkasan POS (order per metode, termasuk tunai). */
-export const getMonthlyRecap = async (merchantId, { monthStart, monthEnd, outletId = null }) => {
-  const outletFilter = 'AND (:outletId IS NULL OR outlet_id = :outletId)';
+/**
+ * Baris rekap bulanan (ANL-03): uang masuk QRIS per tanggal × outlet × sumber, order kasir per tanggal × outlet × metode
+ * (termasuk tunai), semua outlet, dan total uang masuk periode pembanding. Tabel rekap diturunkan dari baris ini (recap.js).
+ */
+export const getMonthlyRecap = async (merchantId, { monthStart, monthEnd, previousStart, previousEnd, outletId = null }) => {
   const binds = { merchantId, outletId };
-  const [daily, source, posOrders, byOutlet] = await Promise.all([
+  const [income, orders, outlets, previous] = await Promise.all([
     query(
-      `SELECT ${wibDay('created_at')} AS day, COUNT(*) AS cnt, NVL(SUM(amount), 0) AS total, NVL(SUM(mdr_amount), 0) AS mdr
-       FROM payments
-       WHERE merchant_id = :merchantId AND ${incomeFilter()}
-         AND created_at >= ${toQuery(monthStart)} AND created_at < ${toQuery(monthEnd)} ${outletFilter}
-       GROUP BY ${wibDay('created_at')} ORDER BY day`,
+      `SELECT ${wibDay('p.created_at')} AS day, ot.id AS outlet_id, ot.code AS outlet_code, ot.name AS outlet_name, p.source,
+              COUNT(*) AS cnt, NVL(SUM(p.amount), 0) AS total, NVL(SUM(p.mdr_amount), 0) AS mdr
+       FROM payments p
+       LEFT JOIN outlets ot ON ot.id = p.outlet_id
+       WHERE p.merchant_id = :merchantId AND ${incomeFilter('p.')}
+         AND p.created_at >= ${toQuery(monthStart)} AND p.created_at < ${toQuery(monthEnd)}
+         AND (:outletId IS NULL OR p.outlet_id = :outletId)
+       GROUP BY ${wibDay('p.created_at')}, ot.id, ot.code, ot.name, p.source
+       ORDER BY day, ot.code, p.source`,
       binds,
     ),
     query(
-      `SELECT source, NVL(SUM(amount), 0) AS total, COUNT(*) AS cnt, NVL(SUM(mdr_amount), 0) AS mdr
-       FROM payments
-       WHERE merchant_id = :merchantId AND ${incomeFilter()}
-         AND created_at >= ${toQuery(monthStart)} AND created_at < ${toQuery(monthEnd)} ${outletFilter}
-       GROUP BY source`,
-      binds,
-    ),
-    query(
-      // Hanya order PAID yang dihitung sebagai penjualan (konsisten dengan getSalesReport; BC-40)
-      `SELECT method, COUNT(*) AS cnt, NVL(SUM(net_total), 0) AS total
-       FROM orders
-       WHERE merchant_id = :merchantId AND status = 'PAID'
-         AND created_at >= ${toQuery(monthStart)} AND created_at < ${toQuery(monthEnd)}
-         AND (:outletId IS NULL OR outlet_id = :outletId)
-       GROUP BY method`,
+      // PAID = penjualan (konsisten dengan getSalesReport; BC-40). REFUNDED dilaporkan terpisah, tidak ikut penjualan.
+      `SELECT ${wibDay('o.created_at')} AS day, ot.id AS outlet_id, ot.code AS outlet_code, ot.name AS outlet_name, o.method,
+              COUNT(CASE WHEN o.status = 'PAID' THEN 1 END) AS cnt,
+              NVL(SUM(CASE WHEN o.status = 'PAID' THEN o.gross_total END), 0) AS gross,
+              NVL(SUM(CASE WHEN o.status = 'PAID' THEN o.discount END), 0) AS discount,
+              NVL(SUM(CASE WHEN o.status = 'PAID' THEN o.net_total END), 0) AS net,
+              COUNT(CASE WHEN o.status = 'REFUNDED' THEN 1 END) AS refund_cnt,
+              NVL(SUM(CASE WHEN o.status = 'REFUNDED' THEN o.net_total END), 0) AS refund_total
+       FROM orders o
+       LEFT JOIN outlets ot ON ot.id = o.outlet_id
+       WHERE o.merchant_id = :merchantId AND o.status IN ('PAID', 'REFUNDED')
+         AND o.created_at >= ${toQuery(monthStart)} AND o.created_at < ${toQuery(monthEnd)}
+         AND (:outletId IS NULL OR o.outlet_id = :outletId)
+       GROUP BY ${wibDay('o.created_at')}, ot.id, ot.code, ot.name, o.method
+       ORDER BY day, ot.code, o.method`,
       binds,
     ),
     outletId
-      ? Promise.resolve({ rows: [] })
-      : query(
-          `SELECT ot.id AS outlet_id, ot.code AS outlet_code, ot.name AS outlet_name,
-                  NVL(SUM(p.amount), 0) AS total, COUNT(p.id) AS cnt, NVL(SUM(p.mdr_amount), 0) AS mdr
-           FROM outlets ot
-           LEFT JOIN payments p ON p.outlet_id = ot.id AND p.merchant_id = :merchantId
-             AND ${incomeFilter('p.')} AND p.created_at >= ${toQuery(monthStart)} AND p.created_at < ${toQuery(monthEnd)}
-           WHERE ot.merchant_id = :merchantId
-           GROUP BY ot.id, ot.code, ot.name
-           ORDER BY ot.code`,
-          { merchantId },
-        ),
-  ]);
-  // Net = Bruto − MDR (MDR hanya di QRIS; CASH mdr=0 → net=bruto).
-  const withNet = (total, mdr) => ({ total, mdr, net: total - mdr });
-  return {
-    daily: daily.rows.map((d) => ({ date: d.DAY, count: Number(d.CNT), ...withNet(Number(d.TOTAL), Number(d.MDR)) })),
-    bySource: Object.fromEntries(source.rows.map((r) => [r.SOURCE, { count: Number(r.CNT), ...withNet(Number(r.TOTAL), Number(r.MDR)) }])),
-    posOrders: Object.fromEntries(posOrders.rows.map((r) => [r.METHOD, { total: Number(r.TOTAL), count: Number(r.CNT) }])),
-    byOutlet: outletId
       ? null
-      : byOutlet.rows.map((r) => ({
-          outlet: { id: r.OUTLET_ID, code: r.OUTLET_CODE, name: r.OUTLET_NAME },
-          count: Number(r.CNT),
-          ...withNet(Number(r.TOTAL), Number(r.MDR)),
-        })),
+      : query('SELECT id AS outlet_id, code AS outlet_code, name AS outlet_name FROM outlets WHERE merchant_id = :merchantId ORDER BY code', { merchantId }),
+    query(
+      `SELECT NVL(SUM(amount), 0) AS total
+       FROM payments
+       WHERE merchant_id = :merchantId AND ${incomeFilter()}
+         AND created_at >= ${toQuery(previousStart)} AND created_at < ${toQuery(previousEnd)}
+         AND (:outletId IS NULL OR outlet_id = :outletId)`,
+      binds,
+    ),
+  ]);
+  const outletOf = (r) => (r.OUTLET_ID ? { id: r.OUTLET_ID, code: r.OUTLET_CODE, name: r.OUTLET_NAME } : null);
+  return {
+    incomeRows: income.rows.map((r) => ({
+      date: r.DAY, outlet: outletOf(r), source: r.SOURCE, count: Number(r.CNT), total: Number(r.TOTAL), mdr: Number(r.MDR),
+    })),
+    orderRows: orders.rows.map((r) => ({
+      date: r.DAY,
+      outlet: outletOf(r),
+      method: r.METHOD,
+      count: Number(r.CNT),
+      gross: Number(r.GROSS),
+      discount: Number(r.DISCOUNT),
+      net: Number(r.NET),
+      refundCount: Number(r.REFUND_CNT),
+      refundTotal: Number(r.REFUND_TOTAL),
+    })),
+    outlets: outlets && outlets.rows.map(outletOf),
+    previousTotal: Number(previous.rows[0].TOTAL),
   };
 };
 

@@ -1,39 +1,69 @@
 /**
- * Rekap bulanan revenue sebagai PDF via pdfmake (ANL-03). Tabel, rata-kanan nominal, dan
- * pemisahan halaman otomatis — rekap bulan penuh tidak lagi terpotong.
+ * Rekap bulanan sebagai PDF A4 via pdfmake (ANL-03): ringkasan uang masuk, penjualan kasir, produk dan paket
+ * per outlet, lalu rincian harian. Warna dan huruf mengikuti token aplikasi mobile.
  *
- * pdfmake 0.3.x di Node: constructor Printer butuh font & urlResolver di-inject manual. Font Roboto
- * diambil dari vfs bawaan (tanpa berkas .ttf di repo). Dokumen ini tidak memuat URL/gambar, jadi
- * urlResolver cukup stub (resolve noop) — menghindari plumbing URLResolver/virtual-fs.
+ * pdfmake 0.3.x di Node: constructor Printer butuh font & urlResolver di-inject manual. Dokumen ini tidak
+ * memuat URL, jadi urlResolver cukup stub (resolve noop).
  */
+import { readFileSync } from 'node:fs';
 import PrinterMod from 'pdfmake/js/Printer.js';
-import pdfFonts from 'pdfmake/build/vfs_fonts.js';
+import { NO_OUTLET } from '../modules/analytics/recap.js';
+import { toJakartaIso } from './datetime.js';
+import { MERCHANT_TEXT, PILL, WORDMARK } from './qris-logo.js';
 
 const PdfPrinter = PrinterMod.default ?? PrinterMod;
-const vfs = pdfFonts.vfs ?? pdfFonts.default?.vfs ?? pdfFonts.default ?? pdfFonts;
 
-const NAVY = '#15294d';
-const MUTED = '#5a6472';
-const LIGHT = '#eef1f6';
-const BORDER = '#d5dae2';
-const ZEBRA = '#f7f9fc';
+const TEAL = '#3FD8D5';
+const TEAL_DARK = '#3AA8A0';
+const TEAL_TINT = '#F0FCFC';
+const INK = '#12302D';
+const MUTED = '#4D6461';
+const LINE = '#E5E8E8';
+const LINE_STRONG = '#7F9592';
 
-const rupiah = (n) => `Rp ${Number(n ?? 0).toLocaleString('id-ID')}`;
-const mdrOf = (o) => o?.mdr ?? 0;
-const netOf = (o) => o?.net ?? ((o?.total ?? 0) - mdrOf(o)); // Net = Bruto − MDR
+const PAGE = { width: 595.28, height: 841.89, margin: 36 };
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+const DAYS = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
+
+const number = (n) => Number(n ?? 0).toLocaleString('id-ID');
+const rupiah = (n) => `Rp${number(n)}`;
+const weekday = (date) => new Date(`${date}T00:00:00Z`).getUTCDay();
+const shortDate = (date) => `${Number(date.slice(8, 10))} ${MONTHS[Number(date.slice(5, 7)) - 1]}`;
+const share = (part, total) => (total ? `${Math.round((part / total) * 100)}%` : '-');
+// Font tidak memuat emoji; tanpa ini nama usaha/produk beremoji tercetak sebagai kotak kosong.
+const clean = (text) => String(text ?? '').replace(/\p{Extended_Pictographic}|\u200D|\uFE0F/gu, '').replace(/\s+/g, ' ').trim() || '-';
+
+/** Operator path PDF (qris-logo.js) → elemen <path> SVG. */
+const toSvgPaths = (ops, recolor = {}) => {
+  let fill = INK;
+  let d = '';
+  const paths = [];
+  for (const line of ops.split('\n')) {
+    const parts = line.trim().split(/\s+/);
+    const op = parts.pop();
+    if (op === 'rg') {
+      const hex = `#${parts.map((v) => Math.round(Number(v) * 255).toString(16).padStart(2, '0')).join('')}`;
+      fill = recolor[hex] ?? hex;
+    } else if (op === 'f') {
+      paths.push(`<path fill="${fill}" fill-rule="nonzero" d="${d}"/>`);
+      d = '';
+    } else {
+      d += `${op === 'h' ? 'Z' : op.toUpperCase()}${parts.join(' ')} `;
+    }
+  }
+  return paths.join('');
+};
+
+// Huruf "wondr" aslinya putih (untuk latar teal); di kertas putih dipakai teal tua.
+const LOGO = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="26 50 909 171">${toSvgPaths(WORDMARK, { '#ffffff': TEAL_DARK })}<rect x="${PILL[0]}" y="${PILL[1]}" width="${PILL[2]}" height="${PILL[3]}" rx="12" fill="#E6F776"/>${toSvgPaths(MERCHANT_TEXT)}</svg>`;
 
 let printer;
 const getPrinter = () => {
   if (!printer) {
-    const fonts = {
-      Roboto: {
-        normal: Buffer.from(vfs['Roboto-Regular.ttf'], 'base64'),
-        bold: Buffer.from(vfs['Roboto-Medium.ttf'], 'base64'),
-        italics: Buffer.from(vfs['Roboto-Italic.ttf'], 'base64'),
-        bolditalics: Buffer.from(vfs['Roboto-MediumItalic.ttf'], 'base64'),
-      },
-    };
-    printer = new PdfPrinter(fonts, undefined, { resolve() {}, async resolved() {} });
+    const font = (name) => readFileSync(new URL(`../assets/fonts/${name}.ttf`, import.meta.url));
+    const normal = font('PlusJakartaSans_400Regular');
+    const bold = font('PlusJakartaSans_700Bold');
+    printer = new PdfPrinter({ Jakarta: { normal, bold, italics: normal, bolditalics: bold } }, undefined, { resolve() {}, async resolved() {} });
   }
   return printer;
 };
@@ -49,177 +79,236 @@ const renderPdf = async (docDefinition) => {
   });
 };
 
-// Garis tipis horizontal + zebra baris genap (keterbacaan ala mutasi rekening). Header punya fill sendiri.
-const tableLayout = {
-  hLineWidth: (i, node) => (i === 0 || i === node.table.body.length ? 0.8 : 0.3),
-  vLineWidth: () => 0,
-  hLineColor: () => BORDER,
-  fillColor: (rowIndex) => (rowIndex > 0 && rowIndex % 2 === 0 ? ZEBRA : null),
-  paddingLeft: () => 6,
-  paddingRight: () => 6,
-  paddingTop: () => 4,
-  paddingBottom: () => 4,
-};
-
-const kpiCard = (label, value) => ({
-  table: {
-    widths: ['*'],
-    body: [[{ fillColor: LIGHT, border: [false, false, false, false], margin: [10, 7, 10, 7], stack: [
-      { text: label, color: MUTED, fontSize: 9 },
-      { text: value, bold: true, fontSize: 13, margin: [0, 2, 0, 0] },
-    ] }]],
-  },
-  layout: 'noBorders',
+const heading = (text, note) => ({
+  headlineLevel: 1,
+  margin: [0, 16, 0, 3],
+  columns: [
+    { text, bold: true, fontSize: 12, width: note ? 'auto' : '*' },
+    ...(note ? [{ text: note, fontSize: 8.5, color: MUTED, alignment: 'right', margin: [12, 3, 0, 0], width: '*' }] : []),
+  ],
 });
 
-/** Seksi tabel: judul + tabel (header tebal, kolom nominal rata-kanan). */
-const section = (title, headers, rows) => [
-  { text: title, bold: true, fontSize: 11, color: NAVY, margin: [0, 14, 0, 6] },
-  {
-    table: {
-      headerRows: 1,
-      widths: headers.map((h) => h.width),
-      body: [
-        headers.map((h) => ({ text: h.text, bold: true, alignment: h.alignment ?? 'left', fillColor: LIGHT })),
-        ...rows,
-      ],
-    },
-    layout: tableLayout,
-  },
-];
-
-const money = (n) => ({ text: rupiah(n), alignment: 'right' });
-const num = (n) => ({ text: String(n ?? 0), alignment: 'right' });
+const note = (text) => ({ text, color: MUTED, fontSize: 8.5, lineHeight: 1.25, margin: [0, 5, 0, 0] });
 
 /**
+ * Tabel dengan judul kolom yang berulang di tiap halaman. `columns` = [judul, lebar, rata kanan?].
+ * `strongAfter` berisi indeks baris data yang diberi garis lebih gelap (pemisah pekan).
+ */
+const table = (columns, rows, { total, padding = 4, strongAfter = new Set() } = {}) => {
+  const line = (values, extra) => values.map((value, i) => ({ text: value, alignment: columns[i][2] ? 'right' : 'left', ...extra }));
+  const body = [line(columns.map(([title]) => title), { bold: true, color: MUTED }), ...rows.map((row) => line(row)), ...(total ? [line(total, { bold: true })] : [])];
+  return {
+    table: { headerRows: 1, keepWithHeaderRows: 1, dontBreakRows: true, widths: columns.map(([, width]) => width), body },
+    layout: {
+      hLineWidth: (i) => (i === 0 || i === body.length ? 0 : 0.6),
+      hLineColor: (i) => {
+        if (total && i === body.length - 1) return INK;
+        return i === 1 || strongAfter.has(i - 2) ? LINE_STRONG : LINE;
+      },
+      vLineWidth: () => 0,
+      paddingLeft: () => 5,
+      paddingRight: () => 5,
+      paddingTop: () => padding,
+      paddingBottom: () => padding,
+    },
+  };
+};
+
+const incomeColumns = (...first) => [
+  ...first, ['Transaksi', 52, true], ['Uang masuk', 82, true], ['MDR', 66, true], ['Dana bersih', 82, true],
+];
+const incomeCells = (r) => [number(r.count), rupiah(r.total), rupiah(r.mdr), rupiah(r.net)];
+
+const summary = (total, previous) => {
+  const change = previous?.total ? ((total.total - previous.total) / previous.total) * 100 : null;
+  const percent = change === null ? '' : `${Math.abs(change).toLocaleString('id-ID', { maximumFractionDigits: 1 })}%`;
+  const direction = change > 0 ? `Naik ${percent}` : `Turun ${percent}`;
+  const compared = change === null ? 'Pembayaran QRIS berhasil' : `${change === 0 ? 'Sama dengan' : `${direction} dari`} ${previous.label} (${rupiah(previous.total)})`;
+  const figure = (label, value, detail, fontSize = 17) => ({
+    stack: [
+      { text: label, color: MUTED, fontSize: 9 },
+      { text: value, bold: true, fontSize, margin: [0, 2 + (17 - fontSize) / 2, 0, 2 + (17 - fontSize) / 2] },
+      { text: detail, color: MUTED, fontSize: 8 },
+    ],
+  });
+  const operator = (text) => ({ text, color: MUTED, fontSize: 15, alignment: 'center', margin: [0, 13, 0, 0] });
+  return {
+    margin: [0, 14, 0, 0],
+    table: {
+      widths: ['*', 16, 'auto', 16, 'auto'],
+      body: [[
+        figure('Uang masuk QRIS', rupiah(total.total), compared), operator('−'),
+        figure('Potongan MDR', rupiah(total.mdr), 'Biaya layanan QRIS', 14), operator('='),
+        figure('Dana bersih', rupiah(total.net), `${number(total.count)} transaksi`),
+      ]],
+    },
+    layout: {
+      hLineWidth: () => 0,
+      vLineWidth: () => 0,
+      fillColor: () => TEAL_TINT,
+      paddingLeft: (i) => (i === 0 ? 14 : 4),
+      paddingRight: (i) => (i === 4 ? 14 : 4),
+      paddingTop: () => 12,
+      paddingBottom: () => 12,
+    },
+  };
+};
+
+const cashierSection = ({ orders, ordersTotal: sum }) => {
+  if (!sum.count && !sum.refundCount) return [];
+  const out = [
+    heading('Penjualan kasir', 'Order lunas, tunai dan QRIS'),
+    table(
+      [['Metode', '*'], ['Order', 52, true], ['Penjualan kotor', 92, true], ['Diskon', 76, true], ['Penjualan bersih', 92, true]],
+      orders.map((o) => [o.label, number(o.count), rupiah(o.gross), rupiah(o.discount), rupiah(o.net)]),
+      { total: ['Total', number(sum.count), rupiah(sum.gross), rupiah(sum.discount), rupiah(sum.net)] },
+    ),
+    note('Tunai tidak termasuk uang masuk QRIS di atas. Penjualan QRIS dari kasir sudah termasuk, di baris POS Kasir.'),
+  ];
+  if (sum.refundCount) {
+    out.push(
+      heading('Refund', 'Tidak dihitung dalam penjualan kasir'),
+      table(
+        [['Metode', '*'], ['Order', 52, true], ['Nilai refund', 92, true]],
+        orders.filter((o) => o.refundCount).map((o) => [o.label, number(o.refundCount), rupiah(o.refundTotal)]),
+        { total: ['Total', number(sum.refundCount), rupiah(sum.refundTotal)] },
+      ),
+      note('Pembayaran QRIS dari order yang direfund tetap tercatat sebagai uang masuk, tetapi tidak ikut dicairkan bila refund dicatat sebelum pencairan.'),
+    );
+  }
+  return out;
+};
+
+const outletLabel = (outlet) => (outlet?.id ? clean(`${outlet.code} - ${outlet.name}`) : NO_OUTLET.name);
+
+const productSections = ({ productBreakdown = [], bundleSales = [] } = {}) => {
+  const add = (rows, key) => rows.reduce((sum, row) => sum + row[key], 0);
+  const groups = Map.groupBy(productBreakdown, (p) => p.outlet?.id ?? null);
+  const out = [...groups.values()].flatMap((rows) => [
+    heading(`Produk terjual · ${outletLabel(rows[0].outlet)}`),
+    table(
+      [['Produk', '*'], ['Satuan', 44, true], ['Lewat paket', 60, true], ['Terjual', 44, true], ['Pendapatan', 82, true], ['HPP', 82, true]],
+      rows.map((p) => [
+        clean(p.name), number(p.singleQuantity), number(p.bundleQuantity), number(p.quantity), rupiah(p.total), p.cost == null ? '-' : rupiah(p.cost),
+      ]),
+      {
+        total: [
+          'Total', number(add(rows, 'singleQuantity')), number(add(rows, 'bundleQuantity')), number(add(rows, 'quantity')), rupiah(add(rows, 'total')),
+          rows.some((p) => p.cost == null) ? '-' : rupiah(add(rows, 'cost')),
+        ],
+      },
+    ),
+  ]);
+  if (out.length) out.push(note('Pendapatan produk dihitung sebelum diskon order. HPP "-" berarti ada harga modal yang belum diisi.'));
+  if (bundleSales.length) {
+    out.push(
+      heading('Paket terjual', 'Pendapatannya sudah dibagi ke produk di atas'),
+      table(
+        [['Paket', '*'], ['Outlet', 170], ['Terjual', 52, true], ['Pendapatan', 82, true]],
+        bundleSales.map((b) => [clean(b.name), outletLabel(b.outlet), number(b.quantity), rupiah(b.total)]),
+        { total: ['Total', '', number(add(bundleSales, 'quantity')), rupiah(add(bundleSales, 'total'))] },
+      ),
+    );
+  }
+  return out;
+};
+
+const dailySection = ({ daily, total }) => {
+  if (!daily.length) return [];
+  const sundays = new Set(daily.flatMap((d, i) => (weekday(d.date) === 0 && i < daily.length - 1 ? [i] : [])));
+  const definition = (term, text) => ({ stack: [{ text: term, bold: true }, { text, color: MUTED, lineHeight: 1.2 }], fontSize: 8.5 });
+  return [
+    { text: 'Rincian harian', bold: true, fontSize: 16, pageBreak: 'before' },
+    { ...note('Uang masuk QRIS per tanggal (WIB). Garis yang lebih gelap memisahkan tiap pekan.'), margin: [0, 2, 0, 10] },
+    table(
+      incomeColumns(['Tanggal', '*']),
+      daily.map((d) => [`${DAYS[weekday(d.date)]}, ${shortDate(d.date)}`, ...incomeCells(d)]),
+      { total: ['Total', ...incomeCells(total)], padding: 2.6, strongAfter: sundays },
+    ),
+    {
+      margin: [0, 12, 0, 0],
+      columnGap: 16,
+      columns: [
+        definition('Uang masuk', 'Pembayaran QRIS yang berhasil. Tunai tidak dihitung.'),
+        definition('MDR', 'Biaya layanan QRIS yang dipotong dari pembayaran.'),
+        definition('Dana bersih', 'Uang masuk dikurangi MDR, menurut tanggal bayar. Tanggal cair ke rekening bisa berbeda.'),
+      ],
+    },
+  ];
+};
+
+/**
+ * @param {object} input
+ * @param {ReturnType<typeof import('../modules/analytics/recap.js').buildRecap>} input.recap
+ * @param {{label: string, total: number}|null} input.previous periode pembanding; null = tidak ditampilkan.
  * @returns {Promise<Buffer>} PDF rekap bulanan.
  */
-export const buildRecapPdf = async ({
-  merchantName, month, monthLabel, daily, bySource, posOrders, byOutlet = null, outletLabel = null, productSales = null,
-}) => {
-  const totalRevenue = daily.reduce((s, d) => s + d.total, 0);
-  const totalCount = daily.reduce((s, d) => s + d.count, 0);
-  const totalMdr = daily.reduce((s, d) => s + mdrOf(d), 0);
-  const totalNet = totalRevenue - totalMdr;
+export const buildRecapPdf = async ({ merchantName, monthLabel, periodLabel, outlet = null, recap, productSales, previous = null, now = new Date() }) => {
+  const { total, bySource, byOutlet } = recap;
+  const merchant = clean(merchantName);
+  const wib = toJakartaIso(now);
+  const createdAt = `${shortDate(wib)} ${wib.slice(0, 4)}, ${wib.slice(11, 16).replace(':', '.')} WIB`;
+  const totalRow = incomeCells(total);
 
   const content = [
-    // Header band
     {
-      table: { widths: ['*'], body: [[{ fillColor: NAVY, border: [false, false, false, false], margin: [14, 12, 14, 12], stack: [
-        { text: 'wondr Merchant', color: 'white', bold: true, fontSize: 16 },
-        { text: `Rekap Pendapatan — ${monthLabel}`, color: 'white', fontSize: 11, margin: [0, 2, 0, 0] },
-      ] }]] },
-      layout: 'noBorders',
+      columns: [
+        { svg: LOGO, width: 128 },
+        {
+          alignment: 'right',
+          lineHeight: 1.25,
+          fontSize: 9.5,
+          stack: [
+            { text: merchant, bold: true },
+            { text: outlet ? outletLabel(outlet) : `Semua outlet (${byOutlet?.length ?? 0})`, color: MUTED },
+            { text: periodLabel, color: MUTED },
+          ],
+        },
+      ],
     },
-    { text: `${merchantName || '-'}  ·  ${outletLabel ?? 'Semua Outlet'}  ·  Periode ${month}`, color: MUTED, fontSize: 9, margin: [2, 6, 0, 0] },
-    // KPI
-    { columns: [
-      kpiCard('Total Penerimaan', rupiah(totalRevenue)),
-      kpiCard('Total MDR', rupiah(totalMdr)),
-      kpiCard('Dana Bersih', rupiah(totalNet)),
-      kpiCard('Jumlah Transaksi', String(totalCount)),
-    ], columnGap: 8, margin: [0, 12, 0, 0] },
+    { text: `Rekap ${monthLabel}`, bold: true, fontSize: 24, margin: [0, 10, 0, 0] },
+    summary(total, previous),
+    heading('Dari mana uangnya'),
+    table(
+      [...incomeColumns(['Sumber', '*']), ['Porsi', 40, true]],
+      bySource.map((s) => [s.label, ...incomeCells(s), share(s.total, total.total)]),
+      { total: ['Total', ...totalRow, total.total ? '100%' : '-'] },
+    ),
   ];
-
-  // Per sumber
-  const sourceLabels = { STATIC_QRIS: 'QRIS Statis', TERIMA_PEMBAYARAN: 'Terima Pembayaran', POS: 'POS Kasir' };
-  content.push(...section(
-    'Rincian Per Sumber',
-    [
-      { text: 'Sumber', width: '*' },
-      { text: 'Bruto', width: 'auto', alignment: 'right' },
-      { text: 'MDR', width: 'auto', alignment: 'right' },
-      { text: 'Dana Bersih', width: 'auto', alignment: 'right' },
-      { text: 'Trx', width: 'auto', alignment: 'right' },
-    ],
-    Object.entries(sourceLabels).map(([src, label]) => {
-      const s = bySource[src] ?? { total: 0, count: 0 };
-      return [label, money(s.total), money(mdrOf(s)), money(netOf(s)), num(s.count)];
-    }),
-  ));
-
-  // Ringkasan order POS (jika ada)
-  if (Object.values(posOrders).some((v) => v.count > 0)) {
-    content.push(...section(
-      'Ringkasan Order POS',
-      [{ text: 'Metode', width: '*' }, { text: 'Total', width: 'auto', alignment: 'right' }, { text: 'Order', width: 'auto', alignment: 'right' }],
-      Object.entries(posOrders).map(([method, v]) => [method, money(v.total), num(v.count)]),
-    ));
-  }
-
-  // Penjualan paket & rincian produk (PRD-12): komponen paket ikut dihitung per produk tanpa hitungan ganda.
-  const outletName = (o) => (o ? `${o.code} - ${o.name}` : '-');
-  if (productSales?.bundleSales?.length) {
-    content.push(...section(
-      'Penjualan Paket',
-      [
-        { text: 'Outlet', width: 'auto' },
-        { text: 'Paket', width: '*' },
-        { text: 'Terjual', width: 'auto', alignment: 'right' },
-        { text: 'Pendapatan', width: 'auto', alignment: 'right' },
-      ],
-      productSales.bundleSales.map((b) => [outletName(b.outlet), b.name, num(b.quantity), money(b.total)]),
-    ));
-  }
-  if (productSales?.productBreakdown?.length) {
-    content.push(...section(
-      'Rincian Produk',
-      [
-        { text: 'Outlet', width: 'auto' },
-        { text: 'Produk', width: '*' },
-        { text: 'Satuan', width: 'auto', alignment: 'right' },
-        { text: 'Via Paket', width: 'auto', alignment: 'right' },
-        { text: 'Pendapatan', width: 'auto', alignment: 'right' },
-        { text: 'HPP', width: 'auto', alignment: 'right' },
-      ],
-      productSales.productBreakdown.map((p) => [
-        outletName(p.outlet), p.name, num(p.singleQuantity), num(p.bundleQuantity), money(p.total),
-        p.cost == null ? { text: '-', alignment: 'right' } : money(p.cost),
-      ]),
-    ));
-  }
-
-  // Per outlet (jika semua outlet)
   if (byOutlet?.length) {
-    content.push(...section(
-      'Rincian Per Outlet',
-      [
-        { text: 'Kode', width: 'auto' },
-        { text: 'Nama', width: '*' },
-        { text: 'Bruto', width: 'auto', alignment: 'right' },
-        { text: 'MDR', width: 'auto', alignment: 'right' },
-        { text: 'Dana Bersih', width: 'auto', alignment: 'right' },
-        { text: 'Trx', width: 'auto', alignment: 'right' },
-      ],
-      byOutlet.map((row) => [row.outlet.code, row.outlet.name, money(row.total), money(mdrOf(row)), money(netOf(row)), num(row.count)]),
-    ));
+    content.push(
+      heading('Per outlet'),
+      table(
+        [...incomeColumns(['Kode', 'auto'], ['Outlet', '*']), ['Porsi', 40, true]],
+        byOutlet.map((o) => [clean(o.outlet.code), clean(o.outlet.name), ...incomeCells(o), share(o.total, total.total)]),
+        { total: ['Total', '', ...totalRow, total.total ? '100%' : '-'] },
+      ),
+    );
   }
-
-  // Rincian harian — pdfmake pecah halaman otomatis, header berulang (headerRows:1)
-  if (daily.length) {
-    content.push(...section(
-      'Rincian Harian',
-      [
-        { text: 'Tanggal', width: '*' },
-        { text: 'Bruto', width: 'auto', alignment: 'right' },
-        { text: 'MDR', width: 'auto', alignment: 'right' },
-        { text: 'Dana Bersih', width: 'auto', alignment: 'right' },
-        { text: 'Trx', width: 'auto', alignment: 'right' },
-      ],
-      daily.map((d) => [d.date, money(d.total), money(mdrOf(d)), money(netOf(d)), num(d.count)]),
-    ));
-  }
+  content.push(...cashierSection(recap), ...productSections(productSales), ...dailySection(recap));
 
   return renderPdf({
     pageSize: 'A4',
-    pageMargins: [40, 44, 40, 48],
-    defaultStyle: { font: 'Roboto', fontSize: 10 },
+    pageMargins: [PAGE.margin, 34, PAGE.margin, 50],
+    info: { title: `Rekap ${monthLabel} - ${merchant}` },
+    defaultStyle: { font: 'Jakarta', fontSize: 9.5, color: INK },
+    background: { canvas: [{ type: 'rect', x: 0, y: 0, w: PAGE.width, h: 8, color: TEAL }] },
     content,
+    // Judul bagian tidak boleh tertinggal sendirian di dasar halaman.
+    pageBreakBefore: (node) => node.headlineLevel === 1 && node.startPosition.top > PAGE.height - 130,
     footer: (currentPage, pageCount) => ({
-      margin: [40, 0, 40, 0],
-      columns: [
-        { text: 'Dicetak dari wondr Merchant', color: MUTED, fontSize: 8 },
-        { text: `Halaman ${currentPage} / ${pageCount}`, color: MUTED, fontSize: 8, alignment: 'right' },
+      margin: [PAGE.margin, 8, PAGE.margin, 0],
+      fontSize: 8,
+      color: MUTED,
+      stack: [
+        { canvas: [{ type: 'line', x1: 0, y1: 0, x2: PAGE.width - PAGE.margin * 2, y2: 0, lineWidth: 0.6, lineColor: LINE_STRONG }] },
+        {
+          margin: [0, 6, 0, 0],
+          columns: [
+            { text: `${merchant} · Rekap ${monthLabel} · dibuat ${createdAt}` },
+            { text: `Halaman ${currentPage} dari ${pageCount}`, alignment: 'right', width: 90 },
+          ],
+        },
       ],
     }),
   });

@@ -1,11 +1,13 @@
 import { FieldErrorCode } from '../../constants/error-codes.js';
 import { AppError } from '../../utils/app-error.js';
 import { jakartaStartOfDay, toJakartaIso } from '../../utils/datetime.js';
+import { buildRecapCsv } from '../../utils/recap-csv.js';
 import { buildRecapPdf } from '../../utils/recap-pdf.js';
 import { resolveOutletId } from '../../middlewares/auth.js';
 import * as merchantRepo from '../merchant/merchant.repository.js';
 import * as posRepo from '../pos/pos.repository.js';
 import * as repo from './analytics.repository.js';
+import { buildRecap } from './recap.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -122,99 +124,73 @@ export const getRevenueByOutlet = async (user, { dateFrom, dateTo } = {}) => {
   return repo.getRevenueByOutlet(user.merchantId, range.fromIso, range.toIso);
 };
 
-/** GET /analytics/revenue/export — rekap bulanan sebagai PDF atau CSV. */
-export const exportRevenue = async (user, { month, format, outletId: requestedOutletId }) => {
-  const outletId = await ownedOutletId(user, requestedOutletId);
-  const [year, mo] = month.split('-').map(Number);
-  const monthStart = new Date(`${month}-01T00:00:00+07:00`).toISOString();
-  const monthEnd = new Date(new Date(monthStart).getTime() + daysInMonth(year, mo) * DAY_MS).toISOString();
-  const monthLabel = new Date(`${month}-15T00:00:00Z`).toLocaleString('id-ID', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+const MONTH_NAMES = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
 
-  const merchant = await merchantRepo.findMerchantById(user.merchantId);
-  const [{ daily, bySource, posOrders, byOutlet }, outlet, productSales] = await Promise.all([
-    repo.getMonthlyRecap(user.merchantId, { monthStart, monthEnd, outletId }),
+/**
+ * Rentang WIB sebuah bulan rekap dan pembandingnya. Bulan berjalan berhenti di hari ini dan dibandingkan dengan
+ * tanggal yang sama bulan lalu, sama seperti layar Laporan.
+ */
+export const recapPeriod = (month, now = new Date()) => {
+  const [year, mo] = month.split('-').map(Number);
+  const lastDay = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const pad = (n) => String(n).padStart(2, '0');
+  const today = wibDateStr(now);
+  const from = `${month}-01`;
+  const monthEnd = `${month}-${pad(lastDay(year, mo))}`;
+  const running = today >= from && today < monthEnd;
+  const to = running ? today : monthEnd;
+
+  const [prevYear, prevMo] = mo === 1 ? [year - 1, 12] : [year, mo - 1];
+  const prevMonth = `${prevYear}-${pad(prevMo)}`;
+  const prevDay = running ? Math.min(Number(to.slice(8)), lastDay(prevYear, prevMo)) : lastDay(prevYear, prevMo);
+  const prevName = MONTH_NAMES[prevMo - 1];
+  const start = (date) => startOfWibDate(date).toISOString();
+  return {
+    monthLabel: `${MONTH_NAMES[mo - 1]} ${year}`,
+    periodLabel: `${to === from ? '1' : `1–${Number(to.slice(8))}`} ${MONTH_NAMES[mo - 1]} ${year}`,
+    dates: from > today ? [] : datesBetween(from, to),
+    monthStart: start(from),
+    monthEnd: start(shiftDateStr(monthEnd, 1)),
+    previousStart: start(`${prevMonth}-01`),
+    previousEnd: start(shiftDateStr(`${prevMonth}-${pad(prevDay)}`, 1)),
+    previousLabel: running ? `${prevDay === 1 ? '1' : `1–${prevDay}`} ${prevName}` : prevName,
+  };
+};
+
+const slug = (text) => text.normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+
+/** GET /analytics/revenue/export — rekap bulanan: PDF lengkap, atau CSV satu tabel sesuai `dataset`. */
+export const exportRevenue = async (user, { month, format, dataset, outletId: requestedOutletId }) => {
+  const outletId = await ownedOutletId(user, requestedOutletId);
+  const period = recapPeriod(month);
+  const { monthStart, monthEnd } = period;
+  const [merchant, rows, outlet, productSales] = await Promise.all([
+    merchantRepo.findMerchantById(user.merchantId),
+    repo.getMonthlyRecap(user.merchantId, { ...period, outletId }),
     outletId ? repo.findOutletRef(user.merchantId, outletId) : null,
-    // Penjualan paket & rincian produk (PRD-12, ANL-03); rentang order sama dengan ringkasan order POS (created_at).
+    // Penjualan paket & rincian produk (PRD-12, ANL-03); rentang order sama dengan ringkasan order kasir (created_at).
     posRepo.getProductSales(user.merchantId, { fromIso: monthStart, toIso: monthEnd, outletId, dateColumn: 'created_at' }),
   ]);
-  const outletLabel = outlet ? `${outlet.code} - ${outlet.name}` : null;
+  const outletSlug = outlet ? slug(`${outlet.code}-${outlet.name}`) : 'semua-outlet';
 
   if (format === 'csv') {
     return {
-      contentType: 'text/csv',
-      fileName: `rekap-${month}.csv`,
-      buffer: buildCsv(monthLabel, daily, bySource, posOrders, { byOutlet, outletLabel, productSales }),
+      contentType: 'text/csv; charset=utf-8',
+      fileName: `rekap-${dataset}_${month}_${outletSlug}.csv`,
+      buffer: buildRecapCsv(dataset, { ...rows, productSales }),
     };
   }
   return {
     contentType: 'application/pdf',
-    fileName: `rekap-${month}.pdf`,
+    fileName: `rekap_${month}_${outletSlug}.pdf`,
     buffer: await buildRecapPdf({
-      merchantName: merchant?.businessName ?? '',
-      month,
-      monthLabel,
-      daily,
-      bySource,
-      posOrders,
-      byOutlet,
-      outletLabel,
+      merchantName: merchant?.businessName,
+      monthLabel: period.monthLabel,
+      periodLabel: period.periodLabel,
+      outlet,
+      recap: buildRecap({ dates: period.dates, ...rows }),
       productSales,
+      previous: { label: period.previousLabel, total: rows.previousTotal },
     }),
   };
-};
-
-const daysInMonth = (year, month) => new Date(year, month, 0).getDate();
-
-// Sel angka dibiarkan numerik (tanpa "Rp") agar Excel bisa menjumlah/sort; teks di-escape bila memuat koma/kutip.
-const csvCell = (v) => {
-  const s = String(v ?? '');
-  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-};
-const csvRow = (...cells) => cells.map(csvCell).join(',');
-
-const mdrOf = (o) => o?.mdr ?? 0;
-const netOf = (o) => o?.net ?? ((o?.total ?? 0) - mdrOf(o)); // Net = Bruto − MDR
-
-const outletName = (o) => (o ? `${o.code} - ${o.name}` : '-');
-
-const buildCsv = (monthLabel, daily, bySource, posOrders, { byOutlet = null, outletLabel = null, productSales = null } = {}) => {
-  const totalBruto = daily.reduce((s, d) => s + d.total, 0);
-  const totalMdr = daily.reduce((s, d) => s + mdrOf(d), 0);
-  const src = (key) => bySource[key] ?? { total: 0, count: 0 };
-  const lines = [
-    csvRow('Rekap Revenue', monthLabel),
-    ...(outletLabel ? [csvRow('Outlet', outletLabel)] : []),
-    '',
-    csvRow('Total Penerimaan (Rp)', totalBruto),
-    csvRow('Total MDR (Rp)', totalMdr),
-    csvRow('Dana Bersih (Rp)', totalBruto - totalMdr),
-    csvRow('Jumlah Transaksi', daily.reduce((s, d) => s + d.count, 0)),
-    '',
-    'Rincian Per Sumber',
-    csvRow('Sumber', 'Bruto (Rp)', 'MDR (Rp)', 'Dana Bersih (Rp)', 'Transaksi'),
-    ...[['QRIS Statis', 'STATIC_QRIS'], ['Terima Pembayaran', 'TERIMA_PEMBAYARAN'], ['POS Kasir', 'POS']].map(([label, key]) =>
-      csvRow(label, src(key).total, mdrOf(src(key)), netOf(src(key)), src(key).count),
-    ),
-  ];
-  if (Object.values(posOrders).some((v) => v.count > 0)) {
-    lines.push('', 'Ringkasan Order POS', csvRow('Metode', 'Total (Rp)', 'Order'));
-    for (const [method, v] of Object.entries(posOrders)) lines.push(csvRow(method, v.total, v.count));
-  }
-  if (productSales?.bundleSales.length) {
-    lines.push('', 'Penjualan Paket', csvRow('Outlet', 'Paket', 'Terjual', 'Pendapatan (Rp)'));
-    for (const b of productSales.bundleSales) lines.push(csvRow(outletName(b.outlet), b.name, b.quantity, b.total));
-  }
-  if (productSales?.productBreakdown.length) {
-    lines.push('', 'Rincian Produk', csvRow('Outlet', 'Produk', 'Satuan', 'Via Paket', 'Total Terjual', 'Pendapatan (Rp)', 'HPP (Rp)'));
-    for (const p of productSales.productBreakdown) {
-      lines.push(csvRow(outletName(p.outlet), p.name, p.singleQuantity, p.bundleQuantity, p.quantity, p.total, p.cost ?? ''));
-    }
-  }
-  if (byOutlet) {
-    lines.push('', 'Rincian Per Outlet', csvRow('Kode', 'Nama', 'Bruto (Rp)', 'MDR (Rp)', 'Dana Bersih (Rp)', 'Transaksi'));
-    for (const row of byOutlet) lines.push(csvRow(row.outlet.code, row.outlet.name, row.total, mdrOf(row), netOf(row), row.count));
-  }
-  lines.push('', 'Rincian Harian', csvRow('Tanggal', 'Bruto (Rp)', 'MDR (Rp)', 'Dana Bersih (Rp)', 'Transaksi'));
-  for (const d of daily) lines.push(csvRow(d.date, d.total, mdrOf(d), netOf(d), d.count));
-  return Buffer.from(lines.join('\r\n'), 'utf-8');
 };

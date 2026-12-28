@@ -161,7 +161,7 @@ Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (D
   - `GET /analytics/revenue` — dashboard hari ini/7h/30h + rincian harian 7h (WIB-aware)
   - `GET /analytics/busy-hours` — distribusi jam 0–23 transaksi SUCCESS 7 hari
   - `GET /analytics/by-source` — rincian per sumber (staticQris/receivePayment/pos) dengan filter dateFrom/dateTo
-  - `GET /analytics/revenue/export` — rekap bulanan ?month=YYYY-MM&format=pdf|csv (raw PDF tanpa library)
+  - `GET /analytics/revenue/export` — rekap bulanan ?month=YYYY-MM&format=pdf|csv&dataset=uang-masuk|order-kasir|produk|paket (PDF via pdfmake; `dataset` hanya untuk CSV)
   - `GET /notifications` — daftar notifikasi (unreadOnly, pagination)
   - `POST /notifications/read-all` → `{ updated: int }`
   - `PATCH /notifications/{id}/read` → NotificationItem
@@ -412,7 +412,7 @@ Format tiap milestone: **Tujuan · Komponen · Dependensi · Definisi Selesai (D
 | `Order.items[]` (detail, struk, checkout) | `OrderItem.productType` + `components[]` (`OrderItemComponent`, total = alokasi). Baris `COMPONENT` **tidak** muncul di level atas `items`, jadi klien lama tetap menampilkan paket sebagai satu baris |
 | `POST /pos/catalog/copy` | `CopyCatalogResult.bundlesCopied`, `bundlesSkipped`; `productsCopied` = produk SINGLE |
 | `GET /pos/reports/sales` | `bundleSales[]` (`BundleSalesItem`), `productBreakdown[]` (`ProductSalesItem`: satuan vs lewat paket), `TopProduct.bundleQuantity` |
-| `GET /analytics/revenue/export` | Bagian Penjualan Paket + Rincian Produk per outlet (PDF & CSV) |
+| `GET /analytics/revenue/export` | Bagian produk + paket per outlet (PDF; CSV lewat `dataset=produk` dan `dataset=paket`) |
 
 - **Implementasi**:
   - **Migrasi aditif** `<ts>__bundle_products.sql` (pola M9–M11): `products.product_type`, tabel `bundle_components`, `order_items.item_type` + `parent_item_id`. Rollback: drop kolom/tabel (order paket yang sudah ada kehilangan struktur induk-anak).

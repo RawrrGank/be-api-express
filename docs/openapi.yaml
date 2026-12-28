@@ -4051,10 +4051,11 @@ paths:
       operationId: exportMonthlyRecap
       summary: Unduh rekap bulanan
       description: >-
-        Rekap pemasukan + penjualan (bila POS aktif) sebagai PDF/CSV (ANL-03), per outlet atau semua outlet (dengan kolom
-        outlet). Total, rincian per sumber, per outlet, dan harian hanya menghitung QRIS SUCCESS; pembayaran TUNAI hanya
-        tampil di bagian ringkasan order POS (POS-03). Bila POS aktif, ditambah bagian Penjualan Paket dan Rincian Produk
-        per outlet (satuan vs lewat paket) dengan aturan yang sama seperti laporan penjualan POS (PRD-12).
+        Rekap uang masuk + penjualan kasir (bila POS aktif) sebagai PDF/CSV (ANL-03), per outlet atau semua outlet. Uang
+        masuk (total, per sumber, per outlet, harian) hanya menghitung QRIS SUCCESS; TUNAI, diskon, dan refund hanya tampil
+        di penjualan kasir (POS-03). PDF memuat semua bagian, termasuk produk dan paket per outlet dengan aturan laporan
+        penjualan POS (PRD-12), serta pembanding bulan lalu. CSV memuat satu tabel sesuai `dataset`, berpemisah titik koma
+        dan UTF-8 BOM; bila tidak ada data, isinya hanya baris judul kolom.
       tags: [Analytics]
       security:
         - bearerAuth: []
@@ -4064,12 +4065,19 @@ paths:
           in: query
           description: "Bulan rekap, format YYYY-MM."
           required: true
-          schema: { type: string, pattern: '^[0-9]{4}-[0-9]{2}$', example: '2026-12' }
+          schema: { type: string, pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$', example: '2026-12' }
         - name: format
           in: query
           description: "Format berkas unduhan: pdf atau csv."
           required: false
           schema: { type: string, enum: [pdf, csv], default: pdf }
+        - name: dataset
+          in: query
+          description: >-
+            Isi berkas CSV: `uang-masuk` (tanggal × outlet × sumber), `order-kasir` (tanggal × outlet × metode), `produk`
+            (outlet × produk), atau `paket` (outlet × paket). Diabaikan untuk PDF.
+          required: false
+          schema: { type: string, enum: [uang-masuk, order-kasir, produk, paket], default: uang-masuk }
       responses:
         '200':
           description: Berkas rekap.

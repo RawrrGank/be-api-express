@@ -202,7 +202,7 @@ Daftar kejadian yang memicu notifikasi:
 | ANL-04 | Rincian per sumber pembayaran | S | Total dan jumlah transaksi dipisah per sumber: QRIS statis, Terima Pembayaran, dan POS (khusus merchant yang mengaktifkan POS), per outlet atau semua outlet |
 | ANL-06 | Perbandingan antaroutlet | S | Saat “Semua outlet” dipilih, dashboard web menampilkan total uang masuk dan jumlah transaksi per outlet untuk periode terpilih, diurutkan dari terbesar; outlet nonaktif tetap tampil jika punya transaksi di periode itu |
 | QR-12 | Unduh QRIS statis siap cetak *(v2.2)* | M | Per outlet: berkas PDF berisi QR outlet, logo QRIS, nama tampilan QRIS outlet, nama outlet, dan NMID outlet, siap dicetak dan ditempel di outlet tersebut |
-| ANL-03 | Unduh rekap bulanan *(v2.5)* | C | Rekap uang masuk, ditambah penjualan jika POS aktif, per outlet atau semua outlet (dengan kolom outlet), bisa diunduh sebagai PDF atau CSV. Jika POS aktif, rekap juga memuat penjualan per paket dan rincian per produk per outlet dengan aturan yang sama seperti POS-08 |
+| ANL-03 | Unduh rekap bulanan *(v2.5)* | C | Rekap uang masuk, ditambah penjualan jika POS aktif, per outlet atau semua outlet (dengan kolom outlet), bisa diunduh sebagai PDF atau CSV. Jika POS aktif, rekap juga memuat penjualan per paket dan rincian per produk per outlet dengan aturan yang sama seperti POS-08. PDF memuat semua bagian sekaligus: ringkasan dengan pembanding bulan lalu, sumber, outlet, penjualan kasir (tunai, QRIS, diskon, refund), produk dan paket per outlet, serta semua tanggal. CSV berisi satu tabel per berkas yang dipilih saat mengunduh (uang masuk, order kasir, produk, atau paket), berpemisah titik koma dan UTF-8 BOM |
 
 Mutasi pembayaran di web mengikuti QR-10 dan QR-11 (bagian 3.4).
 

@@ -123,34 +123,30 @@ const summary = (total, previous) => {
   const change = previous?.total ? ((total.total - previous.total) / previous.total) * 100 : null;
   const percent = change === null ? '' : `${Math.abs(change).toLocaleString('id-ID', { maximumFractionDigits: 1 })}%`;
   const direction = change > 0 ? `Naik ${percent}` : `Turun ${percent}`;
-  const compared = change === null ? 'Pembayaran QRIS berhasil' : `${change === 0 ? 'Sama dengan' : `${direction} dari`} ${previous.label} (${rupiah(previous.total)})`;
-  const figure = (label, value, detail, fontSize = 17) => ({
+  const compared = change !== null && `${change === 0 ? 'Sama dengan' : `${direction} dari`} ${previous.label} (${rupiah(previous.total)})`;
+  const fontSize = rupiah(total.total).length > 15 ? 14 : 17; // nominal belasan miliar tetap satu baris
+  const figure = (label, value, detail) => ({
+    width: '*',
     stack: [
       { text: label, color: MUTED, fontSize: 9 },
-      { text: value, bold: true, fontSize, margin: [0, 2 + (17 - fontSize) / 2, 0, 2 + (17 - fontSize) / 2] },
+      { text: value, bold: true, fontSize, margin: [0, 2, 0, 2] },
       { text: detail, color: MUTED, fontSize: 8 },
     ],
   });
-  const operator = (text) => ({ text, color: MUTED, fontSize: 15, alignment: 'center', margin: [0, 13, 0, 0] });
+  const operator = (text) => ({ width: 16, text, color: MUTED, fontSize: 15, margin: [0, 13, 0, 0] });
+  // Tiga angka memakai lebar yang sama dan rata tengah; satu sel latar supaya tidak ada garis sambungan antar kolom.
+  const figures = {
+    columns: [
+      figure('Uang masuk QRIS', rupiah(total.total), `${number(total.count)} transaksi`), operator('−'),
+      figure('Potongan MDR', rupiah(total.mdr), 'Biaya layanan QRIS'), operator('='),
+      figure('Dana bersih', rupiah(total.net), 'Setelah potongan MDR'),
+    ],
+  };
+  const stack = compared ? [figures, { text: compared, color: MUTED, fontSize: 8.5, margin: [0, 9, 0, 0] }] : [figures];
   return {
     margin: [0, 14, 0, 0],
-    table: {
-      widths: ['*', 16, 'auto', 16, 'auto'],
-      body: [[
-        figure('Uang masuk QRIS', rupiah(total.total), compared), operator('−'),
-        figure('Potongan MDR', rupiah(total.mdr), 'Biaya layanan QRIS', 14), operator('='),
-        figure('Dana bersih', rupiah(total.net), `${number(total.count)} transaksi`),
-      ]],
-    },
-    layout: {
-      hLineWidth: () => 0,
-      vLineWidth: () => 0,
-      fillColor: () => TEAL_TINT,
-      paddingLeft: (i) => (i === 0 ? 14 : 4),
-      paddingRight: (i) => (i === 4 ? 14 : 4),
-      paddingTop: () => 12,
-      paddingBottom: () => 12,
-    },
+    table: { widths: ['*'], body: [[{ stack, alignment: 'center', fillColor: TEAL_TINT, margin: [6, 12, 6, 12] }]] },
+    layout: 'noBorders',
   };
 };
 

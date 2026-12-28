@@ -2798,7 +2798,8 @@ paths:
         (tanpa sinkronisasi ke sumber). Foto produk tidak ikut disalin. Sejak M12 (PRD-12): kriteria "pernah terjual"
         = `ever_sold` atau punya riwayat stok, sehingga paket yang pernah laku ikut dinonaktifkan, bukan dihapus. Paket
         aktif sumber ikut disalin dengan komponen yang menunjuk salinan produk di outlet tujuan; paket yang komponennya
-        tidak ikut tersalin dilewati dan dihitung di `bundlesSkipped`.
+        tidak ikut tersalin dilewati dan dihitung di `bundlesSkipped`. Outlet sumber tanpa produk satuan aktif ditolak
+        422 (`sourceOutletId`) sebelum katalog tujuan diubah.
       tags: [POS - Catalog]
       security:
         - bearerAuth: []

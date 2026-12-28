@@ -529,6 +529,15 @@ export const copyCatalog = async (user, { sourceOutletId: requestedSource, targe
 
   let filesToDelete = [];
   const result = await withTransaction(async (conn) => {
+    // Diperiksa sebelum reset: sumber tanpa produk satuan aktif hanya akan mengosongkan katalog tujuan.
+    // Paket saja tidak cukup, karena paket disalin bersama komponennya.
+    const sourceProducts = await repo.listActiveProductsForOutlet(sourceOutletId, conn);
+    const singles = sourceProducts.filter((p) => !isBundle(p));
+    if (!singles.length) {
+      const message = 'Outlet sumber tidak punya produk aktif untuk disalin';
+      throw AppError.validation([{ field: 'sourceOutletId', code: FieldErrorCode.INVALID_VALUE, message }], message);
+    }
+
     // 1) Reset katalog outlet tujuan: nonaktifkan produk terjual/ber-riwayat, hapus sisanya.
     // Paket tidak pernah punya riwayat stok (PRD-12), jadi untuk paket acuannya hanya order_items.
     const targetProducts = await repo.listProductsForOutlet(targetOutletId, conn);
@@ -564,8 +573,6 @@ export const copyCatalog = async (user, { sourceOutletId: requestedSource, targe
 
     // 3) Salin produk aktif sumber sebagai produk aktif baru di tujuan: produk satuan dulu (catat peta id),
     //    lalu paket dengan komponen yang menunjuk salinannya (PRD-12).
-    const sourceProducts = await repo.listActiveProductsForOutlet(sourceOutletId, conn);
-    const singles = sourceProducts.filter((p) => !isBundle(p));
     const bundles = sourceProducts.filter(isBundle);
     const copiedId = new Map();
     const copyProduct = async (p, overrides = {}) => {

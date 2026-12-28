@@ -18,6 +18,7 @@
     "user:backoffice": "node --env-file-if-exists=.env scripts/create-backoffice-user.js",
     "seed:merchant": "node --env-file-if-exists=.env scripts/seed-demo-merchant.js",
     "seed:pos": "node --env-file-if-exists=.env scripts/seed-demo-pos.js",
+    "seed:qris": "node --env-file-if-exists=.env scripts/seed-demo-pos.js --only static-qris",
     "sim:backfill": "node --env-file-if-exists=.env scripts/backfill-sim-accounts.js",
     "outlet:backfill": "node --env-file-if-exists=.env scripts/backfill-outlets.js"
   },

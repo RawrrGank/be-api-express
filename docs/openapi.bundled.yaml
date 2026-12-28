@@ -3436,7 +3436,7 @@ paths:
     post:
       operationId: createProduct
       summary: Buat produk
-      description: 'Nama unik per outlet (di antara produk aktif); SKU unik bila diisi; harga jual ≥ Rp1 (PRD-02, PRD-11). Paket dibuat dengan `productType: BUNDLE` + `components` (PRD-12): minimal 2 produk SINGLE aktif dari outlet yang sama, tanpa paket bersarang; komponen yang tidak memenuhi → 422 VALIDATION_ERROR per field `components.<i>.productId`.'
+      description: 'Nama unik per outlet (di antara produk aktif); SKU unik per outlet, dibuat otomatis bila kosong; harga jual ≥ Rp1 (PRD-02, PRD-11). Paket dibuat dengan `productType: BUNDLE` + `components` (PRD-12): minimal 2 produk SINGLE aktif dari outlet yang sama, tanpa paket bersarang; komponen yang tidak memenuhi → 422 VALIDATION_ERROR per field `components.<i>.productId`.'
       tags:
         - POS - Catalog
       security:
@@ -8292,7 +8292,7 @@ components:
           type:
             - string
             - 'null'
-          description: Opsional, unik per outlet bila diisi (PRD-02, PRD-11).
+          description: Unik per outlet; dibuat otomatis bila kosong saat produk dibuat (PRD-02, PRD-11). null hanya untuk data lama atau SKU yang dihapus.
         sellPrice:
           type: integer
           minimum: 1
@@ -8389,6 +8389,7 @@ components:
         sku:
           type: string
           maxLength: 50
+          description: Kosong = dibuat otomatis, mis. `SKU-9F2C41AB` (PRD-02).
         sellPrice:
           type: integer
           minimum: 1

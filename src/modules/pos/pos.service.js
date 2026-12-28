@@ -305,6 +305,9 @@ const insertProductRow = async (conn, { merchantId, outletId, actorId, component
   return id;
 };
 
+/** SKU untuk produk yang SKU-nya dikosongkan (PRD-02). Acak; keunikan per outlet tetap dijaga UX_PRODUCTS_OUTLET_SKU. */
+const autoSku = () => `SKU-${randomBytes(4).toString('hex').toUpperCase()}`;
+
 /** Kategori outlet berdasarkan nama; buat bila belum ada (tambah produk ke beberapa outlet PRD-11, impor CSV PRD-09). */
 const findOrCreateCategory = async (merchantId, outletId, name, conn, opts) => {
   const existing = await repo.findCategoryByName(outletId, name, conn, opts);
@@ -330,7 +333,7 @@ const insertImportedProduct = async (merchantId, { category, ...values }, actorI
   withTransaction(async (conn) => {
     const categoryId = values.categoryId ?? (await findOrCreateCategory(merchantId, outletId, category, conn, { ignoreCase: true }));
     await ensureCategory(merchantId, categoryId, conn, outletId);
-    return insertProductRow(conn, { merchantId, outletId, actorId, ...values, categoryId });
+    return insertProductRow(conn, { merchantId, outletId, actorId, ...values, sku: values.sku || autoSku(), categoryId });
   });
 
 const productUniqueError = (err) => {
@@ -357,6 +360,7 @@ export const createProduct = async (user, { outletId: requestedOutletId, outletI
       { field: 'outletIds', code: FieldErrorCode.NOT_ALLOWED, message: 'Paket hanya bisa dibuat di satu outlet; isi paket mengikuti produk outlet itu' },
     ]);
   }
+  const sku = body.sku || autoSku(); // satu SKU untuk semua outlet terpilih, sama seperti SKU isian sendiri
   try {
     const firstId = await withTransaction(async (conn) => {
       // categoryId dibuat FE di salah satu outlet terpilih; sebarkan ke outlet lain berdasarkan namanya.
@@ -365,7 +369,7 @@ export const createProduct = async (user, { outletId: requestedOutletId, outletI
       let first;
       for (const outletId of targets) {
         const outletCategoryId = await findOrCreateCategory(merchantId, outletId, srcCat.name, conn);
-        const id = await insertProductRow(conn, { merchantId, outletId, actorId: user.userId, ...body, categoryId: outletCategoryId });
+        const id = await insertProductRow(conn, { merchantId, outletId, actorId: user.userId, ...body, sku, categoryId: outletCategoryId });
         first ??= id;
       }
       return first;

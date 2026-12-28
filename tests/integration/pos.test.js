@@ -220,6 +220,18 @@ describe('M4 POS (integrasi)', { skip: !infraReady && 'Oracle/Redis tidak tersed
     assert.equal((await api(owner.token).delete(`/pos/products/${product.id}`)).status, 409);
   });
 
+  it('SKU kosong dibuat otomatis dan berbeda tiap produk (PRD-02, S7)', async () => {
+    const owner = await ownerWithMerchant();
+    await activate(owner);
+    const category = await createCategory(owner);
+    const a = await createProduct(owner, category.id);
+    const b = await createProduct(owner, category.id, { sku: '' });
+    for (const p of [a, b]) assert.match(p.sku ?? '', /^SKU-[0-9A-F]{8}$/);
+    assert.notEqual(a.sku, b.sku);
+    const found = await api(owner.token).get(`/pos/products?search=${a.sku}`);
+    assert.deepEqual(found.body.data.map((p) => p.id), [a.id]);
+  });
+
   it('produk tanpa batas stok yang pernah terjual tidak bisa dihapus (BC-25)', async () => {
     const owner = await ownerWithMerchant();
     await activate(owner);
@@ -267,6 +279,9 @@ describe('M4 POS (integrasi)', { skip: !infraReady && 'Oracle/Redis tidak tersed
     assert.deepEqual(categories.map((c) => c.name).sort(), ['Makanan', 'Minuman']);
     const products = (await api(owner.token).get(`/pos/products?categoryId=${minuman.id}`)).body.data;
     assert.deepEqual(products.map((p) => [p.name, p.stockCurrent]).sort(), [['Air Mineral', 8], ['Es Teh', 10]]);
+    const skuOf = Object.fromEntries(products.map((p) => [p.name, p.sku]));
+    assert.equal(skuOf['Es Teh'], 'TEH-1');
+    assert.match(skuOf['Air Mineral'] ?? '', /^SKU-[0-9A-F]{8}$/, 'SKU kosong di CSV dibuat otomatis (S7)');
   });
 
   it('mengimpor baris CSV valid tanpa membatalkan baris invalid dan mengunggah maksimal tiga foto', async () => {

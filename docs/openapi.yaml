@@ -2882,7 +2882,7 @@ paths:
       operationId: createProduct
       summary: Buat produk
       description: >-
-        Nama unik per outlet (di antara produk aktif); SKU unik bila diisi; harga jual ≥ Rp1 (PRD-02, PRD-11). Paket dibuat
+        Nama unik per outlet (di antara produk aktif); SKU unik per outlet, dibuat otomatis bila kosong; harga jual ≥ Rp1 (PRD-02, PRD-11). Paket dibuat
         dengan `productType: BUNDLE` + `components` (PRD-12): minimal 2 produk SINGLE aktif dari outlet yang sama, tanpa
         paket bersarang; komponen yang tidak memenuhi → 422 VALIDATION_ERROR per field `components.<i>.productId`.
       tags: [POS - Catalog]

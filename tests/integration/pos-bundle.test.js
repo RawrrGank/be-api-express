@@ -357,11 +357,14 @@ describe('Paket produk / bundle (integrasi)', { skip: !infraReady && 'Oracle/Red
     assert.equal(r.grossProfit, 78_000 - (3 * 6_000 + 4 * 4_000), 'HPP dari komponen');
 
     const month = new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 7);
-    const csv = await api(token).get(`/analytics/revenue/export?month=${month}&format=csv`);
-    assert.equal(csv.status, 200);
-    const text = csv.text ?? csv.body.toString();
-    assert.match(text, /Penjualan Paket/);
-    assert.match(text, /Rincian Produk/);
+    const exportCsv = async (dataset) => {
+      const csv = await api(token).get(`/analytics/revenue/export?month=${month}&format=csv&dataset=${dataset}`);
+      assert.equal(csv.status, 200);
+      return csv.text;
+    };
+    assert.match(await exportCsv('paket'), new RegExp(`;${bundle.name};2;60000\\r\\n`));
+    assert.match(await exportCsv('produk'), new RegExp(`;${kopi.name};1;2;3;\\d+;18000\\r\\n`));
+    assert.match(await exportCsv('order-kasir'), /;Tunai;1;78000;0;78000;0;0\r\n/);
     const pdf = await api(token).get(`/analytics/revenue/export?month=${month}`);
     assert.equal(pdf.status, 200);
   });

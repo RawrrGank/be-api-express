@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { RECAP_DATASETS } from '../../utils/recap-csv.js';
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Format: YYYY-MM-DD');
 const outletId = z.uuid('outletId harus UUID').optional();
@@ -21,7 +22,8 @@ export const revenueBySourceQuery = dateRangeQuery;
 export const revenueByOutletQuery = dateRangeQuery;
 
 export const exportQuery = z.object({
-  month: z.string().regex(/^\d{4}-\d{2}$/, 'Format: YYYY-MM'),
+  month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Format: YYYY-MM'),
   format: z.enum(['pdf', 'csv']).default('pdf'),
+  dataset: z.enum(RECAP_DATASETS).default('uang-masuk'), // hanya berlaku untuk CSV
   outletId,
 });

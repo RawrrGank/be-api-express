@@ -160,8 +160,9 @@ describe('M6 Analytics (integrasi)', { skip: !infraReady && 'Oracle/Redis tidak 
     const month = new Date(Date.parse(recent) + 7 * 60 * 60 * 1000).toISOString().slice(0, 7); // bulan WIB
     const csv = await api(owner.token).get(`/analytics/revenue/export?month=${month}&format=csv`);
     assert.equal(csv.status, 200);
-    assert.match(csv.text, /Total Penerimaan \(Rp\),5000\r\n/);
-    assert.match(csv.text, /POS Kasir,5000,0,5000,1\r\n/); // Bruto, MDR, Dana Bersih, Transaksi
+    const [, ...rows] = csv.text.trim().split('\r\n');
+    assert.equal(rows.length, 1, 'tunai tidak menjadi baris uang masuk');
+    assert.match(rows[0], /;POS Kasir;1;5000;0;5000$/); // Transaksi, Uang Masuk, MDR, Dana Bersih
   });
 
   it('GET /analytics/revenue & busy-hours: filter dateFrom/dateTo + isi 0 untuk hari kosong', async () => {
@@ -222,10 +223,18 @@ describe('M6 Analytics (integrasi)', { skip: !infraReady && 'Oracle/Redis tidak 
     const csv = await api(owner.token).get(`/analytics/revenue/export?month=${month}&format=csv`);
     assert.equal(csv.status, 200);
     assert.match(csv.headers['content-type'], /text\/csv/);
-    assert.match(csv.headers['content-disposition'], /rekap-.*\.csv/);
-    assert.match(csv.text, /Rekap Revenue/);
-    assert.match(csv.text, /POS Kasir,4200,/); // sel angka numerik (bukan "Rp 4.200") agar ramah Excel
-    assert.doesNotMatch(csv.text, /Rp\s\d/); // tak ada nominal ber-prefix "Rp " (header "(Rp)" tetap boleh)
+    assert.match(csv.headers['content-disposition'], /rekap-uang-masuk_\d{4}-\d{2}_semua-outlet\.csv/);
+    assert.match(csv.text, /^\uFEFF?Tanggal;Kode Outlet;Nama Outlet;Sumber;/);
+    assert.match(csv.text, new RegExp(`;${owner.outletCode};[^;]+;POS Kasir;1;4200;0;4200\\r\\n`)); // angka murni, ramah Excel
+
+    for (const [dataset, header] of [['order-kasir', 'Tanggal;'], ['produk', 'Kode Outlet;'], ['paket', 'Kode Outlet;']]) {
+      const res = await api(owner.token).get(`/analytics/revenue/export?month=${month}&format=csv&dataset=${dataset}`);
+      assert.equal(res.status, 200, dataset);
+      assert.match(res.headers['content-disposition'], new RegExp(`rekap-${dataset}_`));
+      assert.ok(res.text.replace('\uFEFF', '').startsWith(header), dataset);
+    }
+    assert.equal((await api(owner.token).get(`/analytics/revenue/export?month=${month}&format=csv&dataset=lain`)).status, 422);
+    assert.equal((await api(owner.token).get('/analytics/revenue/export?month=2026-13')).status, 422);
 
     const pdf = await api(owner.token).get(`/analytics/revenue/export?month=${month}`);
     assert.equal(pdf.status, 200);

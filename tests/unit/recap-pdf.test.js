@@ -1,49 +1,40 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { buildRecap } from '../../src/modules/analytics/recap.js';
 import { buildRecapPdf } from '../../src/utils/recap-pdf.js';
 
-const sample = {
-  merchantName: 'TOKO BUDI',
-  month: '2026-12',
-  monthLabel: 'Desember 2026',
-  daily: [
-    { date: '2026-12-01', total: 150000, count: 3, mdr: 450, net: 149550 },
-    { date: '2026-12-02', total: 90000, count: 2, mdr: 270, net: 89730 },
-  ],
-  bySource: {
-    STATIC_QRIS: { total: 100000, count: 2, mdr: 300, net: 99700 },
-    TERIMA_PEMBAYARAN: { total: 50000, count: 1, mdr: 150, net: 49850 },
-    POS: { total: 90000, count: 2, mdr: 270, net: 89730 },
-  },
-  posOrders: { CASH: { total: 60000, count: 1 }, QRIS: { total: 30000, count: 1 } },
-  byOutlet: [{ outlet: { code: 'OUT-01', name: 'Pusat' }, total: 240000, count: 5, mdr: 720, net: 239280 }],
-};
+const outlet = { id: 'o1', code: 'OUT-01', name: 'Pusat' };
+const dates = Array.from({ length: 31 }, (_, i) => `2026-12-${String(i + 1).padStart(2, '0')}`);
+const incomeRows = dates.map((date) => ({ date, outlet, source: 'POS', count: 3, total: 150_000, mdr: 450 }));
+const orderRows = [{ date: dates[0], outlet, method: 'CASH', count: 1, gross: 60_000, discount: 5000, net: 55_000, refundCount: 1, refundTotal: 20_000 }];
+const product = (i) => ({ outlet, name: `Produk ${i}`, singleQuantity: 1, bundleQuantity: 0, quantity: 1, total: 10_000, cost: i % 2 ? 4000 : null });
+const base = { merchantName: 'TOKO BUDI', monthLabel: 'Desember 2026', periodLabel: '1–31 Desember 2026', recap: buildRecap({ dates, incomeRows, orderRows, outlets: [outlet] }) };
 
-const isValidPdf = (buf) => {
+const pagesOf = (buf) => {
   assert.ok(Buffer.isBuffer(buf));
   const s = buf.toString('latin1');
   assert.ok(s.startsWith('%PDF-'));
   assert.ok(s.trimEnd().endsWith('%%EOF'));
+  return s.match(/\/Type \/Page\b(?!s)/g).length;
 };
 
 describe('recap-pdf.buildRecapPdf (ANL-03)', () => {
-  it('mengembalikan Buffer PDF yang valid', async () => {
-    isValidPdf(await buildRecapPdf(sample));
+  it('rincian 31 hari muat dalam satu halaman setelah ringkasan', async () => {
+    assert.equal(pagesOf(await buildRecapPdf({ ...base, previous: { label: 'November', total: 4_000_000 } })), 2);
   });
 
-  it('kosong (tanpa data) tetap menghasilkan PDF valid', async () => {
-    isValidPdf(await buildRecapPdf({ merchantName: '', month: '2026-12', monthLabel: 'Desember 2026', daily: [], bySource: {}, posOrders: {} }));
+  it('tanpa data dan tanpa pembanding tetap menghasilkan PDF valid', async () => {
+    const recap = buildRecap({ dates: [], incomeRows: [], orderRows: [], outlets: [] });
+    assert.equal(pagesOf(await buildRecapPdf({ ...base, merchantName: '', recap, previous: { label: 'November', total: 0 } })), 1);
   });
 
-  it('nama dengan karakter non-ASCII tidak merusak PDF', async () => {
-    isValidPdf(await buildRecapPdf({ ...sample, merchantName: 'Kopi Señor (é) ☕' }));
+  it('produk yang banyak berlanjut ke halaman berikutnya', async () => {
+    const productSales = { productBreakdown: Array.from({ length: 120 }, (_, i) => product(i)), bundleSales: [{ outlet, name: 'Paket', quantity: 1, total: 10_000 }] };
+    assert.ok(pagesOf(await buildRecapPdf({ ...base, productSales })) > 4);
   });
 
-  it('rekap bulan penuh tidak terpotong: banyak hari tetap PDF valid & lebih besar (multi-halaman)', async () => {
-    const daily = Array.from({ length: 60 }, (_, i) => ({ date: `2026-12-${String((i % 28) + 1).padStart(2, '0')}`, total: 100000 + i, count: i + 1 }));
-    const big = await buildRecapPdf({ ...sample, daily });
-    isValidPdf(big);
-    const small = await buildRecapPdf(sample);
-    assert.ok(big.length > small.length);
+  it('emoji dan karakter non-ASCII tidak merusak PDF; rekap satu outlet', async () => {
+    const recap = buildRecap({ dates, incomeRows, orderRows });
+    pagesOf(await buildRecapPdf({ ...base, merchantName: 'Kopi Señor (é) ☕', outlet, recap }));
   });
 });

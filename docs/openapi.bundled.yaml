@@ -7964,6 +7964,11 @@ components:
           description: Settlement yang mencakup pembayaran ini; null = belum dicairkan (STL-02).
         outlet:
           $ref: '#/components/schemas/OutletRef'
+        note:
+          type:
+            - string
+            - 'null'
+          description: Catatan dari pembuat pembayaran (QR-09, QR-16); tetap ada setelah lunas.
         relatedPaymentId:
           type:
             - string

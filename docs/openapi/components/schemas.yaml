@@ -883,6 +883,7 @@ Payment:
     completedAt: { type: [string, 'null'], format: date-time }
     settlementId: { type: [string, 'null'], format: uuid, description: 'Settlement yang mencakup pembayaran ini; null = belum dicairkan (STL-02).' }
     outlet: { $ref: '#/OutletRef' }
+    note: { type: [string, 'null'], description: 'Catatan dari pembuat pembayaran (QR-09, QR-16); tetap ada setelah lunas.' }
     relatedPaymentId: { type: [string, 'null'], format: uuid, description: 'Pembayaran asal; hanya terisi bila status=NEEDS_REVIEW (QR-13/14).' }
     reviewReason:
       description: Hanya terisi bila status=NEEDS_REVIEW.

@@ -159,6 +159,11 @@ describe('pembayaran perlu ditinjau (K1)', () => {
       [null, null],
     ]) assert.equal(c.reviewReasonOf(notes), expected, notes);
   });
+  it('catatan dikirim di detail, kecuali NEEDS_REVIEW yang isinya sebab (S23)', () => {
+    assert.equal(toPayment({ status: 'SUCCESS', notes: 'Meja 3' }).note, 'Meja 3');
+    assert.equal(toPayment({ status: 'SUCCESS' }).note, null);
+    assert.equal(toPayment({ status: 'NEEDS_REVIEW', notes: 'Dibayar setelah masa berlaku QR (QR-03)' }).note, null);
+  });
   it('sebab & pembayaran asal hanya dikirim untuk NEEDS_REVIEW', () => {
     const row = { id: 'p1', amount: 9000, notes: 'Nominal callback berbeda dengan tagihan (QR-13)', relatedPaymentId: 'p0' };
     for (const map of [toPayment, toPaymentListItem]) {

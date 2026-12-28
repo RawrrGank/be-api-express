@@ -777,6 +777,14 @@ describe('M3 Pembayaran & QRIS (integrasi)', { skip: !infraReady && 'Oracle/Redi
       }), rollback);
     });
 
+    it('catatan QR dinamis tetap ada di detail setelah lunas (S23)', async () => {
+      const owner = await merchantOwner();
+      const qr = (await api(owner.token).post('/qris/dynamic').send({ amount: 10000, note: 'Meja 3' })).body.data;
+      await notify(dynamicCallback(qr));
+      const p = (await api(owner.token).get(`/payments/${qr.paymentId}`)).body.data;
+      assert.deepEqual([p.status, p.note], ['SUCCESS', 'Meja 3']);
+    });
+
     it('status gagal (QR-15) tidak mengubah apa pun dan tidak dihitung duplikat', async () => {
       const owner = await merchantOwner();
       const qr = await createDynamic(owner);

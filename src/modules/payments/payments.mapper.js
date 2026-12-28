@@ -39,6 +39,8 @@ export const toPayment = (p, mdr = null) => ({
   createdAt: iso(p.createdAt),
   completedAt: iso(p.completedAt),
   settlementId: p.settlementId ?? null,
+  // Pada NEEDS_REVIEW kolom notes berisi sebab, bukan catatan pengguna (lihat reviewReason).
+  note: p.status === PaymentStatus.NEEDS_REVIEW ? null : (p.notes ?? null),
   ...reviewFields(p),
 });
 

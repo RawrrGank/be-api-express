@@ -20,7 +20,7 @@ PRD v2 hanya memuat kebutuhan fungsional (FR) dan business constraint untuk apli
 
 **Pembaruan 27 Des 2026 (v2.8):** kasir bisa menulis **catatan per item** di keranjang (mis. “less sugar” pada satu produk), terpisah dari catatan per pesanan. Catatan tersimpan di order dan tampil di detail order serta struk. Lihat revisi pada POS-02, POS-06, dan POS-07. Requirement yang direvisi ditandai *(v2.8)*.
 
-**Pembaruan 28 Des 2026 (v2.9):** perbaikan dari temuan QA mobile. Pembayaran yang perlu ditinjau kini mencatat outlet, sebab, dan pembayaran asalnya, dan memicu notifikasi ke OWNER. Daftar stok menipis kini memuat semua produk aktif yang habis. Lihat NOTIF-08 dan revisi pada QR-10, QR-11, QR-13, QR-14, dan PRD-06. Requirement yang direvisi ditandai *(v2.9)*.
+**Pembaruan 28 Des 2026 (v2.9):** perbaikan dari temuan QA mobile. Pembayaran yang perlu ditinjau kini mencatat outlet, sebab, dan pembayaran asalnya, dan memicu notifikasi ke OWNER. Catatan pembayaran tetap tampil di detail setelah lunas. Daftar stok menipis kini memuat semua produk aktif yang habis. Lihat NOTIF-08 dan revisi pada QR-10, QR-11, QR-13, QR-14, dan PRD-06. Requirement yang direvisi ditandai *(v2.9)*.
 
 Prioritas memakai MoSCoW: **M** = inti, produk tidak berfungsi tanpanya; **S** = penting, tetapi produk tetap berfungsi tanpanya; **C** = nilai tambah.
 
@@ -155,7 +155,7 @@ KYC memeriksa identitas pemilik, sedangkan KYB memeriksa usahanya. Keduanya diis
 | ID | Kebutuhan | Prioritas | Kriteria penerimaan |
 | --- | --- | --- | --- |
 | QR-10 | Daftar mutasi pembayaran *(v2.2)* | M | Daftar pembayaran QRIS masuk milik merchant dengan filter outlet (OUT-09), tanggal, sumber (QRIS statis, Terima Pembayaran, POS), dan status; setiap baris menampilkan nama outlet; paginasi 20 item; hanya OWNER; secara default hanya menampilkan pembayaran SUCCESS, sedangkan status PENDING, EXPIRED, CANCELLED, dan NEEDS\_REVIEW tersedia lewat filter; baris NEEDS\_REVIEW menyebut sebab dan pembayaran asalnya *(v2.9)* |
-| QR-11 | Detail pembayaran *(v2.2)* | M | Menampilkan outlet dan NMID-nya, nominal, waktu, nomor referensi penyedia (referenceNo), nomor referensi tagihan (partnerReferenceNo) untuk QRIS dinamis, sumber, status, dan nomor order jika sumbernya POS; untuk NEEDS\_REVIEW juga sebab dan pembayaran asalnya *(v2.9)* |
+| QR-11 | Detail pembayaran *(v2.2)* | M | Menampilkan outlet dan NMID-nya, nominal, waktu, nomor referensi penyedia (referenceNo), nomor referensi tagihan (partnerReferenceNo) untuk QRIS dinamis, sumber, status, catatan pembayaran jika diisi *(v2.9)*, dan nomor order jika sumbernya POS; untuk NEEDS\_REVIEW juga sebab dan pembayaran asalnya *(v2.9)* |
 
 ### 3.5 Notifikasi
 
